@@ -43,71 +43,113 @@ Questive is not a universal adventure engine, a replacement interpreter, or an a
 
 ## Source conventions
 
-Questive uses a single variable sigil: `# Questive design
-
-Status: initial design; not a frozen language specification.
-
-## Purpose
-
-Questive is an object-oriented language and toolchain for creating parser-driven graphical adventure games for classic interpreters. It takes inspiration from Inform 6's world model and standard library, and Sierra's AGI and SCI games.
-
-Authors should describe a world of interacting objects rather than manually allocating interpreter variables, flags, and resource numbers or repeatedly implementing common adventure mechanics.
-
-The motivating games are Uncle Fatty (originally implemented in Inform 6 for the Z-machine) and Arizona Fish Story. Questive is an independent, reusable toolchain, not a game-specific framework.
-
-## Project identity
-
-- Language and project: Questive
-- Compiler: `qvc`
-- Source extension: `.qv`
-- Implementation: Rust
-- Repository: `questive-tools/questive`
-- Future website: `questive.wdlabs.com`
-
-The website is not a prerequisite for compiler development. Manifest naming and CLI syntax remain provisional.
-
-## Goals
-
-- Declarative rooms, objects, actors, properties, classes, and relationships.
-- Reusable standard-library behavior, with game-specific overrides.
-- Text grammar and object-aware action dispatch.
-- First-class graphics, animation, movement, and spatial interaction.
-- Stock interpreter compatibility, including original DOS interpreters and real vintage hardware.
-- Compile-time resolution and optimization wherever practical.
-- Symbolic resource and runtime-state allocation, with useful diagnostics.
-- Command-line-first, reproducible builds on modern development systems.
-- Engine-independent language concepts where sensible, with explicit target capabilities and low-level escape hatches.
-
-## Scope and non-goals
-
-The MVP targets AGI 2 and demonstrates a small playable adventure on an original interpreter. AGI 3 and additional platform profiles follow. SCI0 is a possible longer-term backend, explicitly outside the MVP.
-
-The project focuses on typed commands as the primary means of interacting with the world. Mouse or joystick movement, menus, and other auxiliary input are compatible with this goal. Point-and-click adventure authoring is out of scope.
-
-Questive is not a universal adventure engine, a replacement interpreter, or an attempt to guarantee source compatibility between AGI and SCI. It does not aim to implement the entire Inform parser on AGI or automatically translate Inform 6 games.
-
-. Local variables, global variables, and parameters all use it, regardless of type, scope, lifetime, or target storage representation. No other sigils are assigned to variable categories. In particular, Boolean variables do not have a special flag sigil, and future collections should retain the same sigil when indexed. Named world objects, properties, methods, functions, types, constants, and resource identifiers are not sigil-prefixed.
+Questive uses a single variable sigil: `$`. Local variables, global variables, and parameters use it regardless of type, scope, lifetime, or target storage representation. Boolean variables have no special flag sigil; future collections retain the same sigil when indexed. Named world objects, properties, methods, functions, types, and resource identifiers are not sigil-prefixed.
 
 Source uses four spaces for indentation, not tabs. Whitespace and line breaks are not syntactically significant outside constructs such as literals and line comments. Braces delimit blocks; statements that require terminators use explicit semicolons. There is no automatic semicolon insertion.
 
-Naming conventions:
-
 - Variables and parameters: `$snake_case`.
-- Named objects, rooms, properties, functions, methods, actions, and resources: `snake_case`.
+- Named objects, rooms, areas, properties, functions, methods, actions, and resources: `snake_case`.
 - Classes and types: `PascalCase`.
-- Named constants: `SCREAMING_SNAKE_CASE`.
 
-For example (declaration and type syntax remain illustrative):
+A future formatter should implement these conventions. Whether stylistic deviations are diagnosed by the compiler or a formatter/linter remains open.
+
+## Bindings and lexical scope
+
+Variables must be explicitly declared before use. `var` declares a mutable binding; `let` declares an immutable binding. An immutable binding may have a runtime-computed value; it need not be a compile-time constant. The compiler may fold constant expressions and eliminate unnecessary storage. A separate named-constant mechanism, if needed, remains open.
 
 ```text
-var $score: int = 0;
+let $bonus = 5;
+var $score = 0;
 
-method award_points($points: int) {
-    $score += $points;
+{
+    var $score = 10;
+    $score += $bonus;
+}
+
+$score += $bonus;
+```
+
+Bindings are lexically scoped, following Perl and Rust in spirit. Nested scopes may shadow outer bindings. Redeclaring a binding in the same scope is an error, regardless of whether either declaration uses `let` or `var`. Assigning to an immutable binding or using an undeclared variable is an error. A binding is not visible before its declaration, even in an earlier handler or fragment of a reopened named scope.
+
+Scope and storage lifetime are distinct. Global bindings live for the game; parameters and function or event-handler locals live for their invocation; block locals live for each execution of their block. The backend may reuse storage when lifetimes or liveness do not overlap. AGI's globally allocated variables and flags must not dictate the language's lexical semantics. Recursion and escaping closures need not be supported by the initial AGI backend.
+
+## Areas and runtime lifetime
+
+An area is a named lexical scope shared by multiple rooms. Areas may be nested. Area bindings are initialized upon entering the area, retained during transitions within it, and discarded upon leaving it. Reentry initializes them again. Persistent state belongs in an enclosing scope whose lifetime covers the required transitions, or in game-global state.
+
+```text
+var $island_discovered = false;
+
+area island {
+    var $tide_level = 0;
+
+    room beach {
+        // ...
+    }
+
+    area caves {
+        var $torch_remaining = 100;
+
+        room cave_entrance {
+            // ...
+        }
+
+        room underground_lake {
+            // ...
+        }
+    }
 }
 ```
 
-A future formatter should implement these conventions. Whether stylistic deviations are diagnosed by the compiler or a separate formatter/linter remains open.
+Moving between cave rooms preserves both island and cave bindings. Moving from a cave to the beach discards cave bindings but retains island bindings. Returning to the caves initializes their bindings again. Moving out of the island discards both scopes. The active area chain is determined by the current room; transitions retain common ancestors, exit scopes from inner to outer, and enter new scopes from outer to inner.
+
+Sibling area lifetimes do not overlap during ordinary room transitions, allowing the AGI backend to overlay physical variable and flag storage where safe. A conservative allocator can initially reserve separate slots without changing language semantics.
+
+Restoring a saved game must restore the saved active scopes and their values rather than rerunning ordinary entry initialization. Exact room and area handler ordering, initializer evaluation details, escaping references, and the lifetime of objects or properties carried between areas require further design. Area reentry resets area bindings, not necessarily every world object associated with the area.
+
+## Open named declarations
+
+Named world declarations are open and additive. Reopening an area, room, object, or class extends its existing definition, identity, and lexical scope rather than creating another instance or scope.
+
+```text
+area island {
+    var $fishing_attempts = 0;
+
+    room beach {
+        picture = beach_picture;
+    }
+}
+
+area island {
+    room beach {
+        on enter {
+            $fishing_attempts += 1;
+        }
+    }
+
+    room harbor {
+        picture = harbor_picture;
+    }
+}
+```
+
+There is one island scope and one beach room. Duplicate bindings in a reopened scope are same-scope redeclarations and are errors. Conflicting properties, methods, or superclass declarations should be rejected rather than silently overwritten. Multiple contributions to the same event handler and explicit extension or override mechanisms remain open design questions.
+
+Reopening does not hoist bindings. Reversing the two fragments in the example makes the reference to `$fishing_attempts` invalid unless it resolves to a previously declared enclosing binding. Forward references to named world objects and rooms are allowed, enabling bidirectional exits. Forward references to functions, methods, and types are proposed but remain subject to detailed language design.
+
+## Explicit imports and source order
+
+Source files are included through explicit imports, processed in source order. Imports establish the effective declaration order across files; filesystem enumeration must not determine semantics.
+
+```text
+import "world/island.qv";
+import "puzzles/fishing.qv";
+import "puzzles/harbor.qv";
+```
+
+If a puzzle references a binding declared in the world file, the world file must be imported first. Imports do not introduce implicit namespaces or permit forward references to bindings. Reopened declarations across files share the same named scope. The initial proposed import model processes each source file at most once per compilation and rejects circular imports. Exact path resolution, file identity, and future module or namespace semantics remain open.
+
+The frontend may collect symbolic world declarations before resolving references, but it must preserve effective source positions for lexical binding resolution. Runtime initialization must not be confused with compile-time visibility.
 
 ## The player object
 
@@ -177,8 +219,8 @@ Automatic walking to interaction points is a possible later feature. Coordinate 
 
 A proposed pipeline:
 
-1. Parse source into an abstract syntax tree.
-2. Resolve names, types, classes, properties, and grammar.
+1. Parse source and process explicit imports in source order.
+2. Collect and merge open named declarations; resolve lexical bindings in declaration order, then check types, classes, properties, and grammar.
 3. Construct a semantic representation of the world and actions.
 4. Lower to target-specific operations.
 5. Allocate runtime state and resources; optimize and validate limits.
@@ -194,7 +236,7 @@ Avoid speculative backend frameworks and universal runtime abstractions. Maintai
 
 AGI provides 256 eight-bit variables and 256 flags, with reserved slots, limited resource identifiers, constrained strings, and interpreter-dependent memory limits. The compiler must account for reserved resources and actual interpreter behavior.
 
-Candidate techniques include flattening inheritance, eliminating unused library features, embedding constants, using native inventory state where appropriate, sharing scratch variables, and reusing nonpersistent room-local storage. Packing state may be useful only where supported efficiently. Persistent state must survive room transitions and behave correctly with save and restore.
+Candidate techniques include flattening inheritance, eliminating unused library features, embedding constants, using native inventory state where appropriate, sharing scratch variables, and reusing nonpersistent room-local and area storage, and allocating lexical locals according to liveness and call graphs. Packing state may be useful only where supported efficiently. Persistent state must survive room transitions and behave correctly with save and restore.
 
 Provide diagnostics and allocation reports for variables, flags, resources, generated logic size, and other measurable budgets. Do not silently truncate values or allocate conflicting resources. Validate interpreter heap and performance empirically rather than assuming emulator success proves hardware compatibility.
 
