@@ -41,6 +41,88 @@ The project focuses on typed commands as the primary means of interacting with t
 
 Questive is not a universal adventure engine, a replacement interpreter, or an attempt to guarantee source compatibility between AGI and SCI. It does not aim to implement the entire Inform parser on AGI or automatically translate Inform 6 games.
 
+## Source conventions
+
+Questive uses a single variable sigil: `# Questive design
+
+Status: initial design; not a frozen language specification.
+
+## Purpose
+
+Questive is an object-oriented language and toolchain for creating parser-driven graphical adventure games for classic interpreters. It takes inspiration from Inform 6's world model and standard library, and Sierra's AGI and SCI games.
+
+Authors should describe a world of interacting objects rather than manually allocating interpreter variables, flags, and resource numbers or repeatedly implementing common adventure mechanics.
+
+The motivating games are Uncle Fatty (originally implemented in Inform 6 for the Z-machine) and Arizona Fish Story. Questive is an independent, reusable toolchain, not a game-specific framework.
+
+## Project identity
+
+- Language and project: Questive
+- Compiler: `qvc`
+- Source extension: `.qv`
+- Implementation: Rust
+- Repository: `questive-tools/questive`
+- Future website: `questive.wdlabs.com`
+
+The website is not a prerequisite for compiler development. Manifest naming and CLI syntax remain provisional.
+
+## Goals
+
+- Declarative rooms, objects, actors, properties, classes, and relationships.
+- Reusable standard-library behavior, with game-specific overrides.
+- Text grammar and object-aware action dispatch.
+- First-class graphics, animation, movement, and spatial interaction.
+- Stock interpreter compatibility, including original DOS interpreters and real vintage hardware.
+- Compile-time resolution and optimization wherever practical.
+- Symbolic resource and runtime-state allocation, with useful diagnostics.
+- Command-line-first, reproducible builds on modern development systems.
+- Engine-independent language concepts where sensible, with explicit target capabilities and low-level escape hatches.
+
+## Scope and non-goals
+
+The MVP targets AGI 2 and demonstrates a small playable adventure on an original interpreter. AGI 3 and additional platform profiles follow. SCI0 is a possible longer-term backend, explicitly outside the MVP.
+
+The project focuses on typed commands as the primary means of interacting with the world. Mouse or joystick movement, menus, and other auxiliary input are compatible with this goal. Point-and-click adventure authoring is out of scope.
+
+Questive is not a universal adventure engine, a replacement interpreter, or an attempt to guarantee source compatibility between AGI and SCI. It does not aim to implement the entire Inform parser on AGI or automatically translate Inform 6 games.
+
+. Local variables, global variables, and parameters all use it, regardless of type, scope, lifetime, or target storage representation. No other sigils are assigned to variable categories. In particular, Boolean variables do not have a special flag sigil, and future collections should retain the same sigil when indexed. Named world objects, properties, methods, functions, types, constants, and resource identifiers are not sigil-prefixed.
+
+Source uses four spaces for indentation, not tabs. Whitespace and line breaks are not syntactically significant outside constructs such as literals and line comments. Braces delimit blocks; statements that require terminators use explicit semicolons. There is no automatic semicolon insertion.
+
+Naming conventions:
+
+- Variables and parameters: `$snake_case`.
+- Named objects, rooms, properties, functions, methods, actions, and resources: `snake_case`.
+- Classes and types: `PascalCase`.
+- Named constants: `SCREAMING_SNAKE_CASE`.
+
+For example (declaration and type syntax remain illustrative):
+
+```text
+var $score: int = 0;
+
+method award_points($points: int) {
+    $score += $points;
+}
+```
+
+A future formatter should implement these conventions. Whether stylistic deviations are diagnosed by the compiler or a separate formatter/linter remains open.
+
+## The player object
+
+The canonical name of the player-controlled actor is `ego`, following Sierra terminology. It is a named world object, not a variable, so it has no sigil. Game authors should be able to customize its properties and behavior. On AGI, its graphical representation maps to animated object 0; that mapping belongs to the backend rather than the language's object identity model.
+
+```text
+object ego : Player {
+    location = lakeside;
+    view = "ego.view";
+    position = (80, 140);
+}
+```
+
+The exact declaration mechanism, including whether `ego` is a predefined library symbol or a reserved identifier, remains open. A standard-library `Player` class derived from `Actor` is the proposed model.
+
 ## Language and world model
 
 The language should support logical object identity independent of interpreter resource IDs. Rooms are locations; objects may belong to rooms, actors, or containers. Classes supply reusable properties and behavior. Actions can be overridden while retaining access to default behavior.
@@ -50,15 +132,15 @@ Logical objects and graphical objects need not correspond one-to-one. A refriger
 Illustrative syntax (not a commitment):
 
 ```text
-object TackleBox : Container, Openable, Lockable {
-    location = Cabin;
-    key = SmallKey;
+object tackle_box : Container, Openable, Lockable {
+    location = cabin;
+    key = small_key;
     initially = closed, locked;
     description = "A battered metal tackle box.";
 }
 
-object FishingHook : Portable {
-    location = TackleBox;
+object fishing_hook : Portable {
+    location = tackle_box;
 }
 ```
 
@@ -73,15 +155,15 @@ Grammar declarations should describe verbs, synonyms, direct and indirect object
 Illustrative syntax:
 
 ```text
-verb Unlock {
+verb unlock {
     grammar "unlock <object> with <held_object>";
-    dispatch object.unlock(held_object);
+    dispatch $object.unlock($held_object);
 }
 ```
 
 AGI's vocabulary groups and said tests provide the initial implementation substrate. Its parser is less expressive than Inform 6's library parser. Advanced disambiguation, pronouns, multiple-object commands, and richer error handling require feasibility and performance investigation; they are not guaranteed MVP features.
 
-Action processing should distinguish recognizing a command, resolving objects, checking preconditions, performing behavior, and providing a response. The precise lifecycle remains to be designed.
+Action processing should distinguish recognizing a command, resolving objects, checking preconditions, performing behavior, and providing a response. The precise lifecycle remains to be designed, including how grammar captures are bound to action parameters. The example assumes captures become variables.
 
 ## Graphics and spatial interaction
 
@@ -143,7 +225,7 @@ Keep SCI out of the MVP. Design semantic abstractions independently of AGI's lim
 
 ## MVP acceptance and roadmap
 
-The initial proof of concept should contain two rooms, an animated player, a portable key, a locked door, a container with an item, scenery, an NPC, and at least one proximity-dependent or multi-object puzzle. Basic default actions and overrides should be expressed in Questive without handwritten AGI logic for the demonstration.
+The initial proof of concept should contain two rooms, an animated player (`ego`), a portable key, a locked door, a container with an item, scenery, an NPC, and at least one proximity-dependent or multi-object puzzle. Basic default actions and overrides should be expressed in Questive without handwritten AGI logic for the demonstration.
 
 Suggested development sequence:
 
