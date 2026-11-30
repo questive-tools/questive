@@ -265,6 +265,20 @@ SCI may require different libraries, graphics conventions, and language capabili
 
 Keep SCI out of the MVP. Design semantic abstractions independently of AGI's limitations where practical, but do not implement speculative SCI functionality. Later parser-based SCI targets may be evaluated; point-and-click support remains out of scope.
 
+## Tutorial-driven development and feature freeze
+
+The tutorial is a first-class project deliverable, developed alongside the compiler from the first runnable program. It consists of small, self-contained, playable Questive games that demonstrate individual language features or closely related concepts. The tutorial should grow incrementally as features become available, rather than accumulating a documentation backlog.
+
+Keep tutorial chapters under `docs/tutorial/`, with a top-level index and a directory per example. Each completed chapter should include an explanation, complete Questive source, any required redistributable resources, build and run instructions, and expected gameplay behavior. Exercises are optional. Use original or appropriately licensed assets; do not depend on proprietary Sierra game resources.
+
+Start with a minimal runnable game and simple output. Subsequent chapters should follow the actual implementation order, covering already planned concepts such as rooms and ego, room transitions, bindings and conditions, lexical scope and shadowing, objects and inventory, grammar and actions, areas and reentry, open declarations and ordered imports, classes, and spatial interactions. This is an illustrative progression, not a commitment to a fixed chapter order or additional features.
+
+A language feature is not considered complete until its implementation and relevant automated tests are accompanied by a runnable tutorial example demonstrating its intended use. Existing examples should be updated when semantics change. CI should build completed tutorial games for the targets they claim to support, as soon as the build infrastructure permits; tutorial examples complement rather than replace focused compiler tests and original-hardware validation.
+
+**Feature freeze:** pause introducing new language features while the compiler and tutorial catch up with the currently agreed design. Prioritize implementing, testing, and demonstrating the existing feature backlog. Necessary clarifications, correctness fixes, and implementation details are not new features. Revisit the freeze explicitly once the backlog is under control; do not treat every speculative idea in this document as a required MVP feature.
+
+Maintain separate design rationale, a precise language reference as the language stabilizes, and the practical tutorial. The tutorial should teach by example rather than function as a language specification.
+
 ## MVP acceptance and roadmap
 
 The initial proof of concept should contain two rooms, an animated player (`ego`), a portable key, a locked door, a container with an item, scenery, an NPC, and at least one proximity-dependent or multi-object puzzle. Basic default actions and overrides should be expressed in Questive without handwritten AGI logic for the demonstration.
