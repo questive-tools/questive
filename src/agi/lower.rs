@@ -1,7 +1,9 @@
-//! Lowers a checked [`Game`] to AGI logics.
+//! Lowers a checked [`Game`] to AGI resources.
 //!
-//! Each room becomes a logic, numbered from 1 in declaration order. Logic 0
-//! is the main logic, which the interpreter runs every cycle:
+//! Each room becomes a logic, numbered from 1 in declaration order. Each
+//! picture that a room uses is numbered from 0 in declaration order; unused
+//! pictures are left out. Logic 0 is the main logic, which the interpreter
+//! runs every cycle:
 //!
 //! ```text
 //! if (!isset(f_started)) {       // first cycle of a new game
@@ -13,10 +15,16 @@
 //! ```
 //!
 //! A room logic runs its `on enter` handler when the interpreter's new room
-//! flag (f5) is set, which is during the first cycle in that room:
+//! flag (f5) is set, which is during the first cycle in that room. A room
+//! with a picture first draws and shows it:
 //!
 //! ```text
 //! if (isset(f5)) {
+//!     assignn(v200, PICTURE);    // picture commands take a variable
+//!     load.pic(v200);
+//!     draw.pic(v200);
+//!     discard.pic(v200);
+//!     show.pic();
 //!     ...
 //! }
 //! return();
@@ -35,14 +43,22 @@ const ROOM_VAR: u8 = 0;
 /// Set once the game has started. Flags are cleared on restart, which
 /// starts the game again.
 const STARTED_FLAG: u8 = 200;
+/// Holds the number of the picture being drawn.
+const PICTURE_VAR: u8 = 200;
 /// The highest logic number.
 const MAX_LOGIC: usize = 255;
 
-/// An encoded logic resource, indexed by its logic number.
-pub type Logics = Vec<Vec<u8>>;
+/// Encoded AGI resources, each indexed by its resource number.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Resources {
+    pub logics: Vec<Vec<u8>>,
+    /// Picture files, packaged unchanged.
+    pub pictures: Vec<Vec<u8>>,
+}
 
-/// Lowers a game to encoded logic resources, starting with logic 0.
-pub fn lower(game: &Game) -> Result<Logics, Vec<Diagnostic>> {
+/// Lowers a game to encoded resources. Pictures must already have been
+/// validated.
+pub fn lower(game: &Game) -> Result<Resources, Vec<Diagnostic>> {
     let mut diagnostics = Vec::new();
     if game.rooms.len() > MAX_LOGIC {
         let extra = &game.rooms[MAX_LOGIC];
@@ -65,9 +81,32 @@ pub fn lower(game: &Game) -> Result<Logics, Vec<Diagnostic>> {
     ];
     let mut logics = vec![logic::resource(&logic::encode(&main).unwrap(), &[]).unwrap()];
 
+    // Only rooms use pictures, so there are at most as many as rooms.
+    let mut pictures = Vec::new();
+    let numbers: Vec<Option<u8>> = game
+        .pictures
+        .iter()
+        .map(|picture| {
+            picture.used.then(|| {
+                pictures.push(picture.data.clone());
+                u8::try_from(pictures.len() - 1).expect("room count checked")
+            })
+        })
+        .collect();
+
     for room in &game.rooms {
         let mut messages = Messages::default();
         let mut on_enter = Vec::new();
+        if let Some(index) = room.picture {
+            let number = numbers[index].expect("a room's picture is used");
+            on_enter.extend([
+                Instr::AssignN(PICTURE_VAR, number),
+                Instr::LoadPic(PICTURE_VAR),
+                Instr::DrawPic(PICTURE_VAR),
+                Instr::DiscardPic(PICTURE_VAR),
+                Instr::ShowPic,
+            ]);
+        }
         for stmt in &room.on_enter {
             match stmt {
                 Stmt::Print { text, span } => {
@@ -109,7 +148,7 @@ pub fn lower(game: &Game) -> Result<Logics, Vec<Diagnostic>> {
     }
 
     if diagnostics.is_empty() {
-        Ok(logics)
+        Ok(Resources { logics, pictures })
     } else {
         Err(diagnostics)
     }
@@ -203,7 +242,7 @@ fn escape(text: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::Room;
+    use crate::game::{Picture, Room};
 
     fn room(name: &str, on_enter: Vec<Stmt>) -> Room {
         Room {
@@ -256,7 +295,7 @@ mod tests {
             pictures: Vec::new(),
             start_room: 0,
         };
-        let logics = lower(&game).unwrap();
+        let logics = lower(&game).unwrap().logics;
         assert_eq!(logics.len(), 2);
 
         let (main, messages) = decode(&logics[0]);
@@ -273,6 +312,56 @@ mod tests {
         assert_eq!(messages, [b"Hello, World!"]);
     }
 
+    fn picture(name: &str, used: bool) -> Picture {
+        Picture {
+            name: name.to_string(),
+            path: format!("{name}.agp"),
+            path_span: Span::new(0, 0),
+            data: vec![0xF0, name.len() as u8, 0xFF],
+            used,
+        }
+    }
+
+    #[test]
+    fn rooms_draw_their_pictures() {
+        let mut beach = room("beach", vec![print("Hi", 0)]);
+        beach.picture = Some(2);
+        let mut cove = room("cove", vec![]);
+        cove.picture = Some(0);
+        let game = Game {
+            rooms: vec![beach, room("plain", vec![]), cove],
+            pictures: vec![
+                picture("a", true),
+                picture("unused", false),
+                picture("ccc", true),
+            ],
+            start_room: 0,
+        };
+        let resources = lower(&game).unwrap();
+        // Used pictures are numbered from 0 in declaration order.
+        assert_eq!(
+            resources.pictures,
+            [vec![0xF0, 1, 0xFF], vec![0xF0, 3, 0xFF]]
+        );
+
+        let (code, _) = decode(&resources.logics[1]);
+        assert_eq!(
+            code,
+            [
+                0xFF, 0x07, 5, 0xFF, 12, 0, // if (isset(f5)) {
+                0x03, 200, 1, // assignn(v200, 1);
+                0x18, 200, 0x19, 200, 0x1B, 200, 0x1A, // load, draw, discard, show
+                0x65, 1, // print(m1);
+                0x00,
+            ]
+        );
+        let (code, _) = decode(&resources.logics[3]);
+        assert_eq!(&code[6..9], &[0x03, 200, 0]);
+        // A room without a picture is unchanged from M1.
+        let (code, _) = decode(&resources.logics[2]);
+        assert_eq!(code, [0xFF, 0x07, 5, 0xFF, 0, 0, 0x00]);
+    }
+
     #[test]
     fn rooms_are_numbered_from_one_in_order() {
         let game = Game {
@@ -280,7 +369,7 @@ mod tests {
             pictures: Vec::new(),
             start_room: 2,
         };
-        let logics = lower(&game).unwrap();
+        let logics = lower(&game).unwrap().logics;
         assert_eq!(logics.len(), 4);
         let (main, _) = decode(&logics[0]);
         assert_eq!(&main[9..11], &[0x12, 3]);
@@ -293,7 +382,7 @@ mod tests {
             pictures: Vec::new(),
             start_room: 0,
         };
-        let (code, messages) = decode(&lower(&game).unwrap()[1]);
+        let (code, messages) = decode(&lower(&game).unwrap().logics[1]);
         assert_eq!(messages, [b"a", b"b"]);
         assert_eq!(&code[6..12], &[0x65, 1, 0x65, 2, 0x65, 1]);
     }

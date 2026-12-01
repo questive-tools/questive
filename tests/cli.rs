@@ -434,3 +434,121 @@ fn force_without_output_is_an_error() {
         );
     }
 }
+
+const BEACH: &str = "\
+object ego {
+    location = beach;
+}
+
+picture beach_picture {
+    file = \"../art/beach.agp\";
+}
+
+room beach {
+    picture = beach_picture;
+}
+";
+
+/// A small valid picture: a blue line across the top.
+const LINE: &[u8] = &[0xF0, 1, 0xF6, 0, 0, 159, 0, 0xFF];
+
+/// Writes `BEACH`-style source to `game/game.qv` and `picture` to
+/// `art/beach.agp` in a per-test directory, returning the source's path.
+fn picture_game(test: &str, text: &str, picture: &[u8]) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("art")).unwrap();
+    std::fs::write(dir.join("art/beach.agp"), picture).unwrap();
+    source(&format!("{test}/game"), "game.qv", text.as_bytes())
+}
+
+#[test]
+fn pictures_are_read_relative_to_the_source_file() {
+    let path = picture_game("pictures_relative", BEACH, LINE);
+    let out_dir = path.parent().unwrap().join("out");
+    // Run from elsewhere: the path is relative to the source file, not to
+    // the working directory.
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(env!("CARGO_TARGET_TMPDIR"))
+        .args([path.to_str().unwrap(), "-o", out_dir.to_str().unwrap()])
+        .output()
+        .expect("run qvc");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(out.stderr.is_empty());
+
+    // The picture is packaged unchanged as picture 0, after the two logics.
+    let volume = std::fs::read(out_dir.join("VOL.0")).unwrap();
+    let picdir = std::fs::read(out_dir.join("PICDIR")).unwrap();
+    assert_eq!(picdir.len(), 3);
+    let offset = (usize::from(picdir[0] & 0x0F) << 16)
+        | (usize::from(picdir[1]) << 8)
+        | usize::from(picdir[2]);
+    assert_eq!(&volume[offset..offset + 5], &[0x12, 0x34, 0, 8, 0]);
+    assert_eq!(&volume[offset + 5..], LINE);
+}
+
+#[test]
+fn invalid_pictures_are_reported_at_their_path() {
+    let path = picture_game("invalid_picture", BEACH, &[0xF0, 1, 0xF6, 160, 0, 0xFF]);
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(path.parent().unwrap())
+        .args(["--check", "game.qv"])
+        .output()
+        .expect("run qvc");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        "\
+error: `../art/beach.agp` is not a valid AGI picture
+ --> game.qv:6:12
+  |
+6 |     file = \"../art/beach.agp\";
+  |            ^^^^^^^^^^^^^^^^^^
+  = note: at byte offset 3 (0x3): x coordinate 160 is out of range (0 to 159)
+"
+    );
+}
+
+#[test]
+fn missing_pictures_are_reported_at_their_path() {
+    let text = BEACH.replace("beach.agp", "missing.agp");
+    let path = picture_game("missing_picture", &text, LINE);
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(path.parent().unwrap())
+        .args(["--check", "game.qv"])
+        .output()
+        .expect("run qvc");
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = stderr(&out);
+    assert!(
+        stderr.starts_with("error: cannot read `../art/missing.agp`\n --> game.qv:6:12\n"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn unused_pictures_are_checked_with_a_warning() {
+    let text = BEACH.replace("    picture = beach_picture;\n", "");
+    let path = picture_game("unused_picture", &text, LINE);
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(path.parent().unwrap())
+        .args(["--check", "game.qv"])
+        .output()
+        .expect("run qvc");
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stderr(&out).starts_with("warning: picture `beach_picture` is never used\n"),
+        "{}",
+        stderr(&out)
+    );
+
+    // It is still validated.
+    let path = picture_game("unused_invalid_picture", &text, &[0xF0, 1]);
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(path.parent().unwrap())
+        .args(["--check", "game.qv"])
+        .output()
+        .expect("run qvc");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("error: `../art/beach.agp` is not a valid AGI picture"));
+}

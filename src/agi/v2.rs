@@ -1,11 +1,13 @@
 //! Serializes AGI 2 game files.
 //!
-//! Every resource is stored in `VOL.0`. The game has no pictures, views or
-//! sounds yet, so `PICDIR`, `VIEWDIR` and `SNDDIR` are empty, `WORDS.TOK` has
-//! no vocabulary, and `OBJECT` holds one placeholder inventory item.
+//! Every resource is stored in `VOL.0`: the logics, then the pictures. The
+//! game has no views or sounds yet, so `VIEWDIR` and `SNDDIR` are empty,
+//! `WORDS.TOK` has no vocabulary, and `OBJECT` holds one placeholder
+//! inventory item.
 
 use super::OutputFile;
 use super::logic::xor;
+use super::lower::Resources;
 
 /// The largest offset a directory entry can hold (20 bits).
 const MAX_VOLUME_LEN: usize = 1 << 20;
@@ -14,31 +16,40 @@ const MAX_VOLUME_LEN: usize = 1 << 20;
 #[derive(Debug, PartialEq, Eq)]
 pub struct TooLarge;
 
-/// Writes the files of an AGI 2 game with the given logic resources.
-pub fn files(logics: &[Vec<u8>]) -> Result<Vec<OutputFile>, TooLarge> {
+/// Writes the files of an AGI 2 game with the given resources, whose sizes
+/// have already been checked.
+pub fn files(resources: &Resources) -> Result<Vec<OutputFile>, TooLarge> {
     let mut volume = Vec::new();
-    let mut logdir = Vec::new();
-    for resource in logics {
-        let offset = volume.len();
-        let len = u16::try_from(resource.len()).expect("logic size checked");
-        volume.extend([0x12, 0x34, 0]);
-        volume.extend(len.to_le_bytes());
-        volume.extend_from_slice(resource);
-        if volume.len() > MAX_VOLUME_LEN {
-            return Err(TooLarge);
-        }
-        logdir.extend(dir_entry(0, offset));
-    }
+    let logdir = store(&mut volume, &resources.logics)?;
+    let picdir = store(&mut volume, &resources.pictures)?;
 
     Ok(vec![
         OutputFile::new("LOGDIR", logdir),
-        OutputFile::new("PICDIR", Vec::new()),
+        OutputFile::new("PICDIR", picdir),
         OutputFile::new("VIEWDIR", Vec::new()),
         OutputFile::new("SNDDIR", Vec::new()),
         OutputFile::new("VOL.0", volume),
         OutputFile::new("WORDS.TOK", words_tok()),
         OutputFile::new("OBJECT", object_file()),
     ])
+}
+
+/// Appends resources to volume 0, each behind a 5-byte header (`12 34`, the
+/// volume, and the length, little-endian), and returns their directory.
+fn store(volume: &mut Vec<u8>, resources: &[Vec<u8>]) -> Result<Vec<u8>, TooLarge> {
+    let mut dir = Vec::new();
+    for resource in resources {
+        let offset = volume.len();
+        let len = u16::try_from(resource.len()).expect("resource size checked");
+        volume.extend([0x12, 0x34, 0]);
+        volume.extend(len.to_le_bytes());
+        volume.extend_from_slice(resource);
+        if volume.len() > MAX_VOLUME_LEN {
+            return Err(TooLarge);
+        }
+        dir.extend(dir_entry(0, offset));
+    }
+    Ok(dir)
 }
 
 /// A 3-byte directory entry: 4-bit volume, 20-bit offset, big-endian.
@@ -80,9 +91,16 @@ mod tests {
         &files.iter().find(|f| f.name == name).unwrap().data
     }
 
+    fn logics(logics: Vec<Vec<u8>>) -> Resources {
+        Resources {
+            logics,
+            ..Resources::default()
+        }
+    }
+
     #[test]
     fn layout() {
-        let files = files(&[vec![1, 2], vec![3]]).unwrap();
+        let files = files(&logics(vec![vec![1, 2], vec![3]])).unwrap();
         let names: Vec<_> = files.iter().map(|f| f.name).collect();
         assert_eq!(
             names,
@@ -106,6 +124,25 @@ mod tests {
     }
 
     #[test]
+    fn pictures_follow_the_logics() {
+        let files = files(&Resources {
+            logics: vec![vec![1]],
+            pictures: vec![vec![0xF0, 1, 0xFF], vec![0xFF]],
+        })
+        .unwrap();
+        assert_eq!(file(&files, "LOGDIR"), [0, 0, 0]);
+        assert_eq!(file(&files, "PICDIR"), [0, 0, 6, 0, 0, 14]);
+        assert_eq!(
+            file(&files, "VOL.0"),
+            [
+                0x12, 0x34, 0, 1, 0, 1, // logic 0
+                0x12, 0x34, 0, 3, 0, 0xF0, 1, 0xFF, // picture 0
+                0x12, 0x34, 0, 1, 0, 0xFF, // picture 1
+            ]
+        );
+    }
+
+    #[test]
     fn directory_entries() {
         assert_eq!(dir_entry(0, 0x12345), [0x01, 0x23, 0x45]);
         assert_eq!(dir_entry(2, 0xF_FFFF), [0x2F, 0xFF, 0xFF]);
@@ -120,7 +157,11 @@ mod tests {
 
     #[test]
     fn volume_limit() {
-        let logics = vec![vec![0; 0xFFF0]; 17];
-        assert_eq!(files(&logics), Err(TooLarge));
+        assert_eq!(files(&logics(vec![vec![0; 0xFFF0]; 17])), Err(TooLarge));
+        let resources = Resources {
+            logics: vec![vec![0; 0xFFF0]; 16],
+            pictures: vec![vec![0; 0xFFF0]],
+        };
+        assert_eq!(files(&resources), Err(TooLarge));
     }
 }
