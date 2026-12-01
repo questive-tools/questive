@@ -12,7 +12,7 @@ use questive::output::{OutputError, write_files};
 #[command(name = "qvc", bin_name = "qvc", version)]
 struct Cli {
     /// Check the program for errors without generating output
-    #[arg(long, conflicts_with = "output")]
+    #[arg(short, long, conflicts_with = "output")]
     check: bool,
 
     /// Directory for the generated game files, created if needed
@@ -20,7 +20,7 @@ struct Cli {
     output: Option<PathBuf>,
 
     /// Replace game files that already exist in the output directory
-    #[arg(long, conflicts_with = "check")]
+    #[arg(short, long, conflicts_with = "check")]
     force: bool,
 
     /// Questive source file
