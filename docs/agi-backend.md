@@ -69,7 +69,7 @@ The interpreter's `print` treats `\` as an escape for the next character, so a b
 | `G=\%\%d \%\%s \%\%\%\% (H)` | `G=%29555 % %%%% (H)` | not tested |
 | `I=a%%b (J)` | `I=ab (J)` | not tested |
 
-The window is sized from the text after the first stage, which is why `C=\%x (D)` overflows it. `%x` and `%d` print values from the interpreter's stack, `%s` a string, and other `%` sequences are displayed unchanged. No escape produces a literal `%` before a conversion letter, and a trailing `%` reads past the end of the message. Whether some `%` sequences are safe, for example a `%` followed by a space, has not been established, so all are rejected. ScummVM displays every escaped message literally, so testing in ScummVM alone would have missed this.
+The window is sized from the text after the first stage, which is why `C=\%x (D)` overflows it. `%x` and `%d` print values from the interpreter's stack, `%s` a string, and other `%` sequences are displayed unchanged. No escape produces a literal `%` before a conversion letter, and a trailing `%` reads past the end of the message. Whether some `%` sequences are safe, for example a `%` followed by a space, has not been established, so all are rejected (#17). ScummVM displays every escaped message literally, so testing in ScummVM alone would have missed this.
 
 ## Limits
 
