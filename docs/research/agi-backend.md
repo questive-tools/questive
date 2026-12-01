@@ -1,0 +1,170 @@
+# AGI backend investigation
+
+Status: proposal for review (issue #3). Nothing in this document is an accepted architectural decision until it is recorded in [DESIGN.md](../DESIGN.md).
+
+## Summary
+
+**Recommendation: generate AGI logic bytecode and resource files directly in Rust, without a third-party AGI compiler or library at build time or run time.** Use existing tools and specifications as references and as independent test oracles, not as dependencies.
+
+The main reasons:
+
+- The AGI 2 container formats that `qvc` must write are small and well documented. A dependency-free experiment of about 160 lines produces an AGI 2 and an AGI 3 "Hello, World!" game that ScummVM detects and runs (see [Experiment](#experiment)).
+- No existing AGI compiler is a good fit as a library. The maintained ones are GPL-licensed (WinAGI, QT AGI Studio) or are a stale TypeScript project with incomplete license metadata (Agikit). None are in Rust.
+- Emitting conventional logic source for an external compiler would add a second compiler and a second diagnostics layer. Mapping its errors back to Questive source would be awkward, and it would tie builds to another toolchain (Node.js or .NET).
+- Direct generation keeps reproducible builds, source-located diagnostics, resource allocation reports and future WASM builds entirely under our control.
+
+The recommendation is limited to the backend output layer. It does not add language features, and it does not commit to a backend framework. M1 needs only logic, message, directory and volume output for AGI 2.
+
+## Scope and criteria
+
+The issue asks for a comparison of three approaches:
+
+1. Generate conventional AGI logic source and compile it with an existing compiler.
+2. Reuse an existing compiler library.
+3. Generate bytecode and resources directly.
+
+The criteria come from the issue, [AGENTS.md](../../AGENTS.md) and [DESIGN.md](../DESIGN.md):
+
+- AGI 2 as the baseline, with AGI 3 later.
+- Reproducible builds.
+- Source-located diagnostics.
+- Testability.
+- Dependencies compatible with MIT distribution.
+- WASM portability, without making WASM a requirement.
+- Stock interpreter compatibility, not just ScummVM compatibility.
+
+## What the backend must write
+
+An AGI game is a set of data files that a separate interpreter loads. The interpreter is not part of `qvc`'s output.
+
+| File | AGI 2 | AGI 3 | Contents |
+| --- | --- | --- | --- |
+| Directories | `LOGDIR`, `PICDIR`, `VIEWDIR`, `SNDDIR` | One `<ID>DIR` file with an 8-byte header of four little-endian offsets, followed by the four directories in the order logic, picture, view, sound | 3-byte entries: 4-bit volume number, 20-bit offset, big-endian. `FF FF FF` marks a missing resource. At most 256 entries per type. |
+| Volumes | `VOL.0` to `VOL.15` | `<ID>VOL.0` to `<ID>VOL.15` | Resources, each with a header starting `12 34`. AGI 2: volume byte and little-endian length (5 bytes). AGI 3: volume byte with a picture flag in the top bit, uncompressed length and stored length (7 bytes). |
+| Logic | Uncompressed; messages XOR-encrypted with `Avis Durgan` | LZW-compressed with unencrypted messages, or uncompressed with encrypted messages | A little-endian code length, bytecode, then a message section. |
+| Vocabulary | `WORDS.TOK` | Same | 26 big-endian letter offsets, then prefix-compressed words with characters XORed with `0x7F` and a big-endian group number for each word. |
+| Inventory | `OBJECT` | Same | Name offsets and starting rooms, XOR-encrypted with `Avis Durgan`. |
+| Pictures, views, sounds | Vector picture commands, cel bitmaps, PC speaker sound | Pictures use a nibble-packed compression; other resources use LZW | Authored with existing editors for now (DESIGN.md, "Graphics and spatial interaction"). |
+
+Logic bytecode is a flat stream. Action commands are a 1-byte opcode followed by fixed-size arguments. `0xFF` opens and closes an `if` condition list, followed by a 2-byte little-endian forward jump. `0xFE` is an unconditional relative jump (used for `else` and `goto`). `0xFD` negates the next test and `0xFC` brackets an OR group. Opcode `0x00` returns. The interpreter's command table, including argument counts and types, comes from the interpreter release (`AGIDATA.OVL` in DOS releases). That is why the target interpreter version matters even for "AGI 2".
+
+I checked the details above against three sources: the AGI Specifications, Agikit's resource writer, and NAGI's resource loader. One detail the specification pages leave unclear: message offsets in a logic resource are relative to the byte after the message count, and entry 0 of the offset table is the end-of-text pointer. Encryption covers only the text, and restarts the key at the first message. The experiment encodes this and ScummVM decodes it correctly.
+
+## Existing tools
+
+| Tool | Language | License | Logic compiler | AGI 2 / AGI 3 output | Status | As a Questive dependency |
+| --- | --- | --- | --- | --- | --- | --- |
+| [Agikit](https://github.com/nbudin/agikit) | TypeScript (Node.js) | `@agikit/cli` declares MIT. `@agikit/core`, which holds the compiler, declares no license, and the repository has no `LICENSE` file. | Its own `.agilogic` syntax, not yet compatible with WinAGI projects. | Builds logic, picture, view, sound, `WORDS.TOK`, `OBJECT`; AGI 2 and AGI 3 including LZW and picture compression. | Last commit August 2022 (0.8.x). Per its changelog, only the compression code has tests. | Needs Node.js. License of the core package must be clarified before reuse. |
+| [WinAGI GDS](https://github.com/AGKorson/WinAGI-GDS) | C# (.NET 8); earlier VB6 | GPL-3.0-or-later (C# version); the [wiki](https://wiki.sierrahelp.com/index.php/WinAGI) lists GPL-2 for the VB6 line. | Two compilers (Sierra syntax and the community "fan" syntax), about 9,400 lines combined. | Full game editor. | Active; 3.0.1 released November 2026. | GPL rules out linking into MIT `qvc`. A separate-process build step would require .NET and is Windows-focused. |
+| [QT AGI Studio](https://github.com/Deledrius/agistudio) | C++ (Qt 6) | GPL-2.0 | AGI Studio syntax. | Full game editor. | Maintained fork; 1.4.00. | GPL, GUI application. Whether the compiler can run separately was not verified. |
+| [NAGI](https://github.com/sonneveld/nagi) | C (SDL2) | X11 (MIT-style) | None; it is an interpreter. | Reads AGI 2 and AGI 3. | Last commit May 2022. | Not a compiler. Its X11-licensed loader code is a useful reference for format details. |
+| [ScummVM AGI engine](https://github.com/scummvm/scummvm/tree/master/engines/agi) | C++ | GPL-3.0-or-later | None; it is an interpreter. | Reads AGI 2 and AGI 3. | Active. | Test target only. Do not copy code. |
+| Rust projects ([RAGI](https://github.com/SavourySnaX/RAGI), [agi-pic-viewer](https://github.com/felstead/agi-pic-viewer)) | Rust | Not stated | None | Read-only (interpreter, picture viewer) | Small, inactive since 2022–2023. | No Rust crate for writing AGI resources was found. |
+| [lanceewing/agi](https://github.com/lanceewing/agi) | Assembly/C | No license; recovered Sierra source | — | — | Historical | Reference for interpreter behavior only. Do not copy. |
+
+Specifications: the [AGI Specifications](https://wiki.sierrahelp.com/index.php/AGI_Specs) (Lance Ewing, Peter Kelly and others, 1997–1998; also mirrored on the [ScummVM wiki](https://wiki.scummvm.org/index.php/AGI/Specifications)). No explicit license for the specification text was found. We can implement from the documented facts, but should not copy large passages into our documentation.
+
+## Alternatives
+
+### 1. Generate conventional logic source
+
+`qvc` would lower Questive to AGI Studio, WinAGI or Agikit logic source, then call that tool to produce resources.
+
+- **For:** The intermediate output is readable and familiar to AGI developers. The external compiler takes care of bytecode details.
+- **Against:**
+  - Every candidate compiler is GPL-licensed or has unclear license metadata. Running it as a separate process may avoid linking concerns, but users and CI would then need Node.js or .NET, and Windows for WinAGI in practice.
+  - Diagnostics from the second compiler refer to generated code, not Questive source. `qvc` would need to avoid ever producing code that the second compiler rejects, which means reimplementing most of its checks anyway.
+  - Logic syntaxes are not interchangeable between tools, and none is a stable, specified interface.
+  - `qvc` still has to write or call something for `WORDS.TOK`, `OBJECT`, packaging and AGI 3 compression, so the dependency does not remove the resource layer.
+  - Reproducibility depends on another tool's version.
+  - Running in WASM would require the external tool to run there too.
+
+### 2. Reuse a compiler library
+
+`qvc` would call an existing compiler's internal API.
+
+- **For:** Saves writing an assembler and LZW compressor.
+- **Against:**
+  - There is no Rust library. Agikit's `@agikit/core` would require embedding a JavaScript runtime. WinAGI's compiler is C#, GPL, and coupled to its editor.
+  - Of the candidates, only Agikit could be MIT-compatible, and its core package's license is not stated.
+  - The parts that could be reused (the assembler, XOR encryption and LZW) are a small fraction of the work. The hard parts of `qvc`, such as allocation, lowering and diagnostics, are Questive-specific and gain nothing from these libraries.
+
+A Rust port of selected Agikit or NAGI algorithms is possible, with attribution, once the licenses are confirmed. It is not needed for M1.
+
+### 3. Generate bytecode and resources directly (recommended)
+
+`qvc` lowers to an in-memory list of AGI logic instructions and resolved jumps, assembles them, and writes directories, volumes, `WORDS.TOK` and `OBJECT` itself.
+
+- **For:**
+  - No runtime or build-time dependencies. MIT licensing stays simple.
+  - Diagnostics, limit checks and allocation reports are reported against Questive source positions, because `qvc` controls every step.
+  - Output is a pure function of the input. With fixed resource ordering and no timestamps, builds are byte-for-byte reproducible. The experiment's output is already identical across runs.
+  - Testing is straightforward: golden byte tests for each encoder, round-trip tests through an in-tree decoder, and smoke tests in ScummVM.
+  - The AGI 3 differences (combined directory, 7-byte headers, LZW, picture compression) are self-contained additions to the same writer.
+  - Pure Rust with byte-buffer output compiles to `wasm32` without changes. Only the CLI's file input and output depend on the platform.
+- **Against:**
+  - We own correctness for every encoding. This is mitigated by the specifications, by cross-checking with independent decoders (ScummVM, NAGI, Agikit's extractor), and by testing on stock interpreters.
+  - Without an intermediate source language there is no readable intermediate output for debugging. A debug listing of the generated instructions would cover this. That is a tooling feature, not a language feature; whether and when to add it is a separate decision.
+  - AGI 3 LZW compression must be written and tested. AGI 3 is post-MVP.
+
+## Experiment
+
+[`agi-backend/hello_agi.rs`](agi-backend/hello_agi.rs) is a standalone, dependency-free Rust program. It is not production code and is not part of a Cargo workspace. It writes the equivalent of:
+
+```text
+if (!isset(f200)) { set(f200); print("Hello, World!"); }
+return();
+```
+
+as logic 0, with an empty picture 0, an empty vocabulary and a one-entry `OBJECT` file. It can produce either AGI 2 (`LOGDIR` … `VOL.0`) or AGI 3 (`QVDIR`, `QVVOL.0`, resources stored uncompressed).
+
+```sh
+rustc --edition 2024 -O docs/research/agi-backend/hello_agi.rs -o hello_agi
+./hello_agi v2 out/v2
+./hello_agi v3 out/v3
+```
+
+Results, on Linux with ScummVM 2026.1.0 under Xvfb:
+
+- `scummvm --detect` identifies `out/v2` as "Fanmade AGI game (Unknown v2 Game/DOS)" and `out/v3` as "Fanmade AGI game (Unknown v3 Game/DOS)".
+- Both run and display a "Hello, World!" message box. ScummVM emulates Sierra AGI v2.917 for the v2 game by default.
+- Two runs of the generator produce byte-identical output.
+- The AGI 2 game is 111 bytes across seven files.
+
+Limitations:
+
+- **Not yet tested on a stock Sierra interpreter.** No original interpreter is available in this environment, and DESIGN.md does not assume a right to redistribute one. M1 still requires running on an original DOS interpreter (issue #2). That check needs a legally obtained interpreter, run under DOSBox and later on real hardware.
+- LZW and picture compression were not exercised.
+- The minimal `WORDS.TOK` and `OBJECT` files were accepted by ScummVM, but stock interpreters may be stricter.
+- No views, sounds or input handling.
+
+## Risks and open questions
+
+These need answers during M1 or later. None of them change the recommendation.
+
+- **Interpreter profiles.** Command availability and argument counts differ between interpreter releases. The backend needs one command table per supported interpreter profile, starting with a single late AGI 2 profile. DESIGN.md already leaves the exact version open. The candidate should be chosen from interpreter versions that can be tested legally on stock DOS.
+- **Stock interpreter validation.** A repeatable way to run a user-supplied original interpreter in DOSBox, possibly in local or self-hosted CI, without committing or downloading the interpreter in public CI.
+- **Minimum game file set.** Confirm which files and resources stock interpreters require, for example whether an empty `VIEWDIR` or `SNDDIR` is acceptable and what `OBJECT` must contain.
+- **Volume layout.** Floppy-sized volumes and resource placement matter for real hardware distribution, not for M1.
+- **Reference licensing.** Ask the Agikit author to clarify the `@agikit/core` license if we want to port its LZW or picture compression code. Otherwise implement from the specifications. Do not copy GPL code from ScummVM, WinAGI or AGI Studio.
+- **Oracle tooling in CI.** ScummVM headless smoke tests (the `--detect` check, plus screen capture under Xvfb as in the experiment) are practical on Linux. Running the experiment needed only ScummVM's Debian package and three library packages, extracted without root.
+
+## Proposed next steps
+
+After review and acceptance:
+
+1. Record the decision in DESIGN.md under "Compiler architecture", replacing "No dependency or backend implementation is selected yet", and keep this document as the rationale.
+2. In M1, implement a small `qvc` backend module covering AGI 2 logic assembly (with resolved jumps), message encoding, directories and volumes, plus golden-byte tests. Do not move the experiment code into the compiler as is.
+3. Track as separate issues: interpreter profile selection, stock interpreter test procedure, ScummVM smoke tests in CI, and AGI 3 compression (post-MVP).
+
+## References
+
+- AGI Specifications, Chapter 5 (resource formats): <https://wiki.sierrahelp.com/index.php/AGI_Specifications:_Chapter_5_-_Resource_Formats>
+- AGI Specifications, Chapter 6 (logic resources): <https://wiki.sierrahelp.com/index.php/AGI_Specifications:_Chapter_6_-_Logic_Resources>
+- AGI DIR file: <https://wiki.sierrahelp.com/index.php/AGI_DIR_File>
+- VOL file: <https://wiki.sierrahelp.com/index.php/VOL_File_(AGI)>
+- Agikit, resource and logic writers: `packages/core/src/Build/WriteResources.ts`, `packages/core/src/Scripting/WriteLogic.ts`, `packages/core/src/Build/BuildWordsTok.ts`, `packages/core/src/Build/BuildObjectList.ts` at <https://github.com/nbudin/agikit>
+- NAGI, logic loading and message decryption: `src/logic/logic_base.c`, `src/decrypt.c` at <https://github.com/sonneveld/nagi>
+- WinAGI GDS: <https://github.com/AGKorson/WinAGI-GDS>
+- QT AGI Studio: <https://github.com/Deledrius/agistudio>, <https://sourceforge.net/projects/agistudio/>
+- ScummVM AGI engine: <https://github.com/scummvm/scummvm/tree/master/engines/agi>
