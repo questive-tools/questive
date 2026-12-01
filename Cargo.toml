@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+unicode-width = "0.2.3"
 
 
 [package.metadata.deb]

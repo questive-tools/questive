@@ -2,6 +2,8 @@
 
 use std::fmt::Write;
 
+use unicode_width::UnicodeWidthStr;
+
 use crate::source::{SourceFile, Span};
 
 /// How serious a diagnostic is.
@@ -112,8 +114,9 @@ impl Diagnostic {
 
 /// Writes the location, source line and underline for a span.
 ///
-/// The reported column counts Unicode scalar values in the original source;
-/// the underline is positioned using the displayed, escaped line.
+/// The reported column counts Unicode scalar values in the original source.
+/// The underline is positioned using the terminal display width of the
+/// escaped line, so wide characters take two cells and combining marks none.
 fn snippet(out: &mut String, file: &SourceFile, span: Span, label: Option<&str>) {
     let (line, column) = file.line_col(span.start);
     let text = file.line_text(line);
@@ -130,7 +133,7 @@ fn snippet(out: &mut String, file: &SourceFile, span: Span, label: Option<&str>)
     let mut width = 0;
     for (i, c) in text.chars().enumerate() {
         let display = display_char(c);
-        let cells = display.chars().count();
+        let cells = display.width();
         if i < start {
             indent += cells;
         } else if i < end {
@@ -301,6 +304,27 @@ note: first declared here
                 .render(&file)
                 .ends_with("1 | room<U+000D>hello\n  |     ^^^^^^^^\n")
         );
+    }
+
+    #[test]
+    fn underline_uses_display_width() {
+        // Wide characters take two cells, a combining mark none.
+        let file = SourceFile::new("game.qv", "// 漢字 e\u{301} $");
+        let offset = file.text().find('$').unwrap();
+        let rendered = Diagnostic::error("x")
+            .with_span(Span::new(offset, offset + 1))
+            .render(&file);
+        assert!(rendered.contains("game.qv:1:10\n"), "{rendered}");
+        assert!(
+            rendered.ends_with(&format!("  | {}^\n", " ".repeat(10))),
+            "{rendered}"
+        );
+
+        let file = SourceFile::new("game.qv", "x 漢字 y");
+        let rendered = Diagnostic::error("x")
+            .with_span(Span::new(2, 8))
+            .render(&file);
+        assert!(rendered.ends_with("  |   ^^^^\n"), "{rendered}");
     }
 
     #[test]

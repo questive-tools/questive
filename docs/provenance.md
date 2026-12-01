@@ -9,6 +9,7 @@ Questive's own code and documentation are MIT licensed ([LICENSE](../LICENSE)). 
 | Crate | Purpose | License |
 |---|---|---|
 | `clap` | Command-line argument parsing | MIT OR Apache-2.0 |
+| `unicode-width` | Terminal display width for diagnostic underlines | MIT OR Apache-2.0 |
 
 The table lists direct dependencies only; [THIRD-PARTY-NOTICES.txt](../THIRD-PARTY-NOTICES.txt) lists every crate in the build.
 
