@@ -1,9 +1,10 @@
-//! Recursive descent parser for the M1 language subset.
+//! Recursive descent parser for the implemented language subset.
 //!
 //! ```text
 //! program  = item* EOF
 //! item     = "object" IDENT "{" property* "}"
-//!          | "room" IDENT "{" handler* "}"
+//!          | "room" IDENT "{" ( property | handler )* "}"
+//!          | "picture" IDENT "{" property* "}"
 //! property = IDENT "=" expr ";"
 //! handler  = "on" IDENT "{" call* "}"
 //! call     = IDENT "(" [ expr ( "," expr )* ] ")" ";"
@@ -13,7 +14,9 @@
 //! Keywords are identifiers recognized by position. Parsing stops at the
 //! first syntax error.
 
-use crate::ast::{Call, Expr, Handler, Ident, Item, ObjectDecl, Program, Property, RoomDecl};
+use crate::ast::{
+    Call, Expr, Handler, Ident, Item, ObjectDecl, PictureDecl, Program, Property, RoomDecl,
+};
 use crate::diagnostic::Diagnostic;
 use crate::lexer::{Token, TokenKind};
 use crate::source::{SourceFile, Span};
@@ -35,7 +38,8 @@ struct Parser<'a> {
 }
 
 /// Declarations from the design that are not implemented yet.
-const UNSUPPORTED_DECLARATIONS: &[&str] = &["area", "class", "import", "let", "var", "verb"];
+const UNSUPPORTED_DECLARATIONS: &[&str] =
+    &["area", "class", "import", "let", "var", "verb", "view"];
 
 impl<'a> Parser<'a> {
     fn peek(&self) -> Token {
@@ -107,6 +111,9 @@ impl<'a> Parser<'a> {
                 "room" if token.kind == TokenKind::Ident => {
                     items.push(Item::Room(self.room()?));
                 }
+                "picture" if token.kind == TokenKind::Ident => {
+                    items.push(Item::Picture(self.picture()?));
+                }
                 "on" if token.kind == TokenKind::Ident => {
                     return Err(
                         Diagnostic::error("game-level handlers are not supported yet")
@@ -118,7 +125,7 @@ impl<'a> Parser<'a> {
                     return Err(Diagnostic::error(format!("`{word}` is not supported yet"))
                         .with_span(token.span));
                 }
-                _ => return Err(self.unexpected("`object` or `room`")),
+                _ => return Err(self.unexpected("`object`, `picture` or `room`")),
             }
         }
     }
@@ -131,35 +138,60 @@ impl<'a> Parser<'a> {
                 Diagnostic::error("superclasses are not supported yet").with_span(self.peek().span)
             );
         }
+        let properties = self.properties()?;
+        Ok(ObjectDecl { name, properties })
+    }
+
+    fn picture(&mut self) -> Result<PictureDecl, Diagnostic> {
+        self.bump();
+        let name = self.ident("a picture name")?;
+        let properties = self.properties()?;
+        Ok(PictureDecl { name, properties })
+    }
+
+    /// A block of property assignments: `{ PROPERTY = VALUE; ... }`
+    fn properties(&mut self) -> Result<Vec<Property>, Diagnostic> {
         self.expect(TokenKind::LBrace, "`{`")?;
         let mut properties = Vec::new();
         while self.peek().kind != TokenKind::RBrace {
             let name = self.ident("a property name or `}`")?;
-            self.expect(TokenKind::Eq, "`=`")?;
-            let value = self.expr()?;
-            self.expect(TokenKind::Semi, "`;`")?;
-            properties.push(Property { name, value });
+            properties.push(self.property(name)?);
         }
         self.bump();
-        Ok(ObjectDecl { name, properties })
+        Ok(properties)
+    }
+
+    /// The rest of a property assignment, after its name.
+    fn property(&mut self, name: Ident) -> Result<Property, Diagnostic> {
+        self.expect(TokenKind::Eq, "`=`")?;
+        let value = self.expr()?;
+        self.expect(TokenKind::Semi, "`;`")?;
+        Ok(Property { name, value })
     }
 
     fn room(&mut self) -> Result<RoomDecl, Diagnostic> {
         self.bump();
         let name = self.ident("a room name")?;
         self.expect(TokenKind::LBrace, "`{`")?;
+        let mut properties = Vec::new();
         let mut handlers = Vec::new();
         while self.peek().kind != TokenKind::RBrace {
-            if !self.at_keyword("on") {
-                return Err(self.unexpected("`on` or `}`"));
+            if self.at_keyword("on") {
+                let on = self.bump().span;
+                let event = self.ident("an event name")?;
+                let body = self.block()?;
+                handlers.push(Handler { on, event, body });
+            } else {
+                let name = self.ident("`on`, a property name or `}`")?;
+                properties.push(self.property(name)?);
             }
-            let on = self.bump().span;
-            let event = self.ident("an event name")?;
-            let body = self.block()?;
-            handlers.push(Handler { on, event, body });
         }
         self.bump();
-        Ok(RoomDecl { name, handlers })
+        Ok(RoomDecl {
+            name,
+            properties,
+            handlers,
+        })
     }
 
     fn block(&mut self) -> Result<Vec<Call>, Diagnostic> {
@@ -280,6 +312,33 @@ mod tests {
     }
 
     #[test]
+    fn pictures_and_room_properties() {
+        let text = "picture p { file = \"p.agp\"; }\n\
+                    room r { picture = p; on enter {} other = \"x\"; }";
+        let program = parse_text(text).unwrap();
+        assert_eq!(
+            program.items[0],
+            Item::Picture(PictureDecl {
+                name: ident("p", 8),
+                properties: vec![Property {
+                    name: ident("file", 12),
+                    value: Expr::Str {
+                        value: "p.agp".to_string(),
+                        span: Span::new(19, 26),
+                    },
+                }],
+            })
+        );
+        let Item::Room(room) = &program.items[1] else {
+            panic!("expected a room");
+        };
+        assert_eq!(room.properties.len(), 2);
+        assert_eq!(room.properties[0].value, Expr::Name(ident("p", 49)));
+        assert_eq!(room.properties[1].name.name, "other");
+        assert_eq!(room.handlers.len(), 1);
+    }
+
+    #[test]
     fn multiple_arguments() {
         let program = parse_text("room r { on enter { f(a, \"b\", c); } }").unwrap();
         let Item::Room(room) = &program.items[0] else {
@@ -291,10 +350,13 @@ mod tests {
     #[test]
     fn syntax_errors() {
         let cases = [
-            ("hello", "expected `object` or `room`, found `hello`"),
+            (
+                "hello",
+                "expected `object`, `picture` or `room`, found `hello`",
+            ),
             (
                 "\"x\"",
-                "expected `object` or `room`, found a string literal",
+                "expected `object`, `picture` or `room`, found a string literal",
             ),
             ("object", "expected an object name, found end of file"),
             ("object ego location", "expected `{`, found `location`"),
@@ -307,10 +369,14 @@ mod tests {
                 "expected a string literal or a name, found `;`",
             ),
             ("object ego { location = a }", "expected `;`, found `}`"),
+            ("room r { picture p; }", "expected `=`, found `p`"),
             (
-                "room r { picture = p; }",
-                "expected `on` or `}`, found `picture`",
+                "room r { \"p\" }",
+                "expected `on`, a property name or `}`, found a string literal",
             ),
+            ("picture", "expected a picture name, found end of file"),
+            ("picture p file", "expected `{`, found `file`"),
+            ("picture p { on enter {} }", "expected `=`, found `enter`"),
             (
                 "room r { on enter { print(\"a\") } }",
                 "expected `;`, found `}`",
@@ -339,6 +405,10 @@ mod tests {
         assert_eq!(
             parse_text("area island {}").unwrap_err().message,
             "`area` is not supported yet"
+        );
+        assert_eq!(
+            parse_text("view v {}").unwrap_err().message,
+            "`view` is not supported yet"
         );
         assert_eq!(
             parse_text("on start {}").unwrap_err().message,

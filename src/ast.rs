@@ -1,4 +1,4 @@
-//! Syntax tree for the M1 language subset.
+//! Syntax tree for the implemented language subset.
 
 use crate::source::Span;
 
@@ -11,6 +11,7 @@ pub struct Program {
 pub enum Item {
     Object(ObjectDecl),
     Room(RoomDecl),
+    Picture(PictureDecl),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,11 +33,19 @@ pub struct Property {
     pub value: Expr,
 }
 
-/// `room NAME { on EVENT { ... } ... }`
+/// `room NAME { PROPERTY = VALUE; ... on EVENT { ... } ... }`
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomDecl {
     pub name: Ident,
+    pub properties: Vec<Property>,
     pub handlers: Vec<Handler>,
+}
+
+/// `picture NAME { PROPERTY = VALUE; ... }`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PictureDecl {
+    pub name: Ident,
+    pub properties: Vec<Property>,
 }
 
 /// `on EVENT { STATEMENT ... }`

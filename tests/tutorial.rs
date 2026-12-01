@@ -141,16 +141,30 @@ fn hello_world_matches_the_verified_output() {
     }
 }
 
-/// The error shown in chapter 1's "Mistakes" section is what `qvc` reports.
-#[test]
-fn hello_world_mistake_matches_qvc() {
-    let chapter = tutorial_dir().join("01-hello-world");
-    let source = fs::read_to_string(chapter.join("hello.qv")).unwrap();
-    let broken = source.replace("location = hello;", "location = helo;");
-    assert_ne!(broken, source);
-    let dir = scratch("hello-mistake");
-    fs::write(dir.join("hello.qv"), broken).unwrap();
-    let out = qvc(&dir, &["--check", "hello.qv"]);
+/// Checks that the error example in a chapter's "Mistakes" section is what
+/// `qvc` reports after replacing `from` with `to` in the chapter's game.
+/// The chapter's `art` directory, if any, is copied along with the source.
+fn mistake_matches_qvc(chapter: &str, source: &str, from: &str, to: &str) {
+    let chapter = tutorial_dir().join(chapter);
+    let text = fs::read_to_string(chapter.join(source))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let broken = text.replace(from, to);
+    assert_ne!(broken, text);
+    let dir = scratch(&format!(
+        "mistake-{}-{source}",
+        chapter.file_name().unwrap().to_str().unwrap()
+    ));
+    fs::write(dir.join(source), broken).unwrap();
+    let art = chapter.join("art");
+    if art.is_dir() {
+        fs::create_dir(dir.join("art")).unwrap();
+        for entry in fs::read_dir(&art).unwrap() {
+            let path = entry.unwrap().path();
+            fs::copy(&path, dir.join("art").join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    let out = qvc(&dir, &["--check", source]);
     assert_eq!(out.status.code(), Some(1));
 
     let stderr = String::from_utf8(out.stderr).unwrap();
@@ -159,4 +173,40 @@ fn hello_world_mistake_matches_qvc() {
         .find(|block| block.starts_with("error:"))
         .expect("an error example");
     assert_eq!(stderr, shown);
+}
+
+/// The error shown in chapter 1's "Mistakes" section is what `qvc` reports.
+#[test]
+fn hello_world_mistake_matches_qvc() {
+    mistake_matches_qvc(
+        "01-hello-world",
+        "hello.qv",
+        "location = hello;",
+        "location = helo;",
+    );
+}
+
+/// The error shown in chapter 2's "Mistakes" section is what `qvc` reports.
+#[test]
+fn island_picture_mistake_matches_qvc() {
+    mistake_matches_qvc(
+        "02-a-room-of-your-own",
+        "island.qv",
+        "picture = beach_picture;",
+        "picture = beach;",
+    );
+}
+
+/// Chapter 2's picture was verified on Sierra's interpreter and ScummVM, so
+/// it must be packaged unchanged.
+#[test]
+fn island_picture_is_packaged_unchanged() {
+    let chapter = tutorial_dir().join("02-a-room-of-your-own");
+    let out_dir = scratch("island-picture");
+    let out = qvc(&chapter, &["island.qv", "-o", out_dir.to_str().unwrap()]);
+    assert!(out.status.success());
+    let picture = fs::read(chapter.join("art/beach.agp")).unwrap();
+    let volume = fs::read(out_dir.join("VOL.0")).unwrap();
+    assert!(volume.ends_with(&picture));
+    assert_eq!(fs::read(out_dir.join("PICDIR")).unwrap().len(), 3);
 }

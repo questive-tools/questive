@@ -4,7 +4,8 @@
 
 The backend has two stages, kept separate from the engine-independent game representation (`src/game.rs`):
 
-- **Lowering** (`src/agi/lower.rs`) turns the game into AGI logic resources. It assigns logic numbers, applies AGI's limits and encodes message text, reporting source-located errors.
+- **Picture validation** (`src/agi/picture.rs`) checks imported picture files against the [import contract](research/agi-resource-import.md#proposed-import-contract).
+- **Lowering** (`src/agi/lower.rs`) turns the game into AGI logic resources. It assigns logic and picture numbers, applies AGI's limits and encodes message text, reporting source-located errors.
 - **Serialization** (`src/agi/v2.rs`, with bytecode and logic encoding in `src/agi/logic.rs`) writes those resources as AGI 2 files.
 
 ## Generated files
@@ -12,8 +13,9 @@ The backend has two stages, kept separate from the engine-independent game repre
 | File | Contents |
 |---|---|
 | `LOGDIR` | One 3-byte entry per logic: volume (4 bits) and offset (20 bits), big-endian |
-| `PICDIR`, `VIEWDIR`, `SNDDIR` | Empty: there are no pictures, views or sounds yet |
-| `VOL.0` | Every logic, each with a 5-byte header (`12 34`, volume, little-endian length) |
+| `PICDIR` | One 3-byte entry per picture, in the same format |
+| `VIEWDIR`, `SNDDIR` | Empty: there are no views or sounds yet |
+| `VOL.0` | Every logic, then every picture, each with a 5-byte header (`12 34`, volume, little-endian length) |
 | `WORDS.TOK` | No vocabulary: 26 empty letter offsets and a terminator |
 | `OBJECT` | One placeholder inventory item, `?`, and room for 16 animated objects, encrypted |
 
@@ -34,17 +36,37 @@ call.v(v0);             // v0 is the current room
 return();
 ```
 
-A room logic runs its `on enter` handler while the interpreter's new-room flag, `f5`, is set, which it is during the first cycle in a room:
+A room logic runs its `on enter` handler while the interpreter's new-room flag, `f5`, is set, which it is during the first cycle in a room. A room with a `picture` first draws it and shows it, so it is on screen before the handler runs:
 
 ```text
 if (isset(f5)) {
+    assignn(v200, 0);   // the picture's number; picture commands take a variable
+    load.pic(v200);
+    draw.pic(v200);     // clears the picture buffer, then draws
+    discard.pic(v200);
+    show.pic();
     print(m1);          // print("...")
     quit(1);            // quit(): quit without asking
 }
 return();
 ```
 
+A room without a `picture` has no picture commands, as in M1. What the screen shows on moving from a room with a picture to one without is left to the room transition design.
+
 Flag 200 is cleared when the game restarts, so a restart is a new game, as the [design](DESIGN.md#future-game-wide-initialization) requires. Each distinct message is stored once per logic.
+
+## Pictures
+
+A picture file is a raw, uncompressed AGI picture, as described in [Picture and view resources](DESIGN.md#picture-and-view-resources). Pictures that a room uses are numbered from 0 in declaration order and packaged unchanged. A picture that no room uses is still read and validated, but left out, with a warning.
+
+Every picture is validated strictly, because how Sierra's interpreter handles malformed pictures is undocumented (see the [import contract](research/agi-resource-import.md#proposed-import-contract)):
+
+- The file is a sequence of drawing commands `F0` to `FA`, each followed by argument bytes below `F0`, and ends with `FF`. Any other command byte, or anything after the `FF`, is an error.
+- Colours are 0 to 15. A pen setting (`F9`) may only use the size, shape and splatter bits (`37`). A command's arguments must form complete points, or complete pattern-and-point groups for a splatter pen. A command with no arguments does nothing and is accepted.
+- Every x coordinate is at most 159 and every y coordinate at most 167, including each end point of a relative line (`F7`).
+- The file is at most 65,535 bytes, the largest resource a `VOL` header describes. This is checked first, and `qvc` reads at most one byte more than that, so choosing a huge file by mistake costs neither time nor memory.
+
+An error points at the `file` string and gives the byte offset of the problem. If the file is invalid but recognisably in a related format, a second note says so and how to get a raw export: a file that still has a 5-byte `VOL` header with a matching length (as AGDS writes), a JSON file (as Agikit 0.8 writes), or an AGI 3 picture with packed colour numbers. These are identified only after validation fails, so a valid picture is never rejected for resembling one.
 
 ## Message text
 
@@ -79,6 +101,7 @@ These produce compilation errors:
 - More than 255 distinct messages in one room.
 - A room whose logic exceeds 64 KiB.
 - Game data larger than one volume file (1 MiB). Splitting data across volumes is not supported yet.
+- An invalid picture, or one larger than 65,535 bytes (see [Pictures](#pictures)).
 
 Whether a message fits in a message window is not checked.
 
@@ -88,5 +111,7 @@ Hello World (`tests/golden/hello`) was run on:
 
 - **Interpreter 2.936** from the GOG release of *Space Quest II*, under DOSBox-X 2026.01.02 with only the interpreter files copied next to the generated data. The message window shows "Hello, World!", and pressing Enter returns to DOS.
 - **ScummVM 2026.1.0** on the generated data alone, as a fan-made AGI game. The message window shows "Hello, World!", and pressing Enter quits.
+
+Chapter 2's game (`docs/tutorial/02-a-room-of-your-own`), the first with a picture, was run on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0. Both draw the whole beach picture, with the same colours and shapes, and show the message window over it; pressing Enter returns to DOS or closes ScummVM. `cargo test` checks that the picture is packaged unchanged. Physical DOS hardware has not been tested yet.
 
 `cargo test` compares the compiled Hello World with the golden files in `tests/golden/hello`. After an intended change to the output, regenerate them with `UPDATE_GOLDEN=1 cargo test`, and run the result on both interpreters again.

@@ -1,7 +1,9 @@
 //! The engine-independent semantic representation of a checked game.
 //!
 //! Target backends lower this representation; it holds no AGI-specific
-//! details. Text stays Unicode until target-specific encoding.
+//! details. Text stays Unicode until target-specific encoding. Resource file
+//! contents are target-native data that the checker reads but does not
+//! interpret; the target validates them.
 
 use crate::source::Span;
 
@@ -9,6 +11,8 @@ use crate::source::Span;
 pub struct Game {
     /// Rooms in declaration order.
     pub rooms: Vec<Room>,
+    /// Pictures in declaration order, including unused ones.
+    pub pictures: Vec<Picture>,
     /// Index into `rooms` of the room containing `ego` at the start.
     pub start_room: usize,
 }
@@ -17,8 +21,25 @@ pub struct Game {
 pub struct Room {
     pub name: String,
     pub span: Span,
+    /// Index into `pictures` of the picture shown when the room is entered.
+    pub picture: Option<usize>,
     /// Statements of the `on enter` handler, in order.
     pub on_enter: Vec<Stmt>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    pub name: String,
+    /// The `file` path as written in the source.
+    pub path: String,
+    /// The string literal giving the path, including its quotes. Problems
+    /// with the file's contents are reported here.
+    pub path_span: Span,
+    /// The file's contents.
+    pub data: Vec<u8>,
+    /// Whether a room refers to the picture. An unused picture is still
+    /// validated, but not packaged.
+    pub used: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

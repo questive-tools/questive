@@ -1,27 +1,58 @@
-//! Semantic checks for the M1 language subset, producing a [`Game`].
+//! Semantic checks for the implemented language subset, producing a
+//! [`Game`].
 //!
 //! The checker collects multiple independent semantic errors rather than
 //! stopping at the first. It may skip invalid subtrees, such as a duplicate
 //! handler or an unsupported object, to avoid cascading diagnostics.
+//!
+//! Resource files are read here, through a caller-supplied function, so that
+//! a missing file is reported at its path like other semantic errors. Their
+//! contents are left to the target to validate.
 
 use std::collections::HashMap;
+use std::io;
 
-use crate::ast::{Call, Expr, Ident, Item, ObjectDecl, Program};
+use crate::ast::{Call, Expr, Ident, Item, ObjectDecl, PictureDecl, Program, Property};
 use crate::diagnostic::Diagnostic;
-use crate::game::{Game, Room, Stmt};
+use crate::game::{Game, Picture, Room, Stmt};
 use crate::source::Span;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Object,
     Room,
+    Picture,
 }
+
+impl Kind {
+    fn noun(self) -> &'static str {
+        match self {
+            Kind::Object => "object",
+            Kind::Room => "room",
+            Kind::Picture => "picture",
+        }
+    }
+
+    fn article(self) -> &'static str {
+        match self {
+            Kind::Object => "an",
+            Kind::Room | Kind::Picture => "a",
+        }
+    }
+}
+
+type Names<'a> = HashMap<&'a str, (Kind, Span)>;
+
+/// Reads a resource file, given its path as written in the source. The
+/// caller resolves the path, which has already been checked to be a plain
+/// relative path using `/` separators.
+pub type ReadFile<'a> = dyn FnMut(&str) -> io::Result<Vec<u8>> + 'a;
 
 const START_NOTE: &str = "the game starts in the room named by `ego`'s `location` property";
 
-/// Checks a parsed program. The game is `None` if any diagnostic is an
-/// error; warnings do not prevent it.
-pub fn check(program: &Program) -> (Option<Game>, Vec<Diagnostic>) {
+/// Checks a parsed program, reading resource files with `read`. The game is
+/// `None` if any diagnostic is an error; warnings do not prevent it.
+pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagnostic>) {
     let mut diagnostics = Vec::new();
     let names = declare(program, &mut diagnostics);
 
@@ -50,14 +81,55 @@ pub fn check(program: &Program) -> (Option<Game>, Vec<Diagnostic>) {
         }
     };
 
+    // Pictures by name. A duplicate keeps the first declaration's index; the
+    // duplicate itself has already been reported.
+    let mut pictures = Vec::new();
+    let mut picture_index = HashMap::new();
+    for item in &program.items {
+        let Item::Picture(decl) = item else { continue };
+        picture_index
+            .entry(decl.name.name.as_str())
+            .or_insert(pictures.len());
+        pictures.push(picture(decl, read, &mut diagnostics));
+    }
+
     let rooms: Vec<Room> = program
         .items
         .iter()
         .filter_map(|item| match item {
             Item::Room(room) => Some(room),
-            Item::Object(_) => None,
+            Item::Object(_) | Item::Picture(_) => None,
         })
         .map(|room| {
+            let mut picture = None;
+            let mut picture_set: Option<&Property> = None;
+            for property in &room.properties {
+                if property.name.name != "picture" {
+                    diagnostics.push(
+                        Diagnostic::error(format!(
+                            "property `{}` is not supported yet",
+                            property.name.name
+                        ))
+                        .with_span(property.name.span)
+                        .with_note("only `picture` is supported on rooms so far"),
+                    );
+                    continue;
+                }
+                if let Some(first) = picture_set {
+                    diagnostics.push(repeated(property, first));
+                    continue;
+                }
+                picture_set = Some(property);
+                match resolve(&property.value, "picture", Kind::Picture, &names) {
+                    Ok(name) => {
+                        let index = picture_index[name];
+                        pictures[index].used = true;
+                        picture = Some(index);
+                    }
+                    Err(diagnostic) => diagnostics.push(diagnostic),
+                }
+            }
+
             let mut first_enter: Option<Span> = None;
             let mut on_enter = Vec::new();
             for handler in &room.handlers {
@@ -92,10 +164,29 @@ pub fn check(program: &Program) -> (Option<Game>, Vec<Diagnostic>) {
             Room {
                 name: room.name.name.clone(),
                 span: room.name.span,
+                picture,
                 on_enter,
             }
         })
         .collect();
+
+    for (decl, picture) in program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Picture(decl) => Some(decl),
+            _ => None,
+        })
+        .zip(&pictures)
+    {
+        if !picture.used {
+            diagnostics.push(
+                Diagnostic::warning(format!("picture `{}` is never used", decl.name.name))
+                    .with_span(decl.name.span)
+                    .with_note("it is still checked, but not included in the game"),
+            );
+        }
+    }
 
     if diagnostics.iter().any(Diagnostic::is_error) {
         return (None, diagnostics);
@@ -105,19 +196,24 @@ pub fn check(program: &Program) -> (Option<Game>, Vec<Diagnostic>) {
         .iter()
         .position(|room| room.name == start)
         .expect("start room is declared");
-    (Some(Game { rooms, start_room }), diagnostics)
+    (
+        Some(Game {
+            rooms,
+            pictures,
+            start_room,
+        }),
+        diagnostics,
+    )
 }
 
 /// Collects named declarations, reporting names declared more than once.
-fn declare<'a>(
-    program: &'a Program,
-    diagnostics: &mut Vec<Diagnostic>,
-) -> HashMap<&'a str, (Kind, Span)> {
+fn declare<'a>(program: &'a Program, diagnostics: &mut Vec<Diagnostic>) -> Names<'a> {
     let mut names = HashMap::new();
     for item in &program.items {
         let (kind, name): (Kind, &Ident) = match item {
             Item::Object(object) => (Kind::Object, &object.name),
             Item::Room(room) => (Kind::Room, &room.name),
+            Item::Picture(picture) => (Kind::Picture, &picture.name),
         };
         match names.get(name.name.as_str()) {
             Some(&(first_kind, first_span)) => {
@@ -125,7 +221,9 @@ fn declare<'a>(
                     Diagnostic::error(format!("`{}` is declared more than once", name.name))
                         .with_span(name.span)
                         .with_note_at(first_span, "first declared here");
-                if first_kind == kind {
+                // Pictures are not open declarations, so they can never be
+                // reopened.
+                if first_kind == kind && kind != Kind::Picture {
                     diagnostic =
                         diagnostic.with_note("reopening declarations is not supported yet");
                 }
@@ -139,13 +237,55 @@ fn declare<'a>(
     names
 }
 
+/// A property set a second time.
+fn repeated(property: &Property, first: &Property) -> Diagnostic {
+    Diagnostic::error(format!("`{}` is set more than once", property.name.name))
+        .with_span(property.name.span)
+        .with_note_at(first.name.span, "first set here")
+}
+
+/// Resolves a property value that must name a declaration of kind `want`.
+fn resolve<'a>(
+    value: &'a Expr,
+    property: &str,
+    want: Kind,
+    names: &Names,
+) -> Result<&'a str, Diagnostic> {
+    let wrong_kind = |span| {
+        Diagnostic::error(format!(
+            "`{property}` must name {} {}",
+            want.article(),
+            want.noun()
+        ))
+        .with_span(span)
+    };
+    match value {
+        Expr::Name(name) => match names.get(name.name.as_str()) {
+            Some(&(kind, _)) if kind == want => Ok(&name.name),
+            Some(&(kind, declared)) => Err(wrong_kind(name.span)
+                .with_label(format!(
+                    "`{}` is {} {}",
+                    name.name,
+                    kind.article(),
+                    kind.noun()
+                ))
+                .with_note_at(declared, "declared here")),
+            None => Err(
+                Diagnostic::error(format!("cannot find {} `{}`", want.noun(), name.name))
+                    .with_span(name.span),
+            ),
+        },
+        Expr::Str { span, .. } => Err(wrong_kind(*span).with_label("this is a string literal")),
+    }
+}
+
 /// Checks `ego`'s properties and returns the name of its starting room.
 fn start_room<'a>(
     ego: &'a ObjectDecl,
-    names: &HashMap<&str, (Kind, Span)>,
+    names: &Names,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<&'a str> {
-    let mut location = None;
+    let mut location: Option<&Property> = None;
     for property in &ego.properties {
         if property.name.name != "location" {
             diagnostics.push(
@@ -156,13 +296,10 @@ fn start_room<'a>(
                 .with_span(property.name.span)
                 .with_note("only `location` is supported on `ego` so far"),
             );
-        } else if let Some(first) = location.replace(property) {
-            location = Some(first);
-            diagnostics.push(
-                Diagnostic::error("`location` is set more than once")
-                    .with_span(property.name.span)
-                    .with_note_at(first.name.span, "first set here"),
-            );
+        } else if let Some(first) = location {
+            diagnostics.push(repeated(property, first));
+        } else {
+            location = Some(property);
         }
     }
 
@@ -174,30 +311,98 @@ fn start_room<'a>(
         );
         return None;
     };
-    let not_a_room = |span| {
-        Diagnostic::error("`location` must name a room")
-            .with_span(span)
-            .with_note(START_NOTE)
-    };
-    match &location.value {
-        Expr::Name(room) => match names.get(room.name.as_str()) {
-            Some((Kind::Room, _)) => return Some(&room.name),
-            Some((Kind::Object, declared)) => diagnostics.push(
-                not_a_room(room.span)
-                    .with_label(format!("`{}` is an object", room.name))
-                    .with_note_at(*declared, "declared here"),
-            ),
-            None => diagnostics.push(
-                Diagnostic::error(format!("cannot find room `{}`", room.name))
-                    .with_span(room.span)
-                    .with_note(START_NOTE),
-            ),
-        },
-        Expr::Str { span, .. } => {
-            diagnostics.push(not_a_room(*span).with_label("this is a string literal"));
+    match resolve(&location.value, "location", Kind::Room, names) {
+        Ok(room) => Some(room),
+        Err(diagnostic) => {
+            diagnostics.push(diagnostic.with_note(START_NOTE));
+            None
         }
     }
-    None
+}
+
+const PICTURE_FILE_NOTE: &str = "a picture's only property is `file`, the path of its file";
+
+/// Checks a picture declaration and reads its file. The picture's data is
+/// empty if the file could not be read; that is reported as an error.
+fn picture(decl: &PictureDecl, read: &mut ReadFile, diagnostics: &mut Vec<Diagnostic>) -> Picture {
+    let mut file: Option<&Property> = None;
+    for property in &decl.properties {
+        if property.name.name != "file" {
+            diagnostics.push(
+                Diagnostic::error(format!("unknown picture property `{}`", property.name.name))
+                    .with_span(property.name.span)
+                    .with_note(PICTURE_FILE_NOTE),
+            );
+        } else if let Some(first) = file {
+            diagnostics.push(repeated(property, first));
+        } else {
+            file = Some(property);
+        }
+    }
+
+    let mut picture = Picture {
+        name: decl.name.name.clone(),
+        path: String::new(),
+        path_span: decl.name.span,
+        data: Vec::new(),
+        used: false,
+    };
+    let Some(file) = file else {
+        diagnostics.push(
+            Diagnostic::error(format!("picture `{}` has no `file`", decl.name.name))
+                .with_span(decl.name.span)
+                .with_note(PICTURE_FILE_NOTE),
+        );
+        return picture;
+    };
+    let Expr::Str { value, span } = &file.value else {
+        diagnostics.push(
+            Diagnostic::error("`file` must be a string literal")
+                .with_span(file.value.span())
+                .with_note("the path is relative to the directory of this source file"),
+        );
+        return picture;
+    };
+    picture.path = value.clone();
+    picture.path_span = *span;
+    if let Some(diagnostic) = path_problem(value) {
+        diagnostics.push(diagnostic.with_span(*span));
+        return picture;
+    }
+    match read(value) {
+        Ok(data) => picture.data = data,
+        Err(error) => diagnostics.push(
+            Diagnostic::error(format!("cannot read `{value}`"))
+                .with_span(*span)
+                .with_label(error.to_string())
+                .with_note("the path is relative to the directory of this source file"),
+        ),
+    }
+    picture
+}
+
+/// Reports a resource path that is not a plain relative path, judged the
+/// same way on every host. Backslashes cannot occur: string literals reject
+/// them. A drive prefix is rejected in any component, not only the first,
+/// so that no component can redirect the path when it is joined on Windows.
+fn path_problem(path: &str) -> Option<Diagnostic> {
+    let drive = |part: &str| matches!(part.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic());
+    let reason = match path.as_bytes() {
+        [] => return Some(Diagnostic::error("resource path is empty")),
+        [b'/', b'/', ..] => "this is a network (UNC) path",
+        [b'/', ..] => "this path starts at the root directory",
+        _ if drive(path) => "this path has a drive prefix",
+        _ if path.split('/').any(drive) => "a name in this path starts like a drive prefix",
+        _ => return None,
+    };
+    Some(
+        Diagnostic::error("resource path must be relative")
+            .with_label(reason)
+            .with_note(
+                "paths are relative to the directory of this source file and use `/` \
+                 as the separator, on every platform",
+            ),
+    )
 }
 
 /// Checks a call to a built-in function and converts it to a statement.
@@ -251,20 +456,32 @@ mod tests {
     use crate::parser::parse;
     use crate::source::SourceFile;
 
-    fn check_text(text: &str) -> Result<Game, Vec<Diagnostic>> {
+    /// Checks `text` with resource files read from `files`, recording the
+    /// paths read.
+    fn check_files(text: &str, files: &[(&str, &[u8])]) -> (Option<Game>, Vec<Diagnostic>) {
         let file = SourceFile::new("t.qv", text);
         let tokens = lex(&file).unwrap();
-        match check(&parse(&file, &tokens).unwrap()) {
+        let mut read = |path: &str| match files.iter().find(|(name, _)| *name == path) {
+            Some((_, data)) => Ok(data.to_vec()),
+            None => Err(io::Error::new(io::ErrorKind::NotFound, "not found")),
+        };
+        check(&parse(&file, &tokens).unwrap(), &mut read)
+    }
+
+    fn check_text(text: &str) -> Result<Game, Vec<Diagnostic>> {
+        match check_files(text, &[("p.agp", b"picture data")]) {
             (Some(game), diagnostics) if diagnostics.is_empty() => Ok(game),
             (None, diagnostics) => Err(diagnostics),
             (Some(_), diagnostics) => panic!("unexpected warnings: {diagnostics:?}"),
         }
     }
 
+    /// The error messages from checking `text`, which must fail.
     fn messages(text: &str) -> Vec<String> {
         check_text(text)
             .unwrap_err()
             .into_iter()
+            .filter(Diagnostic::is_error)
             .map(|d| d.message)
             .collect()
     }
@@ -329,6 +546,162 @@ mod tests {
             messages("object ego { location = r; view = v; } room r {}"),
             ["property `view` is not supported yet"]
         );
+        assert_eq!(
+            messages("object ego { location = p; } picture p { file = \"p.agp\"; }"),
+            ["`location` must name a room"]
+        );
+    }
+
+    const EGO: &str = "object ego { location = r; }\n";
+
+    #[test]
+    fn room_picture() {
+        let game = check_text(&format!(
+            "{EGO}room r {{ picture = p; }} room s {{}} picture p {{ file = \"p.agp\"; }}"
+        ))
+        .unwrap();
+        assert_eq!(game.rooms[0].picture, Some(0));
+        assert_eq!(game.rooms[1].picture, None);
+        let picture = &game.pictures[0];
+        assert_eq!(picture.name, "p");
+        assert_eq!(picture.path, "p.agp");
+        assert_eq!(picture.data, b"picture data");
+        assert!(picture.used);
+    }
+
+    #[test]
+    fn pictures_are_shared_and_ordered() {
+        let files: &[(&str, &[u8])] = &[("a.agp", b"a"), ("../b/c.agp", b"c")];
+        let (game, diagnostics) = check_files(
+            &format!(
+                "{EGO}room r {{ picture = c; }} room s {{ picture = c; }}\n\
+                 picture a {{ file = \"a.agp\"; }} picture c {{ file = \"../b/c.agp\"; }}"
+            ),
+            files,
+        );
+        let game = game.unwrap();
+        assert_eq!(game.rooms[0].picture, Some(1));
+        assert_eq!(game.rooms[1].picture, Some(1));
+        assert_eq!(game.pictures[1].data, b"c");
+        // The unused picture is read, and reported with a warning.
+        assert_eq!(game.pictures[0].data, b"a");
+        assert!(!game.pictures[0].used);
+        assert_eq!(diagnostics.len(), 1);
+        assert!(!diagnostics[0].is_error());
+        assert_eq!(diagnostics[0].message, "picture `a` is never used");
+    }
+
+    #[test]
+    fn picture_reference_errors() {
+        let room = |value: &str| {
+            format!("{EGO}room r {{ picture = {value}; }} picture p {{ file = \"p.agp\"; }}")
+        };
+        assert_eq!(
+            messages(&room("nowhere")),
+            ["cannot find picture `nowhere`"]
+        );
+        let errors = check_text(&room("r")).unwrap_err();
+        assert_eq!(errors[0].message, "`picture` must name a picture");
+        assert_eq!(errors[0].label.as_deref(), Some("`r` is a room"));
+        assert_eq!(
+            check_text(&room("ego")).unwrap_err()[0].label.as_deref(),
+            Some("`ego` is an object")
+        );
+        assert_eq!(
+            check_text(&room("\"p.agp\"")).unwrap_err()[0]
+                .label
+                .as_deref(),
+            Some("this is a string literal")
+        );
+        assert_eq!(
+            messages(&format!(
+                "{EGO}room r {{ picture = p; picture = p; }} picture p {{ file = \"p.agp\"; }}"
+            )),
+            ["`picture` is set more than once"]
+        );
+        assert_eq!(
+            messages(&format!("{EGO}room r {{ music = m; }}")),
+            ["property `music` is not supported yet"]
+        );
+    }
+
+    #[test]
+    fn picture_declaration_errors() {
+        let picture = |body: &str| format!("{EGO}room r {{ picture = p; }} picture p {{ {body} }}");
+        assert_eq!(messages(&picture("")), ["picture `p` has no `file`"]);
+        assert_eq!(
+            messages(&picture("file = \"p.agp\"; file = \"p.agp\";")),
+            ["`file` is set more than once"]
+        );
+        assert_eq!(
+            messages(&picture("file = \"p.agp\"; size = big;")),
+            ["unknown picture property `size`"]
+        );
+        assert_eq!(
+            messages(&picture("file = p;")),
+            ["`file` must be a string literal"]
+        );
+        let errors = check_text(&picture("file = \"missing.agp\";")).unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].message, "cannot read `missing.agp`");
+        assert_eq!(errors[0].label.as_deref(), Some("not found"));
+        let text = picture("file = \"missing.agp\";");
+        let literal = text.find("\"missing").unwrap();
+        assert_eq!(
+            errors[0].span,
+            Some(Span::new(literal, literal + "\"missing.agp\"".len()))
+        );
+    }
+
+    #[test]
+    fn resource_paths_must_be_relative() {
+        let cases = [
+            ("", "resource path is empty", None),
+            ("/art/p.agp", "resource path must be relative", Some("root")),
+            (
+                "//server/share/p.agp",
+                "resource path must be relative",
+                Some("UNC"),
+            ),
+            (
+                "C:/art/p.agp",
+                "resource path must be relative",
+                Some("drive"),
+            ),
+            ("c:p.agp", "resource path must be relative", Some("drive")),
+            (
+                "art/C:p.agp",
+                "resource path must be relative",
+                Some("drive"),
+            ),
+            (
+                "art/d:/p.agp",
+                "resource path must be relative",
+                Some("drive"),
+            ),
+            ("./p:x.agp", "resource path must be relative", Some("drive")),
+            ("art/p:", "resource path must be relative", Some("drive")),
+        ];
+        for (path, message, label) in cases {
+            // The file exists, so only the path itself is wrong.
+            let (game, errors) = check_files(
+                &format!("{EGO}room r {{ picture = p; }} picture p {{ file = \"{path}\"; }}"),
+                &[(path, b"data")],
+            );
+            assert!(game.is_none(), "{path}");
+            assert_eq!(errors.len(), 1, "{path}");
+            assert_eq!(errors[0].message, message, "{path}");
+            if let Some(label) = label {
+                assert!(errors[0].label.as_ref().unwrap().contains(label), "{path}");
+            }
+        }
+        for path in ["p.agp", "art/p.agp", "../art/p.agp", "./1:p.agp"] {
+            let (game, _) = check_files(
+                &format!("{EGO}room r {{ picture = p; }} picture p {{ file = \"{path}\"; }}"),
+                &[(path, b"data")],
+            );
+            assert!(game.is_some(), "{path}");
+        }
     }
 
     #[test]
@@ -344,6 +717,18 @@ mod tests {
         );
         let errors = check_text("object ego { location = r; } room r {} object r {}").unwrap_err();
         assert_eq!(errors[0].notes.len(), 1);
+        // Pictures cannot be reopened, and share the namespace.
+        let pictures = "picture p { file = \"p.agp\"; } picture p { file = \"p.agp\"; }";
+        let errors = check_text(&format!(
+            "object ego {{ location = r; }} room r {{ picture = p; }} {pictures}"
+        ))
+        .unwrap_err();
+        assert_eq!(errors[0].message, "`p` is declared more than once");
+        assert_eq!(errors[0].notes.len(), 1);
+        assert_eq!(
+            messages("object ego { location = r; } room r {} picture r { file = \"p.agp\"; }"),
+            ["`r` is declared more than once"]
+        );
         assert_eq!(
             messages("object ego { location = r; } object key {} room r {}"),
             ["object `key` is not supported yet"]

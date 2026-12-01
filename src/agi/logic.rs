@@ -15,12 +15,23 @@ pub fn xor(data: &mut [u8]) {
 /// A logic statement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Instr {
+    /// `assignn(vN, VALUE)`
+    AssignN(u8, u8),
     /// `set(fN)`
     Set(u8),
     /// `new.room(N)`: switches to room N, ending the current cycle.
     NewRoom(u8),
     /// `call.v(vN)`: runs the logic numbered by variable N.
     CallV(u8),
+    /// `load.pic(vN)`: loads the picture numbered by variable N.
+    LoadPic(u8),
+    /// `draw.pic(vN)`: draws the loaded picture numbered by variable N into
+    /// the picture buffer, clearing it first.
+    DrawPic(u8),
+    /// `show.pic()`: shows the picture buffer on the screen.
+    ShowPic,
+    /// `discard.pic(vN)`: frees the picture numbered by variable N.
+    DiscardPic(u8),
     /// `print(mN)`: messages are numbered from 1.
     Print(u8),
     /// `quit(N)`: with 1, quits without asking.
@@ -50,9 +61,14 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
     for instr in code {
         match instr {
             Instr::Return => out.push(0x00),
+            Instr::AssignN(var, value) => out.extend([0x03, *var, *value]),
             Instr::Set(flag) => out.extend([0x0C, *flag]),
             Instr::NewRoom(room) => out.extend([0x12, *room]),
             Instr::CallV(var) => out.extend([0x17, *var]),
+            Instr::LoadPic(var) => out.extend([0x18, *var]),
+            Instr::DrawPic(var) => out.extend([0x19, *var]),
+            Instr::ShowPic => out.push(0x1A),
+            Instr::DiscardPic(var) => out.extend([0x1B, *var]),
             Instr::Print(message) => out.extend([0x65, *message]),
             Instr::Quit(mode) => out.extend([0x86, *mode]),
             Instr::If(cond, body) => {
@@ -149,6 +165,17 @@ mod tests {
     fn other_commands() {
         let code = [Instr::NewRoom(3), Instr::CallV(0)];
         assert_eq!(encode(&code).unwrap(), [0x12, 3, 0x17, 0]);
+        let code = [
+            Instr::AssignN(200, 7),
+            Instr::LoadPic(200),
+            Instr::DrawPic(200),
+            Instr::DiscardPic(200),
+            Instr::ShowPic,
+        ];
+        assert_eq!(
+            encode(&code).unwrap(),
+            [0x03, 200, 7, 0x18, 200, 0x19, 200, 0x1B, 200, 0x1A]
+        );
     }
 
     #[test]
