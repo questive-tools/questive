@@ -128,7 +128,10 @@ rustc --edition 2024 -O docs/research/agi-backend/hello_agi.rs -o hello_agi
 ./hello_agi v3 out/lzw GR --lzw
 ./hello_agi v3 out/picraw GR --pic
 ./hello_agi v3 out/piccmp GR --pic --pic-compress
+./hello_agi v3 out/quit GR --quit   # exit to DOS after the message
 ```
+
+With `--quit`, logic 0 calls `quit(1)` after the message, so dismissing it exits to DOS. This is convenient for hardware testing.
 
 Results, on Linux under Xvfb:
 
@@ -137,6 +140,7 @@ Results, on Linux under Xvfb:
 - **LZW on a stock AGI 3 interpreter:** with `--lzw`, the 8,590-byte logic resource compresses to 7,233 bytes. The stream uses 9-, 10- and 11-bit codes and resets the table three times after the initial reset. Interpreter 3.002.149 decompresses it and displays "Hello, World!", and so does ScummVM. As a negative control, flipping one byte in the middle of the compressed data makes the stock interpreter stop with "Disk error.", so a passing run does mean the stream decoded correctly. A separate decoder, transcribed from NAGI's `lzw_decompress`, also reproduces the original resource byte for byte.
 - **Picture compression on a stock AGI 3 interpreter:** the 54-byte test picture compresses to 51 bytes. Interpreter 3.002.149 renders it pixel-identically to the same picture stored uncompressed, and also when combined with LZW-compressed logic. A separate decoder, transcribed from NAGI's `pic_decompress`, reproduces the original picture byte for byte. ScummVM also renders the compressed and uncompressed pictures identically. As a negative control, changing one nibble inside the first line command produces a visibly different picture: the red box and the light red fill are missing.
 - **The picture flag always means picture compression.** The first uncompressed control set the picture flag with equal lengths, which the specification pages suggest means "stored uncompressed". Interpreter 3.002.149 then showed neither the picture nor the message. NAGI's loader explains why: it calls picture decompression for every flagged resource and checks sizes only for unflagged ones. Agikit avoids the problem because it always picture-compresses AGI 3 pictures. The earlier AGI 3 builds of the experiment also flagged their uncompressed empty picture. That worked only because a lone `FF` decodes the same either way. The experiment now sets the flag only on compressed pictures, and the plain and LZW builds were retested on 3.002.149 with screenshots identical to before.
+- **Quitting:** with `--quit`, pressing Enter at the message returns to the DOS prompt on both stock interpreters (2.936 with the AGI 2 game, and 3.002.149 with LZW and picture compression). Before the keypress, the screens are identical to the builds without `--quit`. Both interpreters accept `quit` with one argument.
 - **AGI 3 game IDs are built into stock interpreters.** With the `QV` output and the loader renamed to `QV.COM`, interpreter 3.002.149 reports "Can't find logdir": it found no `QVDIR` and fell back to looking for AGI 2 directory files. The executable `AGI` contains the string `GR` (at offset 0x60D7), so a stock AGI 3 interpreter loads only data files that use its own game's prefix.
 - **ScummVM 2026.1.0:** ScummVM's game detection identifies the AGI 2 output as "Fanmade AGI game (Unknown v2 Game/DOS)" and the AGI 3 output as "Fanmade AGI game (Unknown v3 Game/DOS)". Both run and display the message box. ScummVM emulates Sierra AGI v2.917 for the AGI 2 game by default.
 - Two runs of the generator produce byte-identical output.
