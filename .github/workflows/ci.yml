@@ -17,6 +17,21 @@ jobs:
   ci:
     uses: uperl/action-rust-ci/.github/workflows/ci.yml@v1
 
+  ci-macos:
+    name: macos
+    uses: uperl/action-rust-ci/.github/workflows/ci.yml@v1
+    with:
+      runs-on: macos-15
+      run-fmt: false
+      run-clippy: false
+
+  ci-windows:
+    name: windows
+    uses: uperl/action-rust-ci/.github/workflows/ci.yml@v1
+    with:
+      runs-on: windows-latest
+      run-fmt: false
+
   notices:
     name: Third-party notices
     runs-on: ubuntu-latest
