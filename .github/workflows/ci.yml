@@ -34,3 +34,35 @@ jobs:
             exit 1
           }
 
+
+  tutorial:
+    name: Tutorial games
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build qvc
+        run: cargo build --release --locked
+      - name: Compile the tutorial games
+        run: |
+          set -euo pipefail
+          for chapter in docs/tutorial/*/; do
+            name=$(basename "$chapter")
+            sources=("$chapter"*.qv)
+            for src in "${sources[@]}"; do
+              # One game per chapter goes in the chapter's directory; several
+              # get a subdirectory each, named after the source file.
+              out="tutorial-games/$name"
+              if [ "${#sources[@]}" -gt 1 ]; then
+                out="$out/$(basename "$src" .qv)"
+              fi
+              target/release/qvc "$src" -o "$out"
+            done
+          done
+          find tutorial-games -type f | sort
+      # Generated game data only: no interpreter files.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tutorial-games
+          path: tutorial-games/
+          if-no-files-found: error

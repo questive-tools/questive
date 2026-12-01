@@ -29,3 +29,7 @@ cd docs/tutorial/01-hello-world
 To play a compiled game you need an AGI interpreter: either [ScummVM](https://www.scummvm.org/), or Sierra's original DOS interpreter, for example under [DOSBox-X](https://dosbox-x.com/). Questive does not include Sierra's interpreter. Its files come from an AGI game you own, and must not be redistributed.
 
 Every chapter is compiled by `cargo test`, so the examples keep working as the compiler changes.
+
+## Prebuilt games
+
+CI compiles every chapter on each run and uploads the result as the `tutorial-games` artifact, which you can download from the run's summary page on GitHub. It has a directory per chapter, such as `01-hello-world/`, holding that chapter's AGI files, ready to play in ScummVM or to copy next to an interpreter, as the chapter describes. It contains only the generated game data, never interpreter files.
