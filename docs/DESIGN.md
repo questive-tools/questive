@@ -279,6 +279,16 @@ A language feature is not considered complete until its implementation and relev
 
 Maintain separate design rationale, a precise language reference as the language stabilizes, and the practical tutorial. The tutorial should teach by example rather than function as a language specification.
 
+## Browser-playable games and tutorials (post-MVP)
+
+A long-term tooling and distribution goal is to run compiled Questive games directly in a web browser, without requiring the player to install a native interpreter. The same mechanism should make every completed tutorial game playable from its documentation page, alongside its explanation and source code.
+
+Build and maintain the tutorial games as ordinary Questive projects first. Browser playback is explicitly outside the compiler MVP and is not a prerequisite for completing tutorial chapters. Once the examples exist, investigate a shared browser player and automated publication of their compiled resources, rather than building separate browser integrations for each example. Use the same game resources as native releases wherever supported; do not introduce language features solely to accommodate browser playback.
+
+Investigate existing browser-compatible interpreters, particularly ScummVM's WebAssembly build and AGI-specific alternatives, before selecting a runtime. Validate loading of newly compiled games, compatibility, embedding, and redistribution licensing. A reusable browser player should also support distribution of complete games such as Uncle Fatty and Arizona Fish Story. Future SCI playback is desirable if supported by the selected runtime.
+
+An in-browser Questive compiler and interactive source playground are optional longer-term possibilities, not requirements for browser-playable tutorials or game distribution. This work does not lift the language feature freeze.
+
 ## MVP acceptance and roadmap
 
 The initial proof of concept should contain two rooms, an animated player (`ego`), a portable key, a locked door, a container with an item, scenery, an NPC, and at least one proximity-dependent or multi-object puzzle. Basic default actions and overrides should be expressed in Questive without handwritten AGI logic for the demonstration.
