@@ -317,3 +317,95 @@ error: unexpected character `$`
 "
     );
 }
+
+/// Fills a directory with files standing in for an existing game and its
+/// interpreter, returning their names and contents.
+fn existing_game(dir: &std::path::Path) -> Vec<(&'static str, &'static str)> {
+    let files = vec![
+        ("LOGDIR", "original logdir"),
+        ("vol.0", "original volume"),
+        ("SIERRA.COM", "interpreter"),
+        ("AGI", "interpreter"),
+    ];
+    std::fs::create_dir_all(dir).unwrap();
+    for (name, contents) in &files {
+        std::fs::write(dir.join(name), contents).unwrap();
+    }
+    files
+}
+
+#[test]
+fn existing_game_files_are_not_overwritten() {
+    let path = source("no_overwrite", "hello.qv", HELLO.as_bytes());
+    let game = path.parent().unwrap().join("game");
+    let _ = std::fs::remove_dir_all(&game);
+    let existing = existing_game(&game);
+
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(path.parent().unwrap())
+        .args(["hello.qv", "-o", "game"])
+        .output()
+        .expect("run qvc");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        "error: `game` already contains files that would be replaced: `LOGDIR`, `vol.0`\n  \
+         = note: nothing was written; use `--force` to replace them \
+         (other files in `game` are kept)\n"
+    );
+    // Every existing file is unchanged, and nothing was added.
+    for (name, contents) in &existing {
+        assert_eq!(std::fs::read_to_string(game.join(name)).unwrap(), *contents);
+    }
+    assert_eq!(std::fs::read_dir(&game).unwrap().count(), existing.len());
+}
+
+#[test]
+fn force_replaces_game_files_and_keeps_others() {
+    let path = source("force", "hello.qv", HELLO.as_bytes());
+    let game = path.parent().unwrap().join("game");
+    let _ = std::fs::remove_dir_all(&game);
+    existing_game(&game);
+
+    let out = qvc(&[
+        path.to_str().unwrap(),
+        "-o",
+        game.to_str().unwrap(),
+        "--force",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let golden = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/hello");
+    for name in AGI2_FILES {
+        assert_eq!(
+            std::fs::read(game.join(name)).unwrap(),
+            std::fs::read(golden.join(name)).unwrap(),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(game.join("SIERRA.COM")).unwrap(),
+        "interpreter"
+    );
+    assert_eq!(
+        std::fs::read_to_string(game.join("AGI")).unwrap(),
+        "interpreter"
+    );
+    // `vol.0` was replaced by `VOL.0`, not left beside it.
+    assert_eq!(
+        std::fs::read_dir(&game).unwrap().count(),
+        AGI2_FILES.len() + 2
+    );
+}
+
+#[test]
+fn force_conflicts_with_check() {
+    let out = qvc(&["--check", "--force", "hello.qv"]);
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn force_without_output_is_an_error() {
+    let out = qvc(&["--force", "hello.qv"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("--output <DIR>"), "{}", stderr(&out));
+}

@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use questive::diagnostic::escape;
+use questive::output::{OutputError, write_files};
 
 /// The Questive compiler. Compiles a game to AGI 2 files.
 #[derive(Parser)]
@@ -17,6 +18,10 @@ struct Cli {
     /// Directory for the generated game files, created if needed
     #[arg(short, long, value_name = "DIR", required_unless_present = "check")]
     output: Option<PathBuf>,
+
+    /// Replace game files that already exist in the output directory
+    #[arg(long, conflicts_with = "check")]
+    force: bool,
 
     /// Questive source file
     input: PathBuf,
@@ -44,16 +49,33 @@ fn main() -> ExitCode {
         };
     };
 
+    let Err(error) = write_files(&dir, &files, cli.force) else {
+        return ExitCode::SUCCESS;
+    };
     let shown = escape(&dir.display().to_string());
-    if let Err(error) = std::fs::create_dir_all(&dir) {
-        eprintln!("error: cannot create `{shown}`: {error}");
-        return ExitCode::FAILURE;
+    let list = |names: &[String]| {
+        names
+            .iter()
+            .map(|name| format!("`{}`", escape(name)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    match error {
+        OutputError::Conflicts(names) => eprintln!(
+            "error: `{shown}` already contains files that would be replaced: {}\n  \
+             = note: nothing was written; use `--force` to replace them \
+             (other files in `{shown}` are kept)",
+            list(&names)
+        ),
+        OutputError::Directories(names) => eprintln!(
+            "error: `{shown}` contains directories named like game files: {}\n  \
+             = note: nothing was written; directories are never replaced",
+            list(&names)
+        ),
+        OutputError::Io { path, error } => eprintln!(
+            "error: cannot write `{}`: {error}",
+            escape(&path.display().to_string())
+        ),
     }
-    for file in files {
-        if let Err(error) = std::fs::write(dir.join(file.name), &file.data) {
-            eprintln!("error: cannot write `{}` in `{shown}`: {error}", file.name);
-            return ExitCode::FAILURE;
-        }
-    }
-    ExitCode::SUCCESS
+    ExitCode::FAILURE
 }

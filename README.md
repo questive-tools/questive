@@ -27,6 +27,8 @@ qvc hello.qv -o hello       # compile to AGI 2 game files in hello/
 qvc --check hello.qv        # report errors without writing files
 ```
 
+`qvc` refuses to replace existing game files in the output directory, comparing names without regard to case, and writes nothing in that case. Use `--force` to replace them. Other files in the directory, such as an interpreter's, are always kept.
+
 The output contains game data only. To play it, copy in the files of an AGI 2 interpreter, or open the directory in [ScummVM](https://www.scummvm.org/). Interpreter files are not part of Questive; see [the AGI backend](docs/agi-backend.md).
 
 ## Building

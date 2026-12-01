@@ -11,6 +11,7 @@ pub mod check;
 pub mod diagnostic;
 pub mod game;
 pub mod lexer;
+pub mod output;
 pub mod parser;
 pub mod source;
 

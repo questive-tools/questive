@@ -17,6 +17,8 @@ The backend has two stages, kept separate from the engine-independent game repre
 | `WORDS.TOK` | No vocabulary: 26 empty letter offsets and a terminator |
 | `OBJECT` | One placeholder inventory item, `?`, and room for 16 animated objects, encrypted |
 
+Before writing, `qvc` checks the output directory for entries with these names, ignoring case as DOS does. If any exist, it writes nothing and reports them, so a mistaken `-o` cannot destroy an existing game. With `--force` it removes those entries and creates new files, so a symbolic link is replaced rather than followed. Directories are never replaced, and other files, such as the interpreter's, are kept. Writing is not transactional: an error partway through can leave a mix of old and new files.
+
 Logic messages are encrypted with the AGI key (`Avis Durgan`). The output contains game data only. To play it, add the files of an AGI 2 interpreter, or open the directory in ScummVM. Sierra's interpreter files and game data are not part of Questive and must not be committed or redistributed.
 
 ## Lowering
