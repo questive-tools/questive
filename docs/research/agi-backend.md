@@ -8,7 +8,7 @@ Status: proposal for review (issue #3). Nothing in this document is an accepted 
 
 The main reasons:
 
-- The AGI 2 container formats that `qvc` must write are small and well documented. A dependency-free experiment of about 290 lines, including an AGI 3 LZW compressor, produces an AGI 2 and an AGI 3 "Hello, World!" game. ScummVM runs both. Under DOSBox-X, Sierra's original interpreters run both: version 2.936 runs the AGI 2 game and version 3.002.149 the AGI 3 game, uncompressed or LZW-compressed (see [Experiment](#experiment)).
+- The AGI 2 container formats that `qvc` must write are small and well documented. A dependency-free experiment of about 380 lines, including AGI 3 LZW and picture compressors, produces an AGI 2 and an AGI 3 "Hello, World!" game. ScummVM runs both. Under DOSBox-X, Sierra's original interpreters run both: version 2.936 runs the AGI 2 game and version 3.002.149 the AGI 3 game, uncompressed or compressed (see [Experiment](#experiment)).
 - No existing AGI compiler is a good fit as a library. The maintained ones are GPL-licensed (WinAGI, QT AGI Studio) or are a stale TypeScript project with incomplete license metadata (Agikit). None are in Rust.
 - Emitting conventional logic source for an external compiler would add a second compiler and a second diagnostics layer. Mapping its errors back to Questive source would be awkward, and it would tie builds to another toolchain (Node.js or .NET).
 - Direct generation keeps reproducible builds, source-located diagnostics, resource allocation reports and future WASM builds entirely under our control.
@@ -40,7 +40,7 @@ An AGI game is a set of data files that a separate interpreter loads. The interp
 | File | AGI 2 | AGI 3 | Contents |
 | --- | --- | --- | --- |
 | Directories | `LOGDIR`, `PICDIR`, `VIEWDIR`, `SNDDIR` | One `<ID>DIR` file with an 8-byte header of four little-endian offsets, followed by the four directories in the order logic, picture, view, sound | 3-byte entries: 4-bit volume number, 20-bit offset, big-endian. `FF FF FF` marks a missing resource. At most 256 entries per type. |
-| Volumes | `VOL.0` to `VOL.15` | `<ID>VOL.0` to `<ID>VOL.15` | Resources, each with a header starting `12 34`. AGI 2: volume byte and little-endian length (5 bytes). AGI 3: volume byte with a picture flag in the top bit, uncompressed length and stored length (7 bytes). |
+| Volumes | `VOL.0` to `VOL.15` | `<ID>VOL.0` to `<ID>VOL.15` | Resources, each with a header starting `12 34`. AGI 2: volume byte and little-endian length (5 bytes). AGI 3: volume byte, uncompressed length and stored length (7 bytes). The top bit of the volume byte marks a picture-compressed resource, and stock interpreters then always apply picture decompression. For other resources, equal lengths mean the resource is stored uncompressed and different lengths mean LZW. An uncompressed picture must therefore not set the flag (see [Experiment](#experiment)). |
 | Logic | Uncompressed; messages XOR-encrypted with `Avis Durgan` | LZW-compressed with unencrypted messages, or uncompressed with encrypted messages | A little-endian code length, bytecode, then a message section. |
 | Vocabulary | `WORDS.TOK` | Same | 26 big-endian letter offsets, then prefix-compressed words with characters XORed with `0x7F` and a big-endian group number for each word. |
 | Inventory | `OBJECT` | Same | Name offsets and starting rooms, XOR-encrypted with `Avis Durgan`. |
@@ -105,7 +105,7 @@ A Rust port of selected Agikit or NAGI algorithms is possible, with attribution,
 - **Against:**
   - We own correctness for every encoding. This is mitigated by the specifications, by cross-checking with independent decoders (ScummVM, NAGI, Agikit's extractor), and by testing on stock interpreters.
   - Without an intermediate source language there is no readable intermediate output for debugging. A debug listing of the generated instructions would cover this. That is a tooling feature, not a language feature; whether and when to add it is a separate decision.
-  - AGI 3 LZW compression must be written and tested. The experiment shows this is small (about 80 lines) and works on a stock interpreter. Picture compression remains untried. AGI 3 is post-MVP.
+  - AGI 3 LZW and picture compression must be written and tested. The experiment shows both are small (about 80 and 20 lines) and work on a stock interpreter. AGI 3 is post-MVP.
 
 ## Experiment
 
@@ -118,12 +118,16 @@ return();
 
 as logic 0, with an empty picture 0, an empty vocabulary and a one-entry `OBJECT` file. It can produce either AGI 2 (`LOGDIR` … `VOL.0`) or AGI 3 (`<ID>DIR`, `<ID>VOL.0`, game ID `QV` unless another is given). With `--lzw`, AGI 3 logic 0 is stored LZW-compressed, with unencrypted messages as AGI 3 requires. To exercise every code width and table reset, "Hello, World!" is then message 200, after 199 deterministic filler messages that are never printed. Only the last message is displayed, so it appears correctly only if the whole stream decodes correctly.
 
+With `--pic`, logic 0 also loads, draws and shows a 54-byte test picture: a red box filled yellow, two diagonal lines, a light red fill outside the box, and lines drawn with visual drawing off and in black. It changes the visual or priority colour seven times, so compressed colour nibbles shift the alignment of later bytes back and forth. With `--pic-compress` (AGI 3 only), the picture is stored with AGI 3 picture compression: the colour after each `F0` or `F2` command is stored as a single nibble, and all other bytes keep 8 bits.
+
 ```sh
 rustc --edition 2024 -O docs/research/agi-backend/hello_agi.rs -o hello_agi
 ./hello_agi v2 out/v2
 ./hello_agi v3 out/v3
 ./hello_agi v3 out/gr GR   # game ID expected by the Gold Rush! interpreter
 ./hello_agi v3 out/lzw GR --lzw
+./hello_agi v3 out/picraw GR --pic
+./hello_agi v3 out/piccmp GR --pic --pic-compress
 ```
 
 Results, on Linux under Xvfb:
@@ -131,6 +135,8 @@ Results, on Linux under Xvfb:
 - **Stock interpreter:** Sierra's original DOS interpreter, version 2.936 (the one shipped with the GOG release of Space Quest II, dated January 5, 1989), runs the AGI 2 game under DOSBox-X 2026.01.02 and displays the "Hello, World!" message box. The test directory contained only the interpreter files (`SIERRA.COM`, `AGI`, `AGIDATA.OVL`, the `*_GRAF.OVL` and `*_OBJS.OVL` overlays and `HGC_FONT`) plus the generated data files. No Space Quest II game data was used, and none of these files are committed.
 - **Stock AGI 3 interpreter:** Sierra's original interpreter version 3.002.149, with its `LOADER v3.0` (`GR.COM`) from the Steam release of Gold Rush!, runs the AGI 3 game generated with game ID `GR` and displays the same message box. As before, only the interpreter files (`GR.COM`, `AGI`, `AGIDATA.OVL` and the `*_GRAF.OVL` overlays) were copied next to the generated data.
 - **LZW on a stock AGI 3 interpreter:** with `--lzw`, the 8,590-byte logic resource compresses to 7,233 bytes. The stream uses 9-, 10- and 11-bit codes and resets the table three times after the initial reset. Interpreter 3.002.149 decompresses it and displays "Hello, World!", and so does ScummVM. As a negative control, flipping one byte in the middle of the compressed data makes the stock interpreter stop with "Disk error.", so a passing run does mean the stream decoded correctly. A separate decoder, transcribed from NAGI's `lzw_decompress`, also reproduces the original resource byte for byte.
+- **Picture compression on a stock AGI 3 interpreter:** the 54-byte test picture compresses to 51 bytes. Interpreter 3.002.149 renders it pixel-identically to the same picture stored uncompressed, and also when combined with LZW-compressed logic. A separate decoder, transcribed from NAGI's `pic_decompress`, reproduces the original picture byte for byte. ScummVM also renders the compressed and uncompressed pictures identically. As a negative control, changing one nibble inside the first line command produces a visibly different picture: the red box and the light red fill are missing.
+- **The picture flag always means picture compression.** The first uncompressed control set the picture flag with equal lengths, which the specification pages suggest means "stored uncompressed". Interpreter 3.002.149 then showed neither the picture nor the message. NAGI's loader explains why: it calls picture decompression for every flagged resource and checks sizes only for unflagged ones. Agikit avoids the problem because it always picture-compresses AGI 3 pictures. The earlier AGI 3 builds of the experiment also flagged their uncompressed empty picture. That worked only because a lone `FF` decodes the same either way. The experiment now sets the flag only on compressed pictures, and the plain and LZW builds were retested on 3.002.149 with screenshots identical to before.
 - **AGI 3 game IDs are built into stock interpreters.** With the `QV` output and the loader renamed to `QV.COM`, interpreter 3.002.149 reports "Can't find logdir": it found no `QVDIR` and fell back to looking for AGI 2 directory files. The executable `AGI` contains the string `GR` (at offset 0x60D7), so a stock AGI 3 interpreter loads only data files that use its own game's prefix.
 - **ScummVM 2026.1.0:** ScummVM's game detection identifies the AGI 2 output as "Fanmade AGI game (Unknown v2 Game/DOS)" and the AGI 3 output as "Fanmade AGI game (Unknown v3 Game/DOS)". Both run and display the message box. ScummVM emulates Sierra AGI v2.917 for the AGI 2 game by default.
 - Two runs of the generator produce byte-identical output.
@@ -139,7 +145,7 @@ Results, on Linux under Xvfb:
 Limitations:
 
 - One stock interpreter version was tested for each of AGI 2 (2.936) and AGI 3 (3.002.149), both under emulation. Neither has been run on real hardware.
-- LZW was exercised only for one logic resource. Picture compression was not exercised.
+- LZW and picture compression were each exercised with one resource. The test picture uses only line, fill and colour commands, not pen or plot commands.
 - The LZW encoder follows the decoder's timing for code width changes, and resets the table before it reaches the decoder's 2,048-entry limit. Sierra's own compressor may choose different reset points; that does not matter as long as stock decoders accept the stream.
 - The minimal `WORDS.TOK` and `OBJECT` files, the empty view and sound directories, and the single-picture directory were accepted by both stock interpreters and by ScummVM. Other interpreter versions may be stricter.
 - No views, sounds or input handling.
@@ -153,7 +159,7 @@ These need answers during M1 or later. None of them change the recommendation.
 - **Minimum game file set.** Interpreters 2.936 and 3.002.149 accepted the experiment's minimal file set. Confirm this for any other interpreter version we support, and as games add views, sounds and inventory.
 - **AGI 3 game IDs.** Because stock AGI 3 interpreters have a game ID built in, an AGI 3 target needs to choose an ID to match the interpreter it will ship with, or document how users obtain a matching interpreter. Patching interpreter binaries is out of scope here and would raise its own redistribution questions. This is post-MVP, but it affects how the AGI 3 target profile is specified.
 - **Volume layout.** Floppy-sized volumes and resource placement matter for real hardware distribution, not for M1.
-- **Reference licensing.** The experiment's LZW encoder was written from the specification and from the behavior of NAGI's X11-licensed decoder, without Agikit's code, so clarifying the `@agikit/core` license is no longer needed for LZW. Picture compression can be implemented from the specification in the same way. Do not copy GPL code from ScummVM, WinAGI or AGI Studio.
+- **Reference licensing.** The experiment's LZW encoder was written from the specification and from the behavior of NAGI's X11-licensed decoder, without Agikit's code, so clarifying the `@agikit/core` license is no longer needed for LZW. The picture compressor was written the same way, from the specification and NAGI's decoder. Do not copy GPL code from ScummVM, WinAGI or AGI Studio.
 - **Oracle tooling in CI.** ScummVM headless smoke tests (the `--detect` check, plus screen capture under Xvfb as in the experiment) are practical on Linux. Running the experiment needed only ScummVM's Debian package and three library packages, extracted without root.
 
 ## Proposed next steps
