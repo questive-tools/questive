@@ -171,6 +171,20 @@ Accepted for M1 (#2): the game begins with `ego` in the room named by its `locat
 
 The M1 compiler accepts `object ego` without a superclass, because classes are not implemented yet. This does not settle the declaration mechanism described above.
 
+## Future game-wide initialization
+
+A possible future game-level `on start` handler complements, rather than replaces, the declarative starting location in `ego.location`. It would run once when starting or restarting a game, before the initial room's `on enter` handler. Restarting is semantically equivalent to starting a new game for this purpose. Room entry handlers still run on ordinary room entry, including initial entry; restoring a saved game is not a new game and must not rerun game-wide initialization.
+
+Illustrative future syntax (not accepted for M1):
+
+```text
+on start {
+    print("Welcome to Uncle Fatty!");
+}
+```
+
+Exact initialization ordering relative to other world and area initialization, and the handler's supported operations, remain open. No game-level handler is required for M1, and this proposal does not lift the language feature freeze.
+
 ## Built-in functions
 
 Accepted for M1 (#2), as the only new language features needed for a minimal game:
