@@ -115,6 +115,8 @@ Moving between cave rooms preserves both island and cave bindings. Moving from a
 
 ### Room bindings
 
+Accepted in #27: room-scoped binding lifetimes and self-transition semantics.
+
 A room is the innermost re-enterable world scope. Bindings declared directly in a room (both `var` and `let`) are initialized afresh on each entry, retained while the player remains in that room, and discarded on exit. Initialization occurs on initial game entry as well as subsequent entries, after any newly entered enclosing area scopes have been initialized and before the room's `on enter` handler runs. This lifetime does not alter lexical visibility or declaration-before-use rules.
 
 ```text
@@ -126,6 +128,7 @@ area island {
 
         on enter {
             $visits += 1;
+            $attempts += 1;
         }
     }
 
@@ -135,11 +138,15 @@ area island {
 }
 ```
 
-Moving from beach to harbor discards beach's bindings and initializes harbor's bindings while preserving the island's bindings. Returning to beach initializes its `$attempts` to 1 again. The two `$attempts` declarations are distinct lexical bindings.
+Moving from beach to harbor discards beach's bindings and initializes harbor's bindings while preserving the island's bindings. Returning to beach initializes its `$attempts` to 1 again, so its `on enter` handler increments it to 2 on every visit. In contrast, `$visits` accumulates across beach entries within the same island visit. The two `$attempts` declarations are distinct lexical bindings.
 
 An explicit transition from a room to itself counts as leaving and reentering that room: discard its old bindings, initialize new ones, and run its ordinary entry handler. All enclosing areas remain active and retain their bindings, since the area chain is unchanged. Merely remaining in a room, executing another interpreter cycle, or redrawing its picture is not a transition and does not reset bindings.
 
+This also applies to an edge-triggered transition back into the same room, such as a repeating desert or maze screen: each crossing represents a new room visit, even when the picture and room identity are unchanged. Room bindings reset, while enclosing area bindings and persistent properties can retain state such as the number of screens traversed. The room-transition design in M2 (#23) must preserve this distinction between an actual self-transition and a redraw or repositioning without a transition, even though binding support itself comes later.
+
 Room bindings are distinct from room properties. Reentry resets lexical bindings, not the room's identity or persistent world state. A mutable room property, where supported, can retain its value across visits; state that must outlive a room visit may also be held in an enclosing area or global binding. The property declaration, mutation and initialization model remains subject to further design.
+
+### Storage and saved games
 
 Sibling area lifetimes and separate room-visit lifetimes do not overlap during ordinary room transitions, allowing the AGI backend to overlay physical variable and flag storage where safe. A conservative allocator can initially reserve separate slots without changing language semantics.
 
