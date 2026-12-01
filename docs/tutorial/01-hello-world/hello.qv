@@ -1,0 +1,12 @@
+// Hello, World! in Questive.
+
+object ego {
+    location = hello;
+}
+
+room hello {
+    on enter {
+        print("Hello, World!");
+        quit();
+    }
+}

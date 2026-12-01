@@ -22,6 +22,8 @@ A future website is planned at `questive.wdlabs.com`.
 
 ## Usage
 
+Start with [the tutorial](docs/tutorial/README.md), which builds and plays a complete Hello World game.
+
 ```sh
 qvc hello.qv -o hello       # compile to AGI 2 game files in hello/
 qvc --check hello.qv        # report errors without writing files

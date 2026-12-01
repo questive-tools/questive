@@ -1,0 +1,35 @@
+# Questive tutorial
+
+Each chapter is a small, complete game that you can compile and play, introducing a few language features at a time. The tutorial teaches by example; [the design document](../DESIGN.md) describes the language in more detail.
+
+| Chapter | Features | Targets |
+|---|---|---|
+| [1. Hello, World!](01-hello-world/README.md) | `ego` and its starting `location`, rooms, `on enter`, `print`, `quit`, comments | AGI 2 |
+
+## Before you start
+
+You need the `qvc` compiler. With [Rust](https://www.rust-lang.org/tools/install) installed, install it from the root of this repository:
+
+```sh
+cargo install --locked --path .
+```
+
+This builds `qvc` and installs it in Cargo's `bin` directory: `~/.cargo/bin` on Linux and macOS, or `%USERPROFILE%\.cargo\bin` on Windows. Installing Rust with rustup normally puts that directory on your `PATH`. Check that the compiler runs:
+
+```sh
+qvc --version
+```
+
+Each chapter's commands are run from that chapter's directory. For chapter 1, starting from the root of the repository:
+
+```sh
+cd docs/tutorial/01-hello-world
+```
+
+To play a compiled game you need an AGI interpreter: either [ScummVM](https://www.scummvm.org/), or Sierra's original DOS interpreter, for example under [DOSBox-X](https://dosbox-x.com/). Questive does not include Sierra's interpreter. Its files come from an AGI game you own, and must not be redistributed.
+
+Every chapter is compiled by `cargo test`, so the examples keep working as the compiler changes.
+
+## Prebuilt games
+
+CI compiles every chapter on each run and uploads the result as the `tutorial-games` artifact, which you can download from the run's summary page on GitHub. It has a directory per chapter, such as `01-hello-world/`, holding that chapter's AGI files, ready to play in ScummVM or to copy next to an interpreter, as the chapter describes. It contains only the generated game data, never interpreter files.
