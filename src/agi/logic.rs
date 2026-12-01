@@ -1,0 +1,180 @@
+//! AGI logic resources: bytecode and message sections.
+//!
+//! Only the commands the compiler currently emits are represented.
+
+/// The key AGI uses to encrypt logic messages and the OBJECT file.
+const XOR_KEY: &[u8] = b"Avis Durgan";
+
+/// XOR-encrypts (or decrypts) data with the AGI key.
+pub fn xor(data: &mut [u8]) {
+    for (i, byte) in data.iter_mut().enumerate() {
+        *byte ^= XOR_KEY[i % XOR_KEY.len()];
+    }
+}
+
+/// A logic statement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Instr {
+    /// `set(fN)`
+    Set(u8),
+    /// `new.room(N)`: switches to room N, ending the current cycle.
+    NewRoom(u8),
+    /// `call.v(vN)`: runs the logic numbered by variable N.
+    CallV(u8),
+    /// `print(mN)`: messages are numbered from 1.
+    Print(u8),
+    /// `quit(N)`: with 1, quits without asking.
+    Quit(u8),
+    /// `return()`
+    Return,
+    /// `if (COND) { BODY }`
+    If(Cond, Vec<Instr>),
+}
+
+/// An `if` condition.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Cond {
+    /// `isset(fN)`
+    IsSet(u8),
+    /// `!COND`
+    Not(Box<Cond>),
+}
+
+/// Bytecode too large for a 16-bit length or block offset.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TooLarge;
+
+/// Encodes statements as AGI bytecode.
+pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
+    let mut out = Vec::new();
+    for instr in code {
+        match instr {
+            Instr::Return => out.push(0x00),
+            Instr::Set(flag) => out.extend([0x0C, *flag]),
+            Instr::NewRoom(room) => out.extend([0x12, *room]),
+            Instr::CallV(var) => out.extend([0x17, *var]),
+            Instr::Print(message) => out.extend([0x65, *message]),
+            Instr::Quit(mode) => out.extend([0x86, *mode]),
+            Instr::If(cond, body) => {
+                out.push(0xFF);
+                encode_cond(cond, &mut out);
+                out.push(0xFF);
+                let body = encode(body)?;
+                let len = u16::try_from(body.len()).map_err(|_| TooLarge)?;
+                out.extend(len.to_le_bytes());
+                out.extend(body);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn encode_cond(cond: &Cond, out: &mut Vec<u8>) {
+    match cond {
+        Cond::IsSet(flag) => out.extend([0x07, *flag]),
+        Cond::Not(inner) => {
+            out.push(0xFD);
+            encode_cond(inner, out);
+        }
+    }
+}
+
+/// Builds a logic resource: a 2-byte code length, the bytecode, then the
+/// message section. Message offsets are relative to the byte after the
+/// message count, and the message text is encrypted.
+pub fn resource(code: &[u8], messages: &[Vec<u8>]) -> Result<Vec<u8>, TooLarge> {
+    let count = u8::try_from(messages.len()).map_err(|_| TooLarge)?;
+    let table_len = 2 + 2 * messages.len();
+    let mut text = Vec::new();
+    let mut offsets = Vec::new();
+    for message in messages {
+        let offset = u16::try_from(table_len + text.len()).map_err(|_| TooLarge)?;
+        offsets.push(offset);
+        text.extend_from_slice(message);
+        text.push(0);
+    }
+    xor(&mut text);
+    let end = u16::try_from(table_len + text.len()).map_err(|_| TooLarge)?;
+    let code_len = u16::try_from(code.len()).map_err(|_| TooLarge)?;
+
+    let mut out = Vec::new();
+    out.extend(code_len.to_le_bytes());
+    out.extend_from_slice(code);
+    out.push(count);
+    out.extend(end.to_le_bytes());
+    for offset in offsets {
+        out.extend(offset.to_le_bytes());
+    }
+    out.extend(text);
+    u16::try_from(out.len()).map_err(|_| TooLarge)?;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xor_round_trips() {
+        let mut data = b"Hello, World!".to_vec();
+        xor(&mut data);
+        assert_eq!(
+            &data[..4],
+            &[b'H' ^ b'A', b'e' ^ b'v', b'l' ^ b'i', b'l' ^ b's']
+        );
+        xor(&mut data);
+        assert_eq!(data, b"Hello, World!");
+    }
+
+    #[test]
+    fn encodes_the_experiment_logic() {
+        // The logic validated in docs/research/agi-backend.md:
+        // if (!isset(f200)) { set(f200); print(m1); quit(1); } return();
+        let code = [
+            Instr::If(
+                Cond::Not(Box::new(Cond::IsSet(200))),
+                vec![Instr::Set(200), Instr::Print(1), Instr::Quit(1)],
+            ),
+            Instr::Return,
+        ];
+        assert_eq!(
+            encode(&code).unwrap(),
+            [
+                0xFF, 0xFD, 0x07, 200, 0xFF, 6, 0, 0x0C, 200, 0x65, 1, 0x86, 1, 0x00
+            ]
+        );
+    }
+
+    #[test]
+    fn other_commands() {
+        let code = [Instr::NewRoom(3), Instr::CallV(0)];
+        assert_eq!(encode(&code).unwrap(), [0x12, 3, 0x17, 0]);
+    }
+
+    #[test]
+    fn resource_layout() {
+        let data = resource(&[0x00], &[b"Hi".to_vec(), b"".to_vec()]).unwrap();
+        // Code length and code.
+        assert_eq!(&data[..3], &[1, 0, 0x00]);
+        // Two messages; text ends 6 + 3 + 1 bytes after the count.
+        assert_eq!(&data[3..6], &[2, 10, 0]);
+        // Offsets relative to the byte after the count.
+        assert_eq!(&data[6..10], &[6, 0, 9, 0]);
+        let mut text = data[10..].to_vec();
+        xor(&mut text);
+        assert_eq!(text, b"Hi\0\0");
+    }
+
+    #[test]
+    fn too_many_messages() {
+        let messages = vec![Vec::new(); 256];
+        assert_eq!(resource(&[], &messages), Err(TooLarge));
+    }
+
+    #[test]
+    fn too_large_block() {
+        let body = vec![Instr::Return; 0x10000];
+        let code = [Instr::If(Cond::IsSet(0), body)];
+        assert_eq!(encode(&code), Err(TooLarge));
+    }
+}
