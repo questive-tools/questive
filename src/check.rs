@@ -383,13 +383,16 @@ fn picture(decl: &PictureDecl, read: &mut ReadFile, diagnostics: &mut Vec<Diagno
 
 /// Reports a resource path that is not a plain relative path, judged the
 /// same way on every host. Backslashes cannot occur: string literals reject
-/// them.
+/// them. A drive prefix is rejected in any component, not only the first,
+/// so that no component can redirect the path when it is joined on Windows.
 fn path_problem(path: &str) -> Option<Diagnostic> {
+    let drive = |part: &str| matches!(part.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic());
     let reason = match path.as_bytes() {
         [] => return Some(Diagnostic::error("resource path is empty")),
         [b'/', b'/', ..] => "this is a network (UNC) path",
         [b'/', ..] => "this path starts at the root directory",
-        [drive, b':', ..] if drive.is_ascii_alphabetic() => "this path has a drive prefix",
+        _ if drive(path) => "this path has a drive prefix",
+        _ if path.split('/').any(drive) => "a name in this path starts like a drive prefix",
         _ => return None,
     };
     Some(
@@ -666,6 +669,18 @@ mod tests {
                 Some("drive"),
             ),
             ("c:p.agp", "resource path must be relative", Some("drive")),
+            (
+                "art/C:p.agp",
+                "resource path must be relative",
+                Some("drive"),
+            ),
+            (
+                "art/d:/p.agp",
+                "resource path must be relative",
+                Some("drive"),
+            ),
+            ("./p:x.agp", "resource path must be relative", Some("drive")),
+            ("art/p:", "resource path must be relative", Some("drive")),
         ];
         for (path, message, label) in cases {
             // The file exists, so only the path itself is wrong.
@@ -680,7 +695,7 @@ mod tests {
                 assert!(errors[0].label.as_ref().unwrap().contains(label), "{path}");
             }
         }
-        for path in ["p.agp", "art/p.agp", "../art/p.agp", "./p:x.agp"] {
+        for path in ["p.agp", "art/p.agp", "../art/p.agp", "./1:p.agp"] {
             let (game, _) = check_files(
                 &format!("{EGO}room r {{ picture = p; }} picture p {{ file = \"{path}\"; }}"),
                 &[(path, b"data")],
