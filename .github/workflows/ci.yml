@@ -17,3 +17,20 @@ jobs:
   ci:
     uses: uperl/action-rust-ci/.github/workflows/ci.yml@v1
 
+  notices:
+    name: Third-party notices
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-about
+        run: cargo install --locked --features cli cargo-about@0.9.3
+      - name: Check THIRD-PARTY-NOTICES.txt is up to date
+        run: |
+          cargo fetch --locked
+          cargo about generate --offline --fail about.hbs -o THIRD-PARTY-NOTICES.txt
+          git diff --exit-code THIRD-PARTY-NOTICES.txt || {
+            echo "::error file=THIRD-PARTY-NOTICES.txt::out of date; regenerate it as docs/provenance.md describes"
+            exit 1
+          }
+

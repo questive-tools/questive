@@ -1,0 +1,31 @@
+# Configuration for cargo-about, which generates THIRD-PARTY-NOTICES.txt.
+# See docs/provenance.md.
+accepted = ["MIT", "Apache-2.0", "Unicode-3.0"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "i686-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+    "i686-pc-windows-msvc",
+]
+
+# windows-sys ships its MIT license as an indented `license-mit`, which cargo-about
+# does not recognise on its own.
+[windows-sys.clarify]
+license = "MIT OR Apache-2.0"
+[[windows-sys.clarify.files]]
+path = "license-mit"
+license = "MIT"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+
+# windows-link ships its MIT license as an indented `license-mit`, which cargo-about
+# does not recognise on its own.
+[windows-link.clarify]
+license = "MIT OR Apache-2.0"
+[[windows-link.clarify.files]]
+path = "license-mit"
+license = "MIT"
+checksum = "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
