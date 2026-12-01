@@ -350,6 +350,6 @@ Automated tests should cover parsing, semantic errors, resource allocation, code
 - Interpreter versions and platform-specific compatibility profiles.
 - Runtime allocation strategy and measured memory budgets.
 - Resource import formats, project manifest, CLI, and testing interfaces.
-- Project license and interpreter distribution arrangements.
+- Interpreter distribution arrangements.
 
 These decisions should be made incrementally through implementation and review. The guiding question is whether a restriction belongs to Questive's language semantics or merely to its current target engine.

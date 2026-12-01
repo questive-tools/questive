@@ -6,7 +6,7 @@ The goal is to describe rooms, objects, characters, grammar and interactions at 
 
 ## Project status
 
-Questive is in the design phase. No compiler or playable release exists yet.
+Questive is in early development. The `qvc` executable exists but cannot compile games yet, and no playable release exists.
 
 - Compiler: `qvc`, implemented in Rust.
 - Source files: `.qv`.
@@ -19,3 +19,26 @@ Point-and-click authoring is outside the project's scope.
 See [the design document](docs/DESIGN.md) for goals, architectural principles and the initial roadmap. The language syntax and command-line interface are not yet stable.
 
 A future website is planned at `questive.wdlabs.com`.
+
+## Building
+
+Questive uses Rust 2024 and Cargo:
+
+```sh
+cargo build --release
+./target/release/qvc --version
+```
+
+Before submitting changes, run:
+
+```sh
+cargo fmt --all
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all-features
+```
+
+CI runs the same checks on every pull request. Releases are published automatically when the version in `Cargo.toml` changes on `main`.
+
+## License
+
+Questive is available under the [MIT License](LICENSE).

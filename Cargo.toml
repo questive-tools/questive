@@ -1,0 +1,29 @@
+[package]
+name = "questive"
+version = "0.1.0"
+edition = "2024"
+description = "Compiler for the Questive adventure game language"
+repository = "https://github.com/questive-tools/questive"
+license = "MIT"
+
+[[bin]]
+name = "qvc"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.104"
+
+
+[package.metadata.deb]
+maintainer = "Nobody <devnull@wdlabs.com>"
+copyright = "Nobody"
+extended-description = """\
+Compiler for the Questive adventure game language"""
+section = "utils"
+priority = "optional"
+assets = [
+    ["target/release/qvc", "usr/bin/", "755"],
+    ["README.md", "usr/share/doc/questive/README.md", "644"],
+    ["LICENSE", "usr/share/doc/questive/LICENSE", "644"],
+]
+
