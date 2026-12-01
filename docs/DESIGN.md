@@ -113,9 +113,11 @@ area island {
 
 Moving between cave rooms preserves both island and cave bindings. Moving from a cave to the beach discards cave bindings but retains island bindings. Returning to the caves initializes their bindings again. Moving out of the island discards both scopes. The active area chain is determined by the current room; transitions retain common ancestors, exit scopes from inner to outer, and enter new scopes from outer to inner.
 
+Area reentry resets area bindings, not necessarily every world object associated with the area.
+
 ### Room bindings
 
-Accepted in #27: room-scoped binding lifetimes and self-transition semantics.
+Accepted (#27): room-scoped binding lifetimes and self-transition semantics.
 
 A room is the innermost re-enterable world scope. Bindings declared directly in a room (both `var` and `let`) are initialized afresh on each entry, retained while the player remains in that room, and discarded on exit. Initialization occurs on initial game entry as well as subsequent entries, after any newly entered enclosing area scopes have been initialized and before the room's `on enter` handler runs. This lifetime does not alter lexical visibility or declaration-before-use rules.
 
