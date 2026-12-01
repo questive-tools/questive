@@ -1,6 +1,7 @@
 //! The AGI backend.
 //!
-//! Imported picture files are validated first ([`picture`]). Lowering
+//! Imported picture files are validated first ([`picture`]), with the
+//! checks they share in this module. Lowering
 //! ([`lower`]) turns the engine-independent [`Game`] into AGI logic
 //! resources, applying AGI's limits and text encoding, and numbers the
 //! pictures. Serialization ([`v2`]) writes those resources as AGI 2 game
@@ -12,11 +13,72 @@ pub mod picture;
 pub mod v2;
 
 use crate::diagnostic::Diagnostic;
-use crate::game::Game;
+use crate::game::{Game, Resource};
 
 /// The largest resource a `VOL` header's 16-bit length can describe.
 /// Imported files are read only up to just past this size.
 pub const MAX_RESOURCE_LEN: usize = 0xFFFF;
+
+/// A problem found at a byte offset in an imported resource file.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Invalid {
+    pub offset: usize,
+    pub message: String,
+}
+
+impl Invalid {
+    fn new(offset: usize, message: impl Into<String>) -> Self {
+        Invalid {
+            offset,
+            message: message.into(),
+        }
+    }
+}
+
+/// Checks an imported resource file of the kind named by `noun`, reporting
+/// problems at the file's path. `validate` checks the native format;
+/// `other_format` identifies a related format once validation has failed.
+///
+/// The size is checked first, so that a large file is never scanned. The
+/// file may have been read only up to just past [`MAX_RESOURCE_LEN`].
+fn check_import(
+    resource: &Resource,
+    noun: &str,
+    validate: fn(&[u8]) -> Result<(), Invalid>,
+    other_format: fn(&[u8]) -> Option<String>,
+) -> Result<(), Diagnostic> {
+    if resource.data.len() > MAX_RESOURCE_LEN {
+        return Err(Diagnostic::error(format!(
+            "`{}` is too large for an AGI {noun}",
+            resource.path
+        ))
+        .with_span(resource.path_span)
+        .with_note(format!(
+            "the file is larger than {MAX_RESOURCE_LEN} bytes, the largest AGI resource"
+        )));
+    }
+    let Err(error) = validate(&resource.data) else {
+        return Ok(());
+    };
+    let mut diagnostic =
+        Diagnostic::error(format!("`{}` is not a valid AGI {noun}", resource.path))
+            .with_span(resource.path_span)
+            .with_note(format!(
+                "at byte offset {} (0x{:X}): {}",
+                error.offset, error.offset, error.message
+            ));
+    if let Some(format) = other_format(&resource.data) {
+        diagnostic = diagnostic.with_note(format);
+    }
+    Err(diagnostic)
+}
+
+/// Whether a file starts with a 5-byte AGI 2 `VOL` resource header whose
+/// length matches the rest of the file, as AGDS writes.
+fn vol_header(data: &[u8]) -> bool {
+    matches!(data, [0x12, 0x34, _, low, high, rest @ ..]
+        if usize::from(u16::from_le_bytes([*low, *high])) == rest.len())
+}
 
 /// A generated game file.
 #[derive(Clone, Debug, PartialEq, Eq)]

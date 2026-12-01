@@ -7,6 +7,7 @@
 //! handling of malformed pictures is undocumented. Valid files are packaged
 //! unchanged.
 
+use super::{Invalid, vol_header};
 use crate::diagnostic::Diagnostic;
 use crate::game::Resource;
 
@@ -14,56 +15,11 @@ use crate::game::Resource;
 const MAX_X: u8 = 159;
 /// The largest y coordinate.
 const MAX_Y: u8 = 167;
-use super::MAX_RESOURCE_LEN as MAX_LEN;
-
-/// A problem found at a byte offset in a picture.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Invalid {
-    pub offset: usize,
-    pub message: String,
-}
-
-impl Invalid {
-    fn new(offset: usize, message: impl Into<String>) -> Self {
-        Invalid {
-            offset,
-            message: message.into(),
-        }
-    }
-}
 
 /// Checks that a picture file is a valid AGI picture that fits in a
 /// resource, reporting problems at the file's path.
-///
-/// The size is checked first, so that a large file is never scanned. The
-/// file may have been read only up to just past [`MAX_LEN`].
 pub fn check(picture: &Resource) -> Result<(), Diagnostic> {
-    if picture.data.len() > MAX_LEN {
-        return Err(Diagnostic::error(format!(
-            "`{}` is too large for an AGI picture",
-            picture.path
-        ))
-        .with_span(picture.path_span)
-        .with_note(format!(
-            "the file is larger than {MAX_LEN} bytes, the largest AGI resource"
-        )));
-    }
-    let invalid = |note: String| {
-        Diagnostic::error(format!("`{}` is not a valid AGI picture", picture.path))
-            .with_span(picture.path_span)
-            .with_note(note)
-    };
-    if let Err(error) = validate(&picture.data) {
-        let mut diagnostic = invalid(format!(
-            "at byte offset {} (0x{:X}): {}",
-            error.offset, error.offset, error.message
-        ));
-        if let Some(format) = other_format(&picture.data) {
-            diagnostic = diagnostic.with_note(format);
-        }
-        return Err(diagnostic);
-    }
-    Ok(())
+    super::check_import(picture, "picture", validate, other_format)
 }
 
 /// Validates a raw AGI picture.
@@ -275,9 +231,7 @@ const RAW_EXPORT: &str = "use a raw picture export, such as WinAGI's `.agp` file
 /// a related format, explaining how to get a raw export instead. Only
 /// called once native validation has failed.
 fn other_format(data: &[u8]) -> Option<String> {
-    if let [0x12, 0x34, _, low, high, rest @ ..] = data
-        && usize::from(u16::from_le_bytes([*low, *high])) == rest.len()
-    {
+    if vol_header(data) {
         return Some(format!(
             "the file starts with a 5-byte `VOL` resource header, as AGDS writes; \
              remove the header or {RAW_EXPORT}"
@@ -332,6 +286,7 @@ fn unpack_agi3(data: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agi::MAX_RESOURCE_LEN as MAX_LEN;
     use crate::source::Span;
 
     fn error(data: &[u8]) -> (usize, String) {
