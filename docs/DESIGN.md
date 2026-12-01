@@ -326,8 +326,8 @@ object ego {
 
 **References.**
 
-- A room's `picture` property names the picture shown when the room is entered. A room without a `picture` property keeps M1 behaviour and draws none.
-- `ego`'s `view` property names the view used to display it. In M2, `view` is supported only on `ego`; other objects with a graphical representation come later.
+- A room's `picture` property names the picture shown when the room is entered. `ego`'s `view` property names the view used to display it. In M2, `view` is supported only on `ego`; other objects with a graphical representation come later.
+- Both properties are optional. A room without `picture` draws no background, and an `ego` without `view` has no animated graphical representation. Existing M1 programs therefore compile and run unchanged, and the tutorial can introduce a room background before it introduces an animated `ego`. What the screen shows on moving from a room with a picture to one without is settled with the room transition design.
 - A reference must name a declaration of the right kind. A name that is undeclared, or names a room, object or the other resource kind, is a source-located error. As for rooms, a reference may come before the declaration it names.
 - A picture or view that nothing references is a warning. It is still read and validated, but not packaged.
 
