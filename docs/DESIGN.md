@@ -41,6 +41,130 @@ The project focuses on typed commands as the primary means of interacting with t
 
 Questive is not a universal adventure engine, a replacement interpreter, or an attempt to guarantee source compatibility between AGI and SCI. It does not aim to implement the entire Inform parser on AGI or automatically translate Inform 6 games.
 
+## Source conventions
+
+Questive uses a single variable sigil: `$`. Local variables, global variables, and parameters use it regardless of type, scope, lifetime, or target storage representation. Boolean variables have no special flag sigil; future collections retain the same sigil when indexed. Named world objects, properties, methods, functions, types, and resource identifiers are not sigil-prefixed.
+
+Source uses four spaces for indentation, not tabs. Whitespace and line breaks are not syntactically significant outside constructs such as literals and line comments. Braces delimit blocks; statements that require terminators use explicit semicolons. There is no automatic semicolon insertion.
+
+- Variables and parameters: `$snake_case`.
+- Named objects, rooms, areas, properties, functions, methods, actions, and resources: `snake_case`.
+- Classes and types: `PascalCase`.
+
+A future formatter should implement these conventions. Whether stylistic deviations are diagnosed by the compiler or a formatter/linter remains open.
+
+## Bindings and lexical scope
+
+Variables must be explicitly declared before use. `var` declares a mutable binding; `let` declares an immutable binding. An immutable binding may have a runtime-computed value; it need not be a compile-time constant. The compiler may fold constant expressions and eliminate unnecessary storage. A separate named-constant mechanism, if needed, remains open.
+
+```text
+let $bonus = 5;
+var $score = 0;
+
+{
+    var $score = 10;
+    $score += $bonus;
+}
+
+$score += $bonus;
+```
+
+Bindings are lexically scoped, following Perl and Rust in spirit. Nested scopes may shadow outer bindings. Redeclaring a binding in the same scope is an error, regardless of whether either declaration uses `let` or `var`. Assigning to an immutable binding or using an undeclared variable is an error. A binding is not visible before its declaration, even in an earlier handler or fragment of a reopened named scope.
+
+Scope and storage lifetime are distinct. Global bindings live for the game; parameters and function or event-handler locals live for their invocation; block locals live for each execution of their block. The backend may reuse storage when lifetimes or liveness do not overlap. AGI's globally allocated variables and flags must not dictate the language's lexical semantics. Recursion and escaping closures need not be supported by the initial AGI backend.
+
+## Areas and runtime lifetime
+
+An area is a named lexical scope shared by multiple rooms. Areas may be nested. Area bindings are initialized upon entering the area, retained during transitions within it, and discarded upon leaving it. Reentry initializes them again. Persistent state belongs in an enclosing scope whose lifetime covers the required transitions, or in game-global state.
+
+```text
+var $island_discovered = false;
+
+area island {
+    var $tide_level = 0;
+
+    room beach {
+        // ...
+    }
+
+    area caves {
+        var $torch_remaining = 100;
+
+        room cave_entrance {
+            // ...
+        }
+
+        room underground_lake {
+            // ...
+        }
+    }
+}
+```
+
+Moving between cave rooms preserves both island and cave bindings. Moving from a cave to the beach discards cave bindings but retains island bindings. Returning to the caves initializes their bindings again. Moving out of the island discards both scopes. The active area chain is determined by the current room; transitions retain common ancestors, exit scopes from inner to outer, and enter new scopes from outer to inner.
+
+Sibling area lifetimes do not overlap during ordinary room transitions, allowing the AGI backend to overlay physical variable and flag storage where safe. A conservative allocator can initially reserve separate slots without changing language semantics.
+
+Restoring a saved game must restore the saved active scopes and their values rather than rerunning ordinary entry initialization. Exact room and area handler ordering, initializer evaluation details, escaping references, and the lifetime of objects or properties carried between areas require further design. Area reentry resets area bindings, not necessarily every world object associated with the area.
+
+## Open named declarations
+
+Named world declarations are open and additive. Reopening an area, room, object, or class extends its existing definition, identity, and lexical scope rather than creating another instance or scope.
+
+```text
+area island {
+    var $fishing_attempts = 0;
+
+    room beach {
+        picture = beach_picture;
+    }
+}
+
+area island {
+    room beach {
+        on enter {
+            $fishing_attempts += 1;
+        }
+    }
+
+    room harbor {
+        picture = harbor_picture;
+    }
+}
+```
+
+There is one island scope and one beach room. Duplicate bindings in a reopened scope are same-scope redeclarations and are errors. Conflicting properties, methods, or superclass declarations should be rejected rather than silently overwritten. Multiple contributions to the same event handler and explicit extension or override mechanisms remain open design questions.
+
+Reopening does not hoist bindings. Reversing the two fragments in the example makes the reference to `$fishing_attempts` invalid unless it resolves to a previously declared enclosing binding. Forward references to named world objects and rooms are allowed, enabling bidirectional exits. Forward references to functions, methods, and types are proposed but remain subject to detailed language design.
+
+## Explicit imports and source order
+
+Source files are included through explicit imports, processed in source order. Imports establish the effective declaration order across files; filesystem enumeration must not determine semantics.
+
+```text
+import "world/island.qv";
+import "puzzles/fishing.qv";
+import "puzzles/harbor.qv";
+```
+
+If a puzzle references a binding declared in the world file, the world file must be imported first. Imports do not introduce implicit namespaces or permit forward references to bindings. Reopened declarations across files share the same named scope. The initial proposed import model processes each source file at most once per compilation and rejects circular imports. Exact path resolution, file identity, and future module or namespace semantics remain open.
+
+The frontend may collect symbolic world declarations before resolving references, but it must preserve effective source positions for lexical binding resolution. Runtime initialization must not be confused with compile-time visibility.
+
+## The player object
+
+The canonical name of the player-controlled actor is `ego`, following Sierra terminology. It is a named world object, not a variable, so it has no sigil. Game authors should be able to customize its properties and behavior. On AGI, its graphical representation maps to animated object 0; that mapping belongs to the backend rather than the language's object identity model.
+
+```text
+object ego : Player {
+    location = lakeside;
+    view = "ego.view";
+    position = (80, 140);
+}
+```
+
+The exact declaration mechanism, including whether `ego` is a predefined library symbol or a reserved identifier, remains open. A standard-library `Player` class derived from `Actor` is the proposed model.
+
 ## Language and world model
 
 The language should support logical object identity independent of interpreter resource IDs. Rooms are locations; objects may belong to rooms, actors, or containers. Classes supply reusable properties and behavior. Actions can be overridden while retaining access to default behavior.
@@ -50,15 +174,15 @@ Logical objects and graphical objects need not correspond one-to-one. A refriger
 Illustrative syntax (not a commitment):
 
 ```text
-object TackleBox : Container, Openable, Lockable {
-    location = Cabin;
-    key = SmallKey;
+object tackle_box : Container, Openable, Lockable {
+    location = cabin;
+    key = small_key;
     initially = closed, locked;
     description = "A battered metal tackle box.";
 }
 
-object FishingHook : Portable {
-    location = TackleBox;
+object fishing_hook : Portable {
+    location = tackle_box;
 }
 ```
 
@@ -73,15 +197,15 @@ Grammar declarations should describe verbs, synonyms, direct and indirect object
 Illustrative syntax:
 
 ```text
-verb Unlock {
+verb unlock {
     grammar "unlock <object> with <held_object>";
-    dispatch object.unlock(held_object);
+    dispatch $object.unlock($held_object);
 }
 ```
 
 AGI's vocabulary groups and said tests provide the initial implementation substrate. Its parser is less expressive than Inform 6's library parser. Advanced disambiguation, pronouns, multiple-object commands, and richer error handling require feasibility and performance investigation; they are not guaranteed MVP features.
 
-Action processing should distinguish recognizing a command, resolving objects, checking preconditions, performing behavior, and providing a response. The precise lifecycle remains to be designed.
+Action processing should distinguish recognizing a command, resolving objects, checking preconditions, performing behavior, and providing a response. The precise lifecycle remains to be designed, including how grammar captures are bound to action parameters. The example assumes captures become variables.
 
 ## Graphics and spatial interaction
 
@@ -95,8 +219,8 @@ Automatic walking to interaction points is a possible later feature. Coordinate 
 
 A proposed pipeline:
 
-1. Parse source into an abstract syntax tree.
-2. Resolve names, types, classes, properties, and grammar.
+1. Parse source and process explicit imports in source order.
+2. Collect and merge open named declarations; resolve lexical bindings in declaration order, then check types, classes, properties, and grammar.
 3. Construct a semantic representation of the world and actions.
 4. Lower to target-specific operations.
 5. Allocate runtime state and resources; optimize and validate limits.
@@ -112,7 +236,7 @@ Avoid speculative backend frameworks and universal runtime abstractions. Maintai
 
 AGI provides 256 eight-bit variables and 256 flags, with reserved slots, limited resource identifiers, constrained strings, and interpreter-dependent memory limits. The compiler must account for reserved resources and actual interpreter behavior.
 
-Candidate techniques include flattening inheritance, eliminating unused library features, embedding constants, using native inventory state where appropriate, sharing scratch variables, and reusing nonpersistent room-local storage. Packing state may be useful only where supported efficiently. Persistent state must survive room transitions and behave correctly with save and restore.
+Candidate techniques include flattening inheritance, eliminating unused library features, embedding constants, using native inventory state where appropriate, sharing scratch variables, and reusing nonpersistent room-local and area storage, and allocating lexical locals according to liveness and call graphs. Packing state may be useful only where supported efficiently. Persistent state must survive room transitions and behave correctly with save and restore.
 
 Provide diagnostics and allocation reports for variables, flags, resources, generated logic size, and other measurable budgets. Do not silently truncate values or allocate conflicting resources. Validate interpreter heap and performance empirically rather than assuming emulator success proves hardware compatibility.
 
@@ -141,9 +265,33 @@ SCI may require different libraries, graphics conventions, and language capabili
 
 Keep SCI out of the MVP. Design semantic abstractions independently of AGI's limitations where practical, but do not implement speculative SCI functionality. Later parser-based SCI targets may be evaluated; point-and-click support remains out of scope.
 
+## Tutorial-driven development and feature freeze
+
+The tutorial is a first-class project deliverable, developed alongside the compiler from the first runnable program. It consists of small, self-contained, playable Questive games that demonstrate individual language features or closely related concepts. The tutorial should grow incrementally as features become available, rather than accumulating a documentation backlog.
+
+Keep tutorial chapters under `docs/tutorial/`, with a top-level index and a directory per example. Each completed chapter should include an explanation, complete Questive source, any required redistributable resources, build and run instructions, and expected gameplay behavior. Exercises are optional. Use original or appropriately licensed assets; do not depend on proprietary Sierra game resources.
+
+Start with a minimal runnable game and simple output. Subsequent chapters should follow the actual implementation order, covering already planned concepts such as rooms and ego, room transitions, bindings and conditions, lexical scope and shadowing, objects and inventory, grammar and actions, areas and reentry, open declarations and ordered imports, classes, and spatial interactions. This is an illustrative progression, not a commitment to a fixed chapter order or additional features.
+
+A language feature is not considered complete until its implementation and relevant automated tests are accompanied by a runnable tutorial example demonstrating its intended use. Existing examples should be updated when semantics change. CI should build completed tutorial games for the targets they claim to support, as soon as the build infrastructure permits; tutorial examples complement rather than replace focused compiler tests and original-hardware validation.
+
+**Feature freeze:** pause introducing new language features while the compiler and tutorial catch up with the currently agreed design. Prioritize implementing, testing, and demonstrating the existing feature backlog. Necessary clarifications, correctness fixes, and implementation details are not new features. Revisit the freeze explicitly once the backlog is under control; do not treat every speculative idea in this document as a required MVP feature.
+
+Maintain separate design rationale, a precise language reference as the language stabilizes, and the practical tutorial. The tutorial should teach by example rather than function as a language specification.
+
+## Browser-playable games and tutorials (post-MVP)
+
+A long-term tooling and distribution goal is to run compiled Questive games directly in a web browser, without requiring the player to install a native interpreter. The same mechanism should make every completed tutorial game playable from its documentation page, alongside its explanation and source code.
+
+Build and maintain the tutorial games as ordinary Questive projects first. Browser playback is explicitly outside the compiler MVP and is not a prerequisite for completing tutorial chapters. Once the examples exist, investigate a shared browser player and automated publication of their compiled resources, rather than building separate browser integrations for each example. Use the same game resources as native releases wherever supported; do not introduce language features solely to accommodate browser playback.
+
+Investigate existing browser-compatible interpreters, particularly ScummVM's WebAssembly build and AGI-specific alternatives, before selecting a runtime. Validate loading of newly compiled games, compatibility, embedding, and redistribution licensing. A reusable browser player should also support distribution of complete games such as Uncle Fatty and Arizona Fish Story. Future SCI playback is desirable if supported by the selected runtime.
+
+An in-browser Questive compiler and interactive source playground are optional longer-term possibilities, not requirements for browser-playable tutorials or game distribution. This work does not lift the language feature freeze.
+
 ## MVP acceptance and roadmap
 
-The initial proof of concept should contain two rooms, an animated player, a portable key, a locked door, a container with an item, scenery, an NPC, and at least one proximity-dependent or multi-object puzzle. Basic default actions and overrides should be expressed in Questive without handwritten AGI logic for the demonstration.
+The initial proof of concept should contain two rooms, an animated player (`ego`), a portable key, a locked door, a container with an item, scenery, an NPC, and at least one proximity-dependent or multi-object puzzle. Basic default actions and overrides should be expressed in Questive without handwritten AGI logic for the demonstration.
 
 Suggested development sequence:
 
