@@ -202,3 +202,22 @@ fn columns_count_characters_not_bytes() {
     // `$` is byte 41 but character 40 on its line.
     assert!(stderr.contains(" --> game.qv:1:40\n"), "{stderr}");
 }
+
+#[test]
+fn control_characters_are_escaped_in_diagnostics() {
+    // Terminal control sequences in a string literal on the erroneous line.
+    let text = "room r { on enter { print(\"\u{1b}[2J\u{1b}]0;title\u{7}\"); $ } }\n";
+    let stderr = check_errors("control_characters", text.as_bytes());
+    assert!(!stderr.contains(['\u{1b}', '\u{7}']), "{stderr:?}");
+    assert_eq!(
+        stderr,
+        "\
+error: unexpected character `$`
+ --> game.qv:1:46
+  |
+1 | room r { on enter { print(\"<U+001B>[2J<U+001B>]0;title<U+0007>\"); $ } }
+  |                                                                   ^
+  = note: variables are not supported yet
+"
+    );
+}

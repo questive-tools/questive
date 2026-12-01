@@ -20,10 +20,11 @@ struct Cli {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let name = cli.input.display().to_string();
+    let shown = questive::diagnostic::escape(&name);
     let bytes = match std::fs::read(&cli.input) {
         Ok(bytes) => bytes,
         Err(error) => {
-            eprintln!("error: cannot read `{name}`: {error}");
+            eprintln!("error: cannot read `{shown}`: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -37,7 +38,7 @@ fn main() -> ExitCode {
         Some(_) => {
             eprintln!(
                 "error: code generation is not implemented yet; \
-                 use `--check` to check `{name}` without generating output"
+                 use `--check` to check `{shown}` without generating output"
             );
             ExitCode::FAILURE
         }
