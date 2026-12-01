@@ -6,7 +6,7 @@
 //!
 //!     rustc --edition 2024 -O hello_agi.rs -o hello_agi
 //!     ./hello_agi v2 out/v2
-//!     ./hello_agi v3 out/v3 [GAME_ID] [--lzw]
+//!     ./hello_agi v3 out/v3 [GAME_ID] [--lzw] [--pic [--pic-compress]]
 //!
 //! AGI 3 file names start with a game ID (default `QV`). Stock AGI 3
 //! interpreters have their game's ID built in, so testing on one needs that
@@ -15,6 +15,10 @@
 //! With `--lzw`, logic 0 is stored LZW-compressed. To exercise 10- and 11-bit
 //! codes and table resets, "Hello, World!" is then the last of 200 messages;
 //! the first 199 are deterministic filler that is never printed.
+//!
+//! With `--pic`, logic 0 also draws and shows a test picture (picture 0)
+//! before printing. With `--pic-compress` (AGI 3 only), that picture is stored
+//! with AGI 3 picture compression.
 //!
 //! The output holds game data only. Interpreter binaries are not included.
 
@@ -152,6 +156,44 @@ fn filler(n: usize, len: usize) -> String {
         .collect()
 }
 
+/// A test picture with several visual and priority colour changes, so that
+/// compressed colour nibbles shift the alignment of the bytes that follow.
+/// Coordinates are (x, y) with x in 0..160 and y in 0..168.
+fn test_picture() -> Vec<u8> {
+    vec![
+        0xF0, 0x04, 0xF6, 10, 10, 149, 10, 149, 157, 10, 157, 10, 10, // red box
+        0xF2, 0x05, 0xF0, 0x0E, 0xF8, 20, 20, 0xF3, // yellow fill inside
+        0xF0, 0x01, 0xF6, 10, 10, 149, 157, // blue diagonal
+        0xF0, 0x02, 0xF6, 10, 157, 149, 10, // green diagonal
+        0xF0, 0x0C, 0xF8, 2, 2, // light red fill outside
+        0xF1, 0xF6, 0, 0, 159, 0, // visual drawing off: draws nothing
+        0xF0, 0x00, 0xF6, 0, 167, 159, 167, // black bottom line
+        0xFF,
+    ]
+}
+
+/// AGI 3 picture compression: the colour argument after each 0xF0 (visual)
+/// or 0xF2 (priority) byte is stored as one nibble. Every other byte keeps
+/// 8 bits, even when that leaves it split across two stored bytes. Nibbles are
+/// packed high first, and the last byte is padded with zero.
+fn pic_compress(data: &[u8]) -> Vec<u8> {
+    let mut nibbles = Vec::new();
+    let mut colour_next = false;
+    for &b in data {
+        if colour_next {
+            assert!(b < 16, "colour {b} does not fit in a nibble");
+            nibbles.push(b);
+        } else {
+            nibbles.extend_from_slice(&[b >> 4, b & 0xF]);
+        }
+        colour_next = !colour_next && (b == 0xF0 || b == 0xF2);
+    }
+    nibbles
+        .chunks(2)
+        .map(|pair| pair[0] << 4 | pair.get(1).copied().unwrap_or(0))
+        .collect()
+}
+
 /// A 3-byte directory entry: 4-bit volume, 20-bit offset, big-endian.
 fn dir_entry(vol: u8, offset: u32) -> [u8; 3] {
     assert!(vol < 16 && offset < 1 << 20);
@@ -189,18 +231,30 @@ fn object_file(max_animated_objects: u8) -> Vec<u8> {
     out
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Compression {
+    None,
+    Lzw,
+    Picture,
+}
+
 fn main() {
     let mut args: Vec<String> = std::env::args().collect();
-    let lzw = args.iter().any(|a| a == "--lzw");
-    args.retain(|a| a != "--lzw");
+    let mut flag = |name: &str| {
+        let present = args.iter().any(|a| a == name);
+        args.retain(|a| a != name);
+        present
+    };
+    let lzw = flag("--lzw");
+    let pic = flag("--pic");
+    let compress_pic = flag("--pic-compress");
+    let v3_only = lzw || compress_pic;
     let (version, out_dir, game_id) = match args.as_slice() {
-        [_, v, dir] if v == "v2" && !lzw => (v.as_str(), Path::new(dir), "QV"),
+        _ if compress_pic && !pic => usage(),
+        [_, v, dir] if v == "v2" && !v3_only => (v.as_str(), Path::new(dir), "QV"),
         [_, v, dir] if v == "v3" => (v.as_str(), Path::new(dir), "QV"),
         [_, v, dir, id] if v == "v3" => (v.as_str(), Path::new(dir), id.as_str()),
-        _ => {
-            eprintln!("usage: hello_agi v2 OUTPUT_DIR | hello_agi v3 OUTPUT_DIR [GAME_ID] [--lzw]");
-            std::process::exit(2);
-        }
+        _ => usage(),
     };
     fs::create_dir_all(out_dir).expect("create output directory");
 
@@ -211,30 +265,40 @@ fn main() {
     messages.push("Hello, World!".to_string());
 
     // Equivalent logic source:
-    //     if (!isset(f200)) { set(f200); print(m_last); }
+    //     if (!isset(f200)) {
+    //         set(f200);
+    //         // With --pic:
+    //         v220 = 0; load.pic(v220); draw.pic(v220); show.pic();
+    //         print(m_last);
+    //     }
     //     return();
-    let code = [
-        0xFF,
-        0xFD,
-        0x07,
-        200,
-        0xFF, // if (!isset(200))
-        0x04,
-        0x00, //                  skip 4 bytes when false
-        0x0C,
-        200, //                   set(200)
-        0x65,
-        messages.len() as u8, //  print(last message)
-        0x00,                 //                        return
-    ];
-    let logic0 = logic(&code, &messages, !lzw);
-    let picture0 = vec![0xFF]; // empty picture: end-of-picture command only
+    let mut block = vec![0x0C, 200]; // set(f200)
+    if pic {
+        block.extend_from_slice(&[0x03, 220, 0]); // assignn(v220, 0)
+        block.extend_from_slice(&[0x18, 220]); // load.pic(v220)
+        block.extend_from_slice(&[0x19, 220]); // draw.pic(v220)
+        block.push(0x1A); // show.pic()
+    }
+    block.extend_from_slice(&[0x65, messages.len() as u8]); // print(m_last)
+    let mut code = vec![0xFF, 0xFD, 0x07, 200, 0xFF]; // if (!isset(f200))
+    code.extend_from_slice(&(block.len() as u16).to_le_bytes()); // skip if false
+    code.extend_from_slice(&block);
+    code.push(0x00); // return
 
-    // Each resource goes into VOL 0. In AGI v3 a stored size equal to the
-    // uncompressed size marks the resource as not compressed; the picture
-    // flag is the top bit of the volume byte.
+    let logic0 = logic(&code, &messages, !lzw);
+    let picture0 = if pic {
+        test_picture()
+    } else {
+        vec![0xFF] // empty picture: end-of-picture command only
+    };
+
+    // Each resource goes into VOL 0. In AGI v3 the top bit of the volume byte
+    // marks a picture-compressed resource. The interpreter then always applies
+    // picture decompression, even if the sizes are equal, so an uncompressed
+    // picture must not set it. Otherwise a stored size equal to the
+    // uncompressed size means not compressed, and a different size means LZW.
     let mut vol = Vec::new();
-    let mut put = |data: &[u8], is_pic: bool, compress: bool| -> u32 {
+    let mut put = |name: &str, data: &[u8], compression: Compression| -> u32 {
         let offset = vol.len() as u32;
         vol.extend_from_slice(&[0x12, 0x34]);
         let len = (data.len() as u16).to_le_bytes();
@@ -243,24 +307,42 @@ fn main() {
             vol.extend_from_slice(&len);
             vol.extend_from_slice(data);
         } else {
-            let stored = if compress {
-                lzw_compress(data)
-            } else {
-                data.to_vec()
+            let stored = match compression {
+                Compression::None => data.to_vec(),
+                Compression::Lzw => lzw_compress(data),
+                Compression::Picture => pic_compress(data),
             };
-            assert!(!compress || stored.len() != data.len());
-            vol.push(if is_pic { 0x80 } else { 0 });
+            if compression != Compression::None {
+                assert_ne!(stored.len(), data.len(), "compressed size must differ");
+                eprintln!(
+                    "{name}: {} bytes, stored {} bytes",
+                    data.len(),
+                    stored.len()
+                );
+            }
+            vol.push(if compression == Compression::Picture {
+                0x80
+            } else {
+                0
+            });
             vol.extend_from_slice(&len);
             vol.extend_from_slice(&(stored.len() as u16).to_le_bytes());
             vol.extend_from_slice(&stored);
-            if compress {
-                eprintln!("logic 0: {} bytes, LZW {} bytes", data.len(), stored.len());
-            }
         }
         offset
     };
-    let logdir = dir_entry(0, put(&logic0, false, lzw)).to_vec();
-    let picdir = dir_entry(0, put(&picture0, true, false)).to_vec();
+    let logic_compression = if lzw {
+        Compression::Lzw
+    } else {
+        Compression::None
+    };
+    let pic_compression = if compress_pic {
+        Compression::Picture
+    } else {
+        Compression::None
+    };
+    let logdir = dir_entry(0, put("logic 0", &logic0, logic_compression)).to_vec();
+    let picdir = dir_entry(0, put("picture 0", &picture0, pic_compression)).to_vec();
     let viewdir: Vec<u8> = Vec::new();
     let snddir: Vec<u8> = Vec::new();
 
@@ -287,4 +369,12 @@ fn main() {
         write(&format!("{game_id}DIR"), &dir);
         write(&format!("{game_id}VOL.0"), &vol);
     }
+}
+
+fn usage() -> ! {
+    eprintln!(
+        "usage: hello_agi v2 OUTPUT_DIR [--pic]\n       \
+         hello_agi v3 OUTPUT_DIR [GAME_ID] [--lzw] [--pic [--pic-compress]]"
+    );
+    std::process::exit(2);
 }
