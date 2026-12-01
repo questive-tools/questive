@@ -180,6 +180,8 @@ Accepted for M1 (#2), as the only new language features needed for a minimal gam
 
 Built-ins use ordinary function call syntax. A call used as a statement ends with a semicolon. Like other functions, built-in names have no sigil. Still open: whether built-in names are reserved or are predefined library symbols that can be shadowed, string literal escapes, and non-literal or formatted text.
 
+A string literal denotes literal text, not an interpreter format string. For example, `print("The variable is called %v42.");` must display the characters `%v42`, not interpolate AGI variable 42. The backend must escape interpreter-specific formatting where supported, or emit a source-located compilation error for text it cannot preserve. Ordinary percent signs are literal text too. Questive string escape syntax and explicit interpolation remain separate open decisions; neither is required by this clarification.
+
 The smallest complete game:
 
 ```text
