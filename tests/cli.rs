@@ -51,7 +51,8 @@ fn help() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("Usage: qvc [OPTIONS] <INPUT>"), "{stdout}");
     assert!(stdout.contains("--output <DIR>"), "{stdout}");
-    assert!(stdout.contains("--check"), "{stdout}");
+    assert!(stdout.contains("-c, --check"), "{stdout}");
+    assert!(stdout.contains("-f, --force"), "{stdout}");
 }
 
 #[test]
@@ -127,11 +128,14 @@ fn compiles_hello_world_to_agi2() {
 
 #[test]
 fn check_writes_nothing() {
-    let path = source("check_writes_nothing", "hello.qv", HELLO.as_bytes());
-    let out = qvc(&["--check", path.to_str().unwrap()]);
-    assert!(out.status.success());
-    let entries = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
-    assert_eq!(entries, 1);
+    for flag in ["--check", "-c"] {
+        let test = format!("check_writes_nothing{flag}");
+        let path = source(&test, "hello.qv", HELLO.as_bytes());
+        let out = qvc(&[flag, path.to_str().unwrap()]);
+        assert!(out.status.success(), "{flag}: {}", stderr(&out));
+        let entries = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+        assert_eq!(entries, 1, "{flag}");
+    }
 }
 
 #[test]
@@ -144,13 +148,15 @@ fn output_is_required_without_check() {
 
 #[test]
 fn check_and_output_conflict() {
-    let out = qvc(&["--check", "-o", "out", "hello.qv"]);
-    assert_eq!(out.status.code(), Some(2));
-    assert!(
-        stderr(&out).contains("cannot be used with"),
-        "{}",
-        stderr(&out)
-    );
+    for flag in ["--check", "-c"] {
+        let out = qvc(&[flag, "-o", "out", "hello.qv"]);
+        assert_eq!(out.status.code(), Some(2), "{flag}");
+        assert!(
+            stderr(&out).contains("cannot be used with"),
+            "{flag}: {}",
+            stderr(&out)
+        );
+    }
 }
 
 #[test]
@@ -362,17 +368,21 @@ fn existing_game_files_are_not_overwritten() {
 
 #[test]
 fn force_replaces_game_files_and_keeps_others() {
-    let path = source("force", "hello.qv", HELLO.as_bytes());
+    force_replaces("--force");
+}
+
+#[test]
+fn short_force_replaces_game_files() {
+    force_replaces("-f");
+}
+
+fn force_replaces(flag: &str) {
+    let path = source(&format!("force{flag}"), "hello.qv", HELLO.as_bytes());
     let game = path.parent().unwrap().join("game");
     let _ = std::fs::remove_dir_all(&game);
     existing_game(&game);
 
-    let out = qvc(&[
-        path.to_str().unwrap(),
-        "-o",
-        game.to_str().unwrap(),
-        "--force",
-    ]);
+    let out = qvc(&[path.to_str().unwrap(), "-o", game.to_str().unwrap(), flag]);
     assert!(out.status.success(), "{}", stderr(&out));
     let golden = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/hello");
     for name in AGI2_FILES {
@@ -399,13 +409,28 @@ fn force_replaces_game_files_and_keeps_others() {
 
 #[test]
 fn force_conflicts_with_check() {
-    let out = qvc(&["--check", "--force", "hello.qv"]);
-    assert_eq!(out.status.code(), Some(2));
+    let cases: [&[&str]; 3] = [&["--check", "--force"], &["-c", "-f"], &["-cf"]];
+    for flags in cases {
+        let args = [flags, &["hello.qv"]].concat();
+        let out = qvc(&args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(
+            stderr(&out).contains("cannot be used with"),
+            "{args:?}: {}",
+            stderr(&out)
+        );
+    }
 }
 
 #[test]
 fn force_without_output_is_an_error() {
-    let out = qvc(&["--force", "hello.qv"]);
-    assert_eq!(out.status.code(), Some(2));
-    assert!(stderr(&out).contains("--output <DIR>"), "{}", stderr(&out));
+    for flag in ["--force", "-f"] {
+        let out = qvc(&[flag, "hello.qv"]);
+        assert_eq!(out.status.code(), Some(2), "{flag}");
+        assert!(
+            stderr(&out).contains("--output <DIR>"),
+            "{flag}: {}",
+            stderr(&out)
+        );
+    }
 }
