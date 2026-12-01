@@ -27,13 +27,14 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match questive::check_source(&name, &bytes) {
-        Err(report) => {
-            eprint!("{}", report.render());
-            ExitCode::FAILURE
-        }
-        Ok(_) if cli.check => ExitCode::SUCCESS,
-        Ok(_) => {
+    let (game, report) = questive::check_source(&name, &bytes);
+    if !report.diagnostics.is_empty() {
+        eprint!("{}", report.render());
+    }
+    match game {
+        None => ExitCode::FAILURE,
+        Some(_) if cli.check => ExitCode::SUCCESS,
+        Some(_) => {
             eprintln!(
                 "error: code generation is not implemented yet; \
                  use `--check` to check `{name}` without generating output"

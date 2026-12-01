@@ -19,7 +19,9 @@ enum Kind {
 
 const START_NOTE: &str = "the game starts in the room named by `ego`'s `location` property";
 
-pub fn check(program: &Program) -> Result<Game, Vec<Diagnostic>> {
+/// Checks a parsed program. The game is `None` if any diagnostic is an
+/// error; warnings do not prevent it.
+pub fn check(program: &Program) -> (Option<Game>, Vec<Diagnostic>) {
     let mut diagnostics = Vec::new();
     let names = declare(program, &mut diagnostics);
 
@@ -95,15 +97,15 @@ pub fn check(program: &Program) -> Result<Game, Vec<Diagnostic>> {
         })
         .collect();
 
-    if !diagnostics.is_empty() {
-        return Err(diagnostics);
+    if diagnostics.iter().any(Diagnostic::is_error) {
+        return (None, diagnostics);
     }
     let start = start.expect("a start room when there are no errors");
     let start_room = rooms
         .iter()
         .position(|room| room.name == start)
         .expect("start room is declared");
-    Ok(Game { rooms, start_room })
+    (Some(Game { rooms, start_room }), diagnostics)
 }
 
 /// Collects named declarations, reporting names declared more than once.
@@ -252,7 +254,11 @@ mod tests {
     fn check_text(text: &str) -> Result<Game, Vec<Diagnostic>> {
         let file = SourceFile::new("t.qv", text);
         let tokens = lex(&file).unwrap();
-        check(&parse(&file, &tokens).unwrap())
+        match check(&parse(&file, &tokens).unwrap()) {
+            (Some(game), diagnostics) if diagnostics.is_empty() => Ok(game),
+            (None, diagnostics) => Err(diagnostics),
+            (Some(_), diagnostics) => panic!("unexpected warnings: {diagnostics:?}"),
+        }
     }
 
     fn messages(text: &str) -> Vec<String> {

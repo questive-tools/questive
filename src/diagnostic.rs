@@ -4,9 +4,28 @@ use std::fmt::Write;
 
 use crate::source::{SourceFile, Span};
 
-/// A compilation error, optionally pointing at a span of the source.
+/// How serious a diagnostic is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Severity {
+    /// Compilation fails.
+    Error,
+    /// Reported, but compilation still succeeds.
+    Warning,
+}
+
+impl Severity {
+    fn label(self) -> &'static str {
+        match self {
+            Severity::Error => "error",
+            Severity::Warning => "warning",
+        }
+    }
+}
+
+/// A compiler message, optionally pointing at a span of the source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Diagnostic {
+    pub severity: Severity,
     pub message: String,
     pub span: Option<Span>,
     pub label: Option<String>,
@@ -22,12 +41,25 @@ pub struct Note {
 
 impl Diagnostic {
     pub fn error(message: impl Into<String>) -> Self {
+        Diagnostic::new(Severity::Error, message)
+    }
+
+    pub fn warning(message: impl Into<String>) -> Self {
+        Diagnostic::new(Severity::Warning, message)
+    }
+
+    fn new(severity: Severity, message: impl Into<String>) -> Self {
         Diagnostic {
+            severity,
             message: message.into(),
             span: None,
             label: None,
             notes: Vec::new(),
         }
+    }
+
+    pub fn is_error(&self) -> bool {
+        self.severity == Severity::Error
     }
 
     pub fn with_span(mut self, span: Span) -> Self {
@@ -60,7 +92,7 @@ impl Diagnostic {
     /// Renders the diagnostic for a terminal, quoting the source.
     pub fn render(&self, file: &SourceFile) -> String {
         let mut out = String::new();
-        writeln!(out, "error: {}", self.message).unwrap();
+        writeln!(out, "{}: {}", self.severity.label(), self.message).unwrap();
         match self.span {
             Some(span) => snippet(&mut out, file, span, self.label.as_deref()),
             None => writeln!(out, " --> {}", file.name()).unwrap(),
@@ -118,6 +150,11 @@ impl Report {
         Report { file, diagnostics }
     }
 
+    /// Whether any diagnostic is an error, so compilation fails.
+    pub fn has_errors(&self) -> bool {
+        self.diagnostics.iter().any(Diagnostic::is_error)
+    }
+
     /// Renders every diagnostic, separated by blank lines.
     pub fn render(&self) -> String {
         self.diagnostics
@@ -156,6 +193,27 @@ note: first declared here
   = note: reopening declarations is not supported yet
 "
         );
+    }
+
+    #[test]
+    fn renders_warning() {
+        let file = SourceFile::new("game.qv", "room a {}\n");
+        let diagnostic = Diagnostic::warning("unused room").with_span(Span::new(5, 6));
+        assert!(!diagnostic.is_error());
+        assert!(
+            diagnostic
+                .render(&file)
+                .starts_with("warning: unused room\n")
+        );
+    }
+
+    #[test]
+    fn only_errors_fail_a_report() {
+        let file = || SourceFile::new("game.qv", "");
+        assert!(!Report::new(file(), vec![]).has_errors());
+        assert!(!Report::new(file(), vec![Diagnostic::warning("w")]).has_errors());
+        let mixed = vec![Diagnostic::warning("w"), Diagnostic::error("e")];
+        assert!(Report::new(file(), mixed).has_errors());
     }
 
     #[test]

@@ -12,20 +12,27 @@ pub mod lexer;
 pub mod parser;
 pub mod source;
 
-pub use diagnostic::{Diagnostic, Report};
+pub use diagnostic::{Diagnostic, Report, Severity};
 pub use game::Game;
 pub use source::{SourceFile, Span};
 
 /// Decodes, parses and checks one source file.
-pub fn check_source(name: &str, bytes: &[u8]) -> Result<Game, Report> {
-    let file = SourceFile::decode(name, bytes)?;
+///
+/// Returns the checked game, which is `None` if the report contains errors,
+/// and the report of all diagnostics, which may contain warnings either way.
+pub fn check_source(name: &str, bytes: &[u8]) -> (Option<Game>, Report) {
+    let file = match SourceFile::decode(name, bytes) {
+        Ok(file) => file,
+        Err(report) => return (None, report),
+    };
     let tokens = match lexer::lex(&file) {
         Ok(tokens) => tokens,
-        Err(diagnostic) => return Err(Report::new(file, vec![diagnostic])),
+        Err(diagnostic) => return (None, Report::new(file, vec![diagnostic])),
     };
     let program = match parser::parse(&file, &tokens) {
         Ok(program) => program,
-        Err(diagnostic) => return Err(Report::new(file, vec![diagnostic])),
+        Err(diagnostic) => return (None, Report::new(file, vec![diagnostic])),
     };
-    check::check(&program).map_err(|diagnostics| Report::new(file, diagnostics))
+    let (game, diagnostics) = check::check(&program);
+    (game, Report::new(file, diagnostics))
 }
