@@ -6,7 +6,11 @@
 //!
 //!     rustc --edition 2024 -O hello_agi.rs -o hello_agi
 //!     ./hello_agi v2 out/v2
-//!     ./hello_agi v3 out/v3
+//!     ./hello_agi v3 out/v3 [GAME_ID]
+//!
+//! AGI 3 file names start with a game ID (default `QV`). Stock AGI 3
+//! interpreters have their game's ID built in, so testing on one needs that
+//! ID, for example `GR` for the Gold Rush! interpreter.
 //!
 //! The output holds game data only. Interpreter binaries are not included.
 
@@ -86,10 +90,11 @@ fn object_file(max_animated_objects: u8) -> Vec<u8> {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let (version, out_dir) = match args.as_slice() {
-        [_, v, dir] if v == "v2" || v == "v3" => (v.as_str(), Path::new(dir)),
+    let (version, out_dir, game_id) = match args.as_slice() {
+        [_, v, dir] if v == "v2" || v == "v3" => (v.as_str(), Path::new(dir), "QV"),
+        [_, v, dir, id] if v == "v3" => (v.as_str(), Path::new(dir), id.as_str()),
         _ => {
-            eprintln!("usage: hello_agi v2|v3 OUTPUT_DIR");
+            eprintln!("usage: hello_agi v2 OUTPUT_DIR | hello_agi v3 OUTPUT_DIR [GAME_ID]");
             std::process::exit(2);
         }
     };
@@ -143,7 +148,6 @@ fn main() {
         write("SNDDIR", &snddir);
         write("VOL.0", &vol);
     } else {
-        let game_id = "QV";
         let mut dir = Vec::new();
         let mut offset = 8u16;
         for block in [&logdir, &picdir, &viewdir, &snddir] {
