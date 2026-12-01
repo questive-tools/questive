@@ -11,6 +11,7 @@ pub mod logic;
 pub mod lower;
 pub mod picture;
 pub mod v2;
+pub mod view;
 
 use crate::diagnostic::Diagnostic;
 use crate::game::{Game, Resource};
