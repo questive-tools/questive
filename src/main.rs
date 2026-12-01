@@ -9,7 +9,7 @@ use questive::output::{OutputError, write_files};
 
 /// The Questive compiler. Compiles a game to AGI 2 files.
 #[derive(Parser)]
-#[command(name = "qvc", version)]
+#[command(name = "qvc", bin_name = "qvc", version)]
 struct Cli {
     /// Check the program for errors without generating output
     #[arg(long, conflicts_with = "output")]
