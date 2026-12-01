@@ -109,7 +109,9 @@ fn chapters_show_their_source() {
     for chapter in chapters() {
         let blocks = text_blocks(&chapter);
         for source in sources(&chapter) {
-            let text = fs::read_to_string(&source).unwrap();
+            // text_blocks yields LF lines; a Windows checkout may give the
+            // source CRLF line endings.
+            let text = fs::read_to_string(&source).unwrap().replace("\r\n", "\n");
             assert!(
                 blocks.contains(&text),
                 "{} does not show {} exactly",
