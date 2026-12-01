@@ -37,7 +37,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let (files, report) = questive::compile_source(&name, &bytes);
+    let mut read = questive::read_relative_to(&cli.input);
+    let (files, report) = questive::compile_source(&name, &bytes, &mut read);
     if !report.diagnostics.is_empty() {
         eprint!("{}", report.render());
     }

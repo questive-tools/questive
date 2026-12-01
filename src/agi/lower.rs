@@ -209,6 +209,7 @@ mod tests {
         Room {
             name: name.to_string(),
             span: Span::new(0, 0),
+            picture: None,
             on_enter,
         }
     }
@@ -252,6 +253,7 @@ mod tests {
     fn hello_world() {
         let game = Game {
             rooms: vec![room("hello", vec![print("Hello, World!", 0), quit()])],
+            pictures: Vec::new(),
             start_room: 0,
         };
         let logics = lower(&game).unwrap();
@@ -275,6 +277,7 @@ mod tests {
     fn rooms_are_numbered_from_one_in_order() {
         let game = Game {
             rooms: vec![room("a", vec![]), room("b", vec![]), room("c", vec![])],
+            pictures: Vec::new(),
             start_room: 2,
         };
         let logics = lower(&game).unwrap();
@@ -287,6 +290,7 @@ mod tests {
     fn messages_are_shared_within_a_room() {
         let game = Game {
             rooms: vec![room("r", vec![print("a", 0), print("b", 0), print("a", 0)])],
+            pictures: Vec::new(),
             start_room: 0,
         };
         let (code, messages) = decode(&lower(&game).unwrap()[1]);
@@ -305,6 +309,7 @@ mod tests {
         for (text, index) in [("%v42", 0), ("100%", 3), ("a %x b %", 2)] {
             let game = Game {
                 rooms: vec![room("r", vec![print(text, 10)])],
+                pictures: Vec::new(),
                 start_room: 0,
             };
             let errors = lower(&game).unwrap_err();
@@ -315,6 +320,7 @@ mod tests {
         // Both problems are reported.
         let game = Game {
             rooms: vec![room("r", vec![print("é%", 0)])],
+            pictures: Vec::new(),
             start_room: 0,
         };
         assert_eq!(lower(&game).unwrap_err().len(), 2);
@@ -325,6 +331,7 @@ mod tests {
         // The literal "café…" starts at offset 10, so `é` is at 14.
         let game = Game {
             rooms: vec![room("r", vec![print("café…", 10)])],
+            pictures: Vec::new(),
             start_room: 0,
         };
         let errors = lower(&game).unwrap_err();
@@ -342,6 +349,7 @@ mod tests {
         for text in ["tab\there", "\u{7f}"] {
             let game = Game {
                 rooms: vec![room("r", vec![print(text, 0)])],
+                pictures: Vec::new(),
                 start_room: 0,
             };
             assert!(lower(&game).is_err(), "{text:?}");
@@ -353,6 +361,7 @@ mod tests {
         let all: String = (' '..='~').filter(|&c| c != '%').collect();
         let game = Game {
             rooms: vec![room("r", vec![print(&all, 0)])],
+            pictures: Vec::new(),
             start_room: 0,
         };
         assert!(lower(&game).is_ok());
@@ -363,6 +372,7 @@ mod tests {
         let prints = (0..256).map(|n| print(&n.to_string(), 0)).collect();
         let game = Game {
             rooms: vec![room("r", prints)],
+            pictures: Vec::new(),
             start_room: 0,
         };
         let errors = lower(&game).unwrap_err();
@@ -376,6 +386,7 @@ mod tests {
     fn too_many_rooms() {
         let game = Game {
             rooms: (0..256).map(|n| room(&format!("r{n}"), vec![])).collect(),
+            pictures: Vec::new(),
             start_room: 0,
         };
         assert_eq!(
