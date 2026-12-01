@@ -5,8 +5,8 @@
 //! small enough to own. Build and run it with:
 //!
 //!     rustc --edition 2024 -O hello_agi.rs -o hello_agi
-//!     ./hello_agi v2 out/v2
-//!     ./hello_agi v3 out/v3 [GAME_ID] [--lzw] [--pic [--pic-compress]]
+//!     ./hello_agi v2 out/v2 [--pic] [--quit]
+//!     ./hello_agi v3 out/v3 [GAME_ID] [--lzw] [--pic [--pic-compress]] [--quit]
 //!
 //! AGI 3 file names start with a game ID (default `QV`). Stock AGI 3
 //! interpreters have their game's ID built in, so testing on one needs that
@@ -19,6 +19,8 @@
 //! With `--pic`, logic 0 also draws and shows a test picture (picture 0)
 //! before printing. With `--pic-compress` (AGI 3 only), that picture is stored
 //! with AGI 3 picture compression.
+//!
+//! With `--quit`, the game exits to DOS once the message is dismissed.
 //!
 //! The output holds game data only. Interpreter binaries are not included.
 
@@ -247,6 +249,7 @@ fn main() {
     };
     let lzw = flag("--lzw");
     let pic = flag("--pic");
+    let quit = flag("--quit");
     let compress_pic = flag("--pic-compress");
     let v3_only = lzw || compress_pic;
     let (version, out_dir, game_id) = match args.as_slice() {
@@ -270,6 +273,7 @@ fn main() {
     //         // With --pic:
     //         v220 = 0; load.pic(v220); draw.pic(v220); show.pic();
     //         print(m_last);
+    //         quit(1); // With --quit
     //     }
     //     return();
     let mut block = vec![0x0C, 200]; // set(f200)
@@ -280,6 +284,9 @@ fn main() {
         block.push(0x1A); // show.pic()
     }
     block.extend_from_slice(&[0x65, messages.len() as u8]); // print(m_last)
+    if quit {
+        block.extend_from_slice(&[0x86, 1]); // quit(1): exit without asking
+    }
     let mut code = vec![0xFF, 0xFD, 0x07, 200, 0xFF]; // if (!isset(f200))
     code.extend_from_slice(&(block.len() as u16).to_le_bytes()); // skip if false
     code.extend_from_slice(&block);
@@ -373,8 +380,8 @@ fn main() {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: hello_agi v2 OUTPUT_DIR [--pic]\n       \
-         hello_agi v3 OUTPUT_DIR [GAME_ID] [--lzw] [--pic [--pic-compress]]"
+        "usage: hello_agi v2 OUTPUT_DIR [--pic] [--quit]\n       \
+         hello_agi v3 OUTPUT_DIR [GAME_ID] [--lzw] [--pic [--pic-compress]] [--quit]"
     );
     std::process::exit(2);
 }
