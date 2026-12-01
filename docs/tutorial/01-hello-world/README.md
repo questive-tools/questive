@@ -41,9 +41,14 @@ Statements end with a semicolon, and braces group them into blocks.
 
 ## Build it
 
+From the root of the repository, change to this chapter's directory, then compile the game:
+
 ```sh
+cd docs/tutorial/01-hello-world
 qvc hello.qv -o hello
 ```
+
+If `qvc` is not found, install it first, as [Before you start](../README.md#before-you-start) describes.
 
 This writes the game's AGI files into the `hello` directory, creating it if needed: `LOGDIR`, `PICDIR`, `VIEWDIR`, `SNDDIR`, `VOL.0`, `WORDS.TOK` and `OBJECT`. `qvc` will not replace existing game files in the directory unless you add `--force`. Other files in the directory are kept.
 

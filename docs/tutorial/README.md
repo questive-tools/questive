@@ -8,13 +8,23 @@ Each chapter is a small, complete game that you can compile and play, introducin
 
 ## Before you start
 
-You need the `qvc` compiler. Build it from this repository:
+You need the `qvc` compiler. With [Rust](https://www.rust-lang.org/tools/install) installed, install it from the root of this repository:
 
 ```sh
-cargo build --release
+cargo install --locked --path .
 ```
 
-This puts the compiler at `target/release/qvc`. The chapters assume `qvc` is on your `PATH`.
+This builds `qvc` and installs it in Cargo's `bin` directory: `~/.cargo/bin` on Linux and macOS, or `%USERPROFILE%\.cargo\bin` on Windows. Installing Rust with rustup normally puts that directory on your `PATH`. Check that the compiler runs:
+
+```sh
+qvc --version
+```
+
+Each chapter's commands are run from that chapter's directory. For chapter 1, starting from the root of the repository:
+
+```sh
+cd docs/tutorial/01-hello-world
+```
 
 To play a compiled game you need an AGI interpreter: either [ScummVM](https://www.scummvm.org/), or Sierra's original DOS interpreter, for example under [DOSBox-X](https://dosbox-x.com/). Questive does not include Sierra's interpreter. Its files come from an AGI game you own, and must not be redistributed.
 
