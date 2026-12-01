@@ -53,6 +53,14 @@ Source uses four spaces for indentation, not tabs. Whitespace and line breaks ar
 
 A future formatter should implement these conventions. Whether stylistic deviations are diagnosed by the compiler or a formatter/linter remains open.
 
+### Source encoding and text repertoire
+
+Questive source files use UTF-8. The frontend and engine-independent semantic representation retain strings as Unicode text; target-native encoding belongs to target-specific lowering or serialization.
+
+M1 supports printable ASCII (U+0020 through U+007E) in emitted message strings. Characters outside the supported repertoire must produce source-located compilation errors rather than silent substitution, transliteration, or truncation. This is a limitation of the initial implementation, not a permanent restriction on Questive strings. String escape syntax and additional control characters remain open decisions.
+
+Extended native character mapping (including CP437), interpreter/display-context compatibility testing, and distinct diagnostics for unrepresentable characters versus potentially unreliable rendering are post-MVP work tracked in #9.
+
 ## Bindings and lexical scope
 
 Variables must be explicitly declared before use. `var` declares a mutable binding; `let` declares an immutable binding. An immutable binding may have a runtime-computed value; it need not be a compile-time constant. The compiler may fold constant expressions and eliminate unnecessary storage. A separate named-constant mechanism, if needed, remains open.
