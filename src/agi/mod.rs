@@ -14,6 +14,10 @@ pub mod v2;
 use crate::diagnostic::Diagnostic;
 use crate::game::Game;
 
+/// The largest resource a `VOL` header's 16-bit length can describe.
+/// Imported files are read only up to just past this size.
+pub const MAX_RESOURCE_LEN: usize = 0xFFFF;
+
 /// A generated game file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OutputFile {

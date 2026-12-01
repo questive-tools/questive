@@ -14,8 +14,7 @@ use crate::game::Picture;
 const MAX_X: u8 = 159;
 /// The largest y coordinate.
 const MAX_Y: u8 = 167;
-/// The largest resource a `VOL` header's 16-bit length can describe.
-pub const MAX_LEN: usize = 0xFFFF;
+use super::MAX_RESOURCE_LEN as MAX_LEN;
 
 /// A problem found at a byte offset in a picture.
 #[derive(Debug, PartialEq, Eq)]
@@ -35,7 +34,20 @@ impl Invalid {
 
 /// Checks that a picture file is a valid AGI picture that fits in a
 /// resource, reporting problems at the file's path.
+///
+/// The size is checked first, so that a large file is never scanned. The
+/// file may have been read only up to just past [`MAX_LEN`].
 pub fn check(picture: &Picture) -> Result<(), Diagnostic> {
+    if picture.data.len() > MAX_LEN {
+        return Err(Diagnostic::error(format!(
+            "`{}` is too large for an AGI picture",
+            picture.path
+        ))
+        .with_span(picture.path_span)
+        .with_note(format!(
+            "the file is larger than {MAX_LEN} bytes, the largest AGI resource"
+        )));
+    }
     let invalid = |note: String| {
         Diagnostic::error(format!("`{}` is not a valid AGI picture", picture.path))
             .with_span(picture.path_span)
@@ -50,17 +62,6 @@ pub fn check(picture: &Picture) -> Result<(), Diagnostic> {
             diagnostic = diagnostic.with_note(format);
         }
         return Err(diagnostic);
-    }
-    if picture.data.len() > MAX_LEN {
-        return Err(Diagnostic::error(format!(
-            "`{}` is too large for an AGI picture",
-            picture.path
-        ))
-        .with_span(picture.path_span)
-        .with_note(format!(
-            "the file is {} bytes; an AGI resource is limited to {MAX_LEN} bytes",
-            picture.data.len()
-        )));
     }
     Ok(())
 }
@@ -510,6 +511,14 @@ mod tests {
             diagnostic.message,
             "`p.agp` is too large for an AGI picture"
         );
+        // Size comes first: a large file that is not a picture at all is
+        // reported as too large, without being scanned.
+        let diagnostic = check(&picture(&vec![0x12; MAX_LEN + 1])).unwrap_err();
+        assert_eq!(
+            diagnostic.message,
+            "`p.agp` is too large for an AGI picture"
+        );
+        assert_eq!(diagnostic.notes.len(), 1);
     }
 
     #[test]

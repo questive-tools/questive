@@ -15,8 +15,9 @@ pub mod output;
 pub mod parser;
 pub mod source;
 
-use std::io;
-use std::path::{Path, PathBuf};
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::Path;
 
 pub use check::ReadFile;
 pub use diagnostic::{Diagnostic, Report, Severity};
@@ -69,15 +70,45 @@ pub fn compile_source(
 }
 
 /// Reads resource files relative to the directory containing the source file
-/// at `source`, as the design requires. Paths use `/` as the separator on
-/// every platform; the checker has already rejected paths that are not
-/// plain relative paths.
-pub fn read_relative_to(source: &Path) -> impl FnMut(&str) -> io::Result<Vec<u8>> + use<> {
+/// at `source`, as the design requires.
+///
+/// Paths use `/` as the separator, which every supported host accepts. The
+/// checker has already rejected paths that are not plain relative paths,
+/// including any component that starts like a Windows drive prefix, so
+/// joining the path as a whole cannot leave the source's directory prefix.
+///
+/// At most `limit + 1` bytes are read, so a target can report a file that
+/// is too large without reading all of it.
+pub fn read_relative_to(
+    source: &Path,
+    limit: usize,
+) -> impl FnMut(&str) -> io::Result<Vec<u8>> + use<> {
     let dir = source.parent().map(Path::to_path_buf).unwrap_or_default();
     move |path: &str| {
-        let full: PathBuf = path
-            .split('/')
-            .fold(dir.clone(), |full, part| full.join(part));
-        std::fs::read(full)
+        let mut data = Vec::new();
+        File::open(dir.join(path))?
+            .take(limit as u64 + 1)
+            .read_to_end(&mut data)?;
+        Ok(data)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    #[test]
+    fn reads_relative_to_the_source_and_bounded() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/read-tests");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("game")).unwrap();
+        std::fs::create_dir_all(dir.join("art")).unwrap();
+        std::fs::write(dir.join("art/p.agp"), b"0123456789").unwrap();
+        let mut read = read_relative_to(&dir.join("game/game.qv"), 4);
+        assert_eq!(read("../art/p.agp").unwrap(), b"01234");
+        let mut read = read_relative_to(&dir.join("game.qv"), 100);
+        assert_eq!(read("art/p.agp").unwrap(), b"0123456789");
+        assert!(read("game/p.agp").is_err());
     }
 }

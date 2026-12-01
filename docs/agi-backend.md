@@ -64,7 +64,7 @@ Every picture is validated strictly, because how Sierra's interpreter handles ma
 - The file is a sequence of drawing commands `F0` to `FA`, each followed by argument bytes below `F0`, and ends with `FF`. Any other command byte, or anything after the `FF`, is an error.
 - Colours are 0 to 15. A pen setting (`F9`) may only use the size, shape and splatter bits (`37`). A command's arguments must form complete points, or complete pattern-and-point groups for a splatter pen. A command with no arguments does nothing and is accepted.
 - Every x coordinate is at most 159 and every y coordinate at most 167, including each end point of a relative line (`F7`).
-- The file is at most 65,535 bytes, the largest resource a `VOL` header describes.
+- The file is at most 65,535 bytes, the largest resource a `VOL` header describes. This is checked first, and `qvc` reads at most one byte more than that, so choosing a huge file by mistake costs neither time nor memory.
 
 An error points at the `file` string and gives the byte offset of the problem. If the file is invalid but recognisably in a related format, a second note says so and how to get a raw export: a file that still has a 5-byte `VOL` header with a matching length (as AGDS writes), a JSON file (as Agikit 0.8 writes), or an AGI 3 picture with packed colour numbers. These are identified only after validation fails, so a valid picture is never rejected for resembling one.
 
