@@ -55,9 +55,11 @@ A future formatter should implement these conventions. Whether stylistic deviati
 
 ### Source encoding and text repertoire
 
-Questive source files use UTF-8. The frontend and engine-independent semantic representation retain strings as Unicode text; target-native encoding belongs to target-specific lowering or serialization.
+Questive source files use UTF-8; invalid UTF-8 is a source-located compilation error. An optional UTF-8 byte-order mark at the beginning of a file is ignored. Both LF and CRLF line endings are accepted. M1 identifiers are restricted to ASCII, with the exact identifier grammar determined by the lexer specification; comments may contain any valid Unicode text. Diagnostic columns count Unicode scalar values rather than UTF-8 bytes (internal source spans may use byte offsets). For invalid UTF-8, report the position of the first invalid sequence using the valid prefix to determine its line and column.
 
-M1 supports printable ASCII (U+0020 through U+007E) in emitted message strings. Characters outside the supported repertoire must produce source-located compilation errors rather than silent substitution, transliteration, or truncation. This is a limitation of the initial implementation, not a permanent restriction on Questive strings. String escape syntax and additional control characters remain open decisions.
+The frontend and engine-independent semantic representation retain strings as Unicode text; target-native encoding belongs to target-specific lowering or serialization.
+
+M1 supports printable ASCII (U+0020 through U+007E) in emitted message strings. Characters outside the supported repertoire must produce source-located compilation errors rather than silent substitution, transliteration, or truncation. This is a limitation of the initial implementation, not a permanent restriction on Questive strings. This output repertoire is not the same as the set of characters expressible in M1 source string literals. Double quotes delimit string literals and cannot appear in their contents yet. M1 reserves backslash for future escape syntax: a backslash inside a string literal is a source-located error, not an ordinary literal character. String escape syntax and additional control characters remain open decisions.
 
 Extended native character mapping (including CP437), interpreter/display-context compatibility testing, and distinct diagnostics for unrepresentable characters versus potentially unreliable rendering are post-MVP work tracked in #9.
 
