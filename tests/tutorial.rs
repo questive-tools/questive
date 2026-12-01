@@ -151,7 +151,10 @@ fn mistake_matches_qvc(chapter: &str, source: &str, from: &str, to: &str) {
         .replace("\r\n", "\n");
     let broken = text.replace(from, to);
     assert_ne!(broken, text);
-    let dir = scratch(&format!("mistake-{source}"));
+    let dir = scratch(&format!(
+        "mistake-{}-{source}",
+        chapter.file_name().unwrap().to_str().unwrap()
+    ));
     fs::write(dir.join(source), broken).unwrap();
     let art = chapter.join("art");
     if art.is_dir() {
