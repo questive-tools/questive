@@ -6,7 +6,7 @@ The goal is to describe rooms, objects, characters, grammar and interactions at 
 
 ## Project status
 
-Questive is in early development. The `qvc` executable exists but cannot compile games yet, and no playable release exists.
+Questive is in early development. `qvc` compiles the [smallest complete game](docs/DESIGN.md#built-in-functions), a room that prints "Hello, World!" and quits, to AGI 2 game files, which run in ScummVM and on Sierra's original DOS interpreter. Nothing larger can be compiled yet, and no playable release exists.
 
 - Compiler: `qvc`, implemented in Rust.
 - Source files: `.qv`.
@@ -19,6 +19,15 @@ Point-and-click authoring is outside the project's scope.
 See [the design document](docs/DESIGN.md) for goals, architectural principles and the initial roadmap. The language syntax and command-line interface are not yet stable.
 
 A future website is planned at `questive.wdlabs.com`.
+
+## Usage
+
+```sh
+qvc hello.qv -o hello       # compile to AGI 2 game files in hello/
+qvc --check hello.qv        # report errors without writing files
+```
+
+The output contains game data only. To play it, copy in the files of an AGI 2 interpreter, or open the directory in [ScummVM](https://www.scummvm.org/). Interpreter files are not part of Questive; see [the AGI backend](docs/agi-backend.md).
 
 ## Building
 
