@@ -228,7 +228,13 @@ A proposed pipeline:
 
 The frontend should not represent logical objects as AGI inventory indices, or treat AGI variables and flags as fundamental language types. Grammar should not be represented solely as said tests. Target-specific intrinsics should be isolated from portable library interfaces.
 
-Investigate existing AGI compilers and resource tools, including Agikit, before choosing a backend. Generating readable conventional AGI logic initially may make debugging easier. Direct bytecode generation is also an option. No dependency or backend implementation is selected yet.
+### AGI backend decision
+
+Accepted (#3): `qvc` generates AGI logic bytecode and resource files directly in Rust, without relying on an external AGI compiler or compiler library. Existing AGI tools (Agikit, WinAGI, AGI Studio, NAGI, ScummVM) and the AGI specifications remain references and independent test oracles, not compiler dependencies. The rationale, alternatives, evidence and experiment are in [docs/research/agi-backend.md](research/agi-backend.md).
+
+Keep AGI-specific lowering and serialization (instruction selection, bytecode assembly, messages, vocabulary, directories, volumes and compression) separate from the engine-independent semantic representation, so that future targets such as SCI are not precluded. This is a boundary between pipeline stages, not a mandate for a generic backend framework.
+
+AGI 2 remains the MVP target. Production AGI 3 support, including its LZW and picture compression, remains post-MVP. This decision does not expand the language scope.
 
 Avoid speculative backend frameworks and universal runtime abstractions. Maintain clear boundaries, and refactor as actual requirements become known.
 
@@ -309,7 +315,6 @@ Automated tests should cover parsing, semantic errors, resource allocation, code
 ## Open decisions
 
 - Exact syntax, type system, module system, inheritance rules, and action lifecycle.
-- Backend dependencies and licensing.
 - Interpreter versions and platform-specific compatibility profiles.
 - Runtime allocation strategy and measured memory budgets.
 - Resource import formats, project manifest, CLI, and testing interfaces.

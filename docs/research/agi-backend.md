@@ -1,6 +1,6 @@
 # AGI backend investigation
 
-Status: proposal for review (issue #3). Nothing in this document is an accepted architectural decision until it is recorded in [DESIGN.md](../DESIGN.md).
+Status: recommendation accepted (issue #3). The decision is recorded in [DESIGN.md](../DESIGN.md#agi-backend-decision); this document is its rationale and is kept as written at acceptance, apart from this status line.
 
 ## Summary
 
