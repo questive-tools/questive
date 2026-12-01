@@ -178,7 +178,8 @@ fn check_repertoire(text: &str, span: Span) -> Vec<Diagnostic> {
                 .with_note(
                     "the original AGI 2 interpreter treats `%` in displayed text as \
                      formatting, even when escaped, so it cannot be shown reliably",
-                ),
+                )
+                .with_note("this is a limitation of the AGI 2 target, not of Questive strings"),
         );
     }
     diagnostics

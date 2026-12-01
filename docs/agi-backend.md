@@ -52,7 +52,7 @@ M1 messages must be printable ASCII (U+0020 to U+007E), as the [design](DESIGN.m
 
 The interpreter's `print` treats `\` as an escape for the next character, so a backslash is stored as two backslashes. A backslash cannot be written in a string literal yet, but the semantic representation allows one.
 
-`%` is rejected because interpreter 2.936 cannot display it reliably. It handles `%` substitutions such as `%v42`, where `\` escapes the `%`, and then formats the resulting text a second time, printf-style. The following game was generated through the library with messages bypassing the M1 checks, and run on 2.936 under DOSBox-X and in ScummVM 2026.1.0:
+`%` is rejected because interpreter 2.936 cannot display it reliably. This is a limitation of the target, not of the language; see [Percent signs on AGI 2](DESIGN.md#percent-signs-on-agi-2). It handles `%` substitutions such as `%v42`, where `\` escapes the `%`, and then formats the resulting text a second time, printf-style. The following game was generated through the library with messages bypassing the M1 checks, and run on 2.936 under DOSBox-X and in ScummVM 2026.1.0:
 
 | Stored message | 2.936 displays | ScummVM displays |
 |---|---|---|
