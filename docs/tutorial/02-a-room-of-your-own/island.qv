@@ -1,0 +1,18 @@
+// Chapter 2 of the tutorial: the first room of the island adventure.
+
+object ego {
+    location = beach;
+}
+
+picture beach_picture {
+    file = "art/beach.agp";
+}
+
+room beach {
+    picture = beach_picture;
+
+    on enter {
+        print("You are on a sandy beach on Gull Island. Above you, the old lighthouse stands on its headland.");
+        quit();
+    }
+}
