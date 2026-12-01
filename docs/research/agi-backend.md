@@ -142,19 +142,19 @@ Results, on Linux under Xvfb:
 - **The picture flag always means picture compression.** The first uncompressed control set the picture flag with equal lengths, which the specification pages suggest means "stored uncompressed". Interpreter 3.002.149 then showed neither the picture nor the message. NAGI's loader explains why: it calls picture decompression for every flagged resource and checks sizes only for unflagged ones. Agikit avoids the problem because it always picture-compresses AGI 3 pictures. The earlier AGI 3 builds of the experiment also flagged their uncompressed empty picture. That worked only because a lone `FF` decodes the same either way. The experiment now sets the flag only on compressed pictures, and the plain and LZW builds were retested on 3.002.149 with screenshots identical to before.
 - **Quitting:** with `--quit`, pressing Enter at the message returns to the DOS prompt on both stock interpreters (2.936 with the AGI 2 game, and 3.002.149 with LZW and picture compression). Before the keypress, the screens are identical to the builds without `--quit`. Both interpreters accept `quit` with one argument.
 - **AGI 3 game IDs are built into stock interpreters.** With the `QV` output and the loader renamed to `QV.COM`, interpreter 3.002.149 reports "Can't find logdir": it found no `QVDIR` and fell back to looking for AGI 2 directory files. The executable `AGI` contains the string `GR` (at offset 0x60D7), so a stock AGI 3 interpreter loads only data files that use its own game's prefix.
-- **Real hardware (80286):** the user ran three test folders on an 80286 PC, each with the original interpreter files copied next to the generated data:
+- **Real hardware (80286):** the user ran three test folders on an 80286 PC with VGA (a machine named Julian), each with the original interpreter files copied next to the generated data:
   - AGI 2 with interpreter 2.936: shows "Hello, World!" in the usual message box (black text, red and white border).
   - AGI 3 with interpreter 3.002.149, LZW-compressed logic, empty picture: same result. This build predates the picture-flag fix; as under emulation, a lone `FF` decodes the same either way.
-  - AGI 3 with interpreter 3.002.149, LZW-compressed logic and the picture-compressed test picture: the same message box over the picture. The user saw an orange background, which is how EGA light red (colour 12, the colour of the outside fill) can look on a real monitor, plus the yellow rectangle crossed by the blue and green diagonals.
+  - AGI 3 with interpreter 3.002.149, LZW-compressed logic and the picture-compressed test picture: the same message box over the picture. The user saw an orange background, which is how AGI light red (colour 12, the colour of the outside fill) can look on a real VGA monitor, plus the yellow rectangle crossed by the blue and green diagonals.
 
-  The display adapter and the timing were not recorded, and none of these builds used `--quit`.
+  Timing was not measured, and none of these builds used `--quit`.
 - **ScummVM 2026.1.0:** ScummVM's game detection identifies the AGI 2 output as "Fanmade AGI game (Unknown v2 Game/DOS)" and the AGI 3 output as "Fanmade AGI game (Unknown v3 Game/DOS)". Both run and display the message box. ScummVM emulates Sierra AGI v2.917 for the AGI 2 game by default.
 - Two runs of the generator produce byte-identical output.
 - The AGI 2 game is 111 bytes across seven files.
 
 Limitations:
 
-- One stock interpreter version was tested for each of AGI 2 (2.936) and AGI 3 (3.002.149), under DOSBox-X and on one 80286 PC. Slower XT-class hardware has not been tried.
+- One stock interpreter version was tested for each of AGI 2 (2.936) and AGI 3 (3.002.149), under DOSBox-X and on one 80286 PC with VGA. Slower XT-class hardware has not been tried.
 - LZW and picture compression were each exercised with one resource. The test picture uses only line, fill and colour commands, not pen or plot commands.
 - The LZW encoder follows the decoder's timing for code width changes, and resets the table before it reaches the decoder's 2,048-entry limit. Sierra's own compressor may choose different reset points; that does not matter as long as stock decoders accept the stream.
 - The minimal `WORDS.TOK` and `OBJECT` files, the empty view and sound directories, and the single-picture directory were accepted by both stock interpreters and by ScummVM. Other interpreter versions may be stricter.
