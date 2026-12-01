@@ -33,7 +33,7 @@ room hello {
 
 `on enter { ... }` is an event handler. It runs each time the player enters the room, including when the game starts.
 
-`print("Hello, World!");` shows the text in a message window and waits for the player to dismiss it. Text goes between double quotes, and is displayed exactly as written.
+`print("Hello, World!");` shows the text in a message window and waits for the player to dismiss it. Text goes between double quotes. It is literal text, not formatting instructions: nothing in it is replaced or interpreted. It is still limited by the characters the target can display, described under [Mistakes](#mistakes), and the interpreter decides how it is wrapped and how the message window is laid out.
 
 `quit();` ends the game immediately, without asking. Without it, the game would keep running on an empty screen after the message, with no way to leave it from inside the game. Keep `quit();` while experimenting, especially on real hardware.
 
