@@ -18,4 +18,5 @@ jobs:
     with:
       bin-name: qvc
       publisher: "Graham Ollis"
+      extra-files: "README.md LICENSE THIRD-PARTY-NOTICES.txt"
 
