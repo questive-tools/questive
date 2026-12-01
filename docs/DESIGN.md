@@ -165,6 +165,38 @@ object ego : Player {
 
 The exact declaration mechanism, including whether `ego` is a predefined library symbol or a reserved identifier, remains open. A standard-library `Player` class derived from `Actor` is the proposed model.
 
+### Starting location
+
+Accepted for M1 (#2): the game begins with `ego` in the room named by its `location` property, and entering that room runs its `on enter` handler. A game must declare `ego` with a `location` that names a room; a missing `ego`, a missing `location`, or a `location` that is not a room is a source-located compile-time error.
+
+The M1 compiler accepts `object ego` without a superclass, because classes are not implemented yet. This does not settle the declaration mechanism described above.
+
+## Built-in functions
+
+Accepted for M1 (#2), as the only new language features needed for a minimal game:
+
+- `print(text)` displays `text` in a message window and waits for the player to dismiss it. In M1, the argument must be a string literal.
+- `quit()` ends the game immediately, without asking for confirmation.
+
+Built-ins use ordinary function call syntax. A call used as a statement ends with a semicolon. Like other functions, built-in names have no sigil. Still open: whether built-in names are reserved or are predefined library symbols that can be shadowed, string literal escapes, and non-literal or formatted text.
+
+The smallest complete game:
+
+```text
+object ego {
+    location = hello;
+}
+
+room hello {
+    on enter {
+        print("Hello, World!");
+        quit();
+    }
+}
+```
+
+On AGI, `print` compiles to the interpreter's `print` command, with the text in the logic's message table, and `quit()` compiles to `quit(1)`, which quits without a prompt. These mappings belong to the backend, not to the language.
+
 ## Language and world model
 
 The language should support logical object identity independent of interpreter resource IDs. Rooms are locations; objects may belong to rooms, actors, or containers. Classes supply reusable properties and behavior. Actions can be overridden while retaining access to default behavior.
