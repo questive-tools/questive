@@ -1,6 +1,6 @@
 # AGI picture and view import investigation
 
-Status: proposed M2 import contract, pending implementation and interpreter verification (part of #23). This document records what existing AGI editors actually write for pictures and views, so the import contract can be settled. Syntax for declaring and referencing resources is a separate decision and is not proposed here.
+Status: accepted for M2 (#23). The decision is recorded in [DESIGN.md](../DESIGN.md#picture-and-view-resources); this document is its rationale and the detailed import contract, kept as written at acceptance apart from this status line. Verification on interpreter 2.936 and with real editor exports is still pending, as described below.
 
 ## Summary
 

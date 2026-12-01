@@ -166,12 +166,18 @@ The frontend may collect symbolic world declarations before resolving references
 The canonical name of the player-controlled actor is `ego`, following Sierra terminology. It is a named world object, not a variable, so it has no sigil. Game authors should be able to customize its properties and behavior. On AGI, its graphical representation maps to animated object 0; that mapping belongs to the backend rather than the language's object identity model.
 
 ```text
+view ego_view {
+    file = "art/ego.agv";
+}
+
 object ego : Player {
     location = lakeside;
-    view = "ego.view";
+    view = ego_view;
     position = (80, 140);
 }
 ```
+
+Views are declared and referenced as described in [Picture and view resources](#picture-and-view-resources). The superclass and `position` remain illustrative.
 
 The exact declaration mechanism, including whether `ego` is a predefined library symbol or a reserved identifier, remains open. A standard-library `Player` class derived from `Actor` is the proposed model.
 
@@ -283,6 +289,59 @@ Rooms reference pictures; actors and animated scenery reference views. The autho
 
 Graphics may initially be authored with existing AGI resource editors. Questive should manage symbolic references and packaging rather than require an integrated graphical editor.
 
+### Picture and view resources
+
+Accepted for M2 (#23). A picture or view is a named declaration that gives the file holding its data:
+
+```text
+picture beach_picture {
+    file = "art/beach.agp";
+}
+
+view ego_view {
+    file = "art/ego.agv";
+}
+
+room beach {
+    picture = beach_picture;
+
+    on enter {
+        print("You are on a beach.");
+    }
+}
+
+object ego {
+    location = beach;
+    view = ego_view;
+}
+```
+
+**Declarations.**
+
+- `picture NAME { ... }` and `view NAME { ... }` are top-level declarations, like `room` and `object`. Declaring them inside other declarations, or in areas, is not supported yet.
+- The block takes exactly one property, `file`, whose value is a string literal. A missing `file`, a repeated property or any other property is a source-located error.
+- Each declaration is one resource. Declaring the same file under two names gives two resources.
+- Resource names follow the naming conventions (`snake_case`) and share one namespace with every other named declaration: rooms, objects, pictures and views. Declaring two things with the same name is an error, so `room beach` and `picture beach` cannot both exist.
+
+**References.**
+
+- A room's `picture` property names the picture shown when the room is entered. A room without a `picture` property keeps M1 behaviour and draws none.
+- `ego`'s `view` property names the view used to display it. In M2, `view` is supported only on `ego`; other objects with a graphical representation come later.
+- A reference must name a declaration of the right kind. A name that is undeclared, or names a room, object or the other resource kind, is a source-located error. As for rooms, a reference may come before the declaration it names.
+- A picture or view that nothing references is a warning. It is still read and validated, but not packaged.
+
+**Files.**
+
+- The `file` path is resolved relative to the directory of the source file containing the declaration, not the current directory or the file passed to `qvc`. A project therefore builds the same way wherever `qvc` is run from, and paths keep working once imports place declarations in other files.
+- Paths use `/` as the separator on every platform. Backslashes are already rejected in string literals. An empty or absolute path is an error. `..` components are allowed.
+- A file that is missing or cannot be read is a source-located error at the path's string literal.
+
+**File contents are target-native.** For the AGI 2 target, a picture or view file holds a raw, uncompressed AGI resource payload: what WinAGI exports as `.agp` or `.agv`, and what AGI Studio extracts as `PICTURE.NNN` or `VIEW.NNN`. The file's name and extension carry no meaning. The target validates the payload and packages it unchanged, without repairing, converting or re-encoding it. An invalid payload is an error located at the path's string literal, with a note giving the problem and its byte offset within the file. The import contract, including the validation rules and the diagnostics for related formats such as files that still have a `VOL` header, is in [docs/research/agi-resource-import.md](research/agi-resource-import.md#proposed-import-contract). Those rules are target restrictions, not language semantics.
+
+The backend allocates resource numbers. Numbers, and the order in which resources are packaged, are not part of the language, but are deterministic for a given program.
+
+Still open: how one game provides resource files for several targets, and properties beyond `file`.
+
 Automatic walking to interaction points is a possible later feature. Coordinate spaces and animation semantics are target-dependent; AGI's dimensions are not universal language constraints.
 
 ## Compiler architecture
@@ -387,7 +446,7 @@ Automated tests should cover parsing, semantic errors, resource allocation, code
 - Exact syntax, type system, module system, inheritance rules, and action lifecycle.
 - Interpreter versions and platform-specific compatibility profiles.
 - Runtime allocation strategy and measured memory budgets.
-- Resource import formats, project manifest, CLI, and testing interfaces.
+- Project manifest, CLI, and testing interfaces. Picture and view import for AGI 2 is settled (see [Picture and view resources](#picture-and-view-resources)); other resource kinds and targets are not.
 - Interpreter distribution arrangements.
 
 These decisions should be made incrementally through implementation and review. The guiding question is whether a restriction belongs to Questive's language semantics or merely to its current target engine.
