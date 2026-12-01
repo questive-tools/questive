@@ -127,7 +127,7 @@ error: expected `;`, found `}`
 }
 
 #[test]
-fn semantic_errors_are_all_reported() {
+fn multiple_semantic_errors_are_reported() {
     let text = "\
 object ego {
     location = hallway;

@@ -1,6 +1,8 @@
 //! Semantic checks for the M1 language subset, producing a [`Game`].
 //!
-//! All errors found are reported, not just the first.
+//! The checker collects multiple independent semantic errors rather than
+//! stopping at the first. It may skip invalid subtrees, such as a duplicate
+//! handler or an unsupported object, to avoid cascading diagnostics.
 
 use std::collections::HashMap;
 
@@ -382,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn reports_every_error() {
+    fn collects_multiple_errors() {
         assert_eq!(
             messages("object key {} room r { on exit { f(); } on enter { g(); } }"),
             [
