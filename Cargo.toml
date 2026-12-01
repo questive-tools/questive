@@ -6,6 +6,10 @@ description = "Compiler for the Questive adventure game language"
 repository = "https://github.com/questive-tools/questive"
 license = "MIT"
 
+[[bin]]
+name = "qvc"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = "1.0.104"
 
@@ -18,7 +22,7 @@ Compiler for the Questive adventure game language"""
 section = "utils"
 priority = "optional"
 assets = [
-    ["target/release/questive", "usr/bin/", "755"],
+    ["target/release/qvc", "usr/bin/", "755"],
     ["README.md", "usr/share/doc/questive/README.md", "644"],
     ["LICENSE", "usr/share/doc/questive/LICENSE", "644"],
 ]
