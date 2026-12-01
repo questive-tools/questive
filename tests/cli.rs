@@ -50,6 +50,7 @@ fn help() {
     assert!(out.status.success());
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("Usage: qvc [OPTIONS] <INPUT>"), "{stdout}");
+    assert!(stdout.contains("--output <DIR>"), "{stdout}");
     assert!(stdout.contains("--check"), "{stdout}");
 }
 
@@ -77,15 +78,110 @@ fn check_accepts_bom_and_crlf() {
     assert!(out.status.success(), "{}", stderr(&out));
 }
 
+/// The files `qvc` writes for an AGI 2 game.
+const AGI2_FILES: [&str; 7] = [
+    "LOGDIR",
+    "PICDIR",
+    "VIEWDIR",
+    "SNDDIR",
+    "VOL.0",
+    "WORDS.TOK",
+    "OBJECT",
+];
+
+/// Compiles Hello World and compares the output with `tests/golden/hello`.
+/// Run with `UPDATE_GOLDEN=1` to regenerate the golden files after an
+/// intended change to the output.
 #[test]
-fn code_generation_is_not_implemented_yet() {
-    let path = source("code_generation", "hello.qv", HELLO.as_bytes());
+fn compiles_hello_world_to_agi2() {
+    let path = source("compiles_hello_world", "hello.qv", HELLO.as_bytes());
+    let out_dir = path.parent().unwrap().join("game");
+    let _ = std::fs::remove_dir_all(&out_dir);
+    let out = qvc(&[path.to_str().unwrap(), "-o", out_dir.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(out.stdout.is_empty());
+    assert!(out.stderr.is_empty());
+
+    let golden = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/hello");
+    let update = std::env::var_os("UPDATE_GOLDEN").is_some();
+    if update {
+        std::fs::create_dir_all(&golden).unwrap();
+    }
+    for name in AGI2_FILES {
+        let actual = std::fs::read(out_dir.join(name)).unwrap();
+        if update {
+            std::fs::write(golden.join(name), &actual).unwrap();
+        }
+        let expected = std::fs::read(golden.join(name)).unwrap();
+        assert_eq!(actual, expected, "{name} differs from tests/golden/hello");
+    }
+    let mut written: Vec<_> = std::fs::read_dir(&out_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    written.sort();
+    let mut expected = AGI2_FILES.to_vec();
+    expected.sort();
+    assert_eq!(written, expected);
+}
+
+#[test]
+fn check_writes_nothing() {
+    let path = source("check_writes_nothing", "hello.qv", HELLO.as_bytes());
+    let out = qvc(&["--check", path.to_str().unwrap()]);
+    assert!(out.status.success());
+    let entries = std::fs::read_dir(path.parent().unwrap()).unwrap().count();
+    assert_eq!(entries, 1);
+}
+
+#[test]
+fn output_is_required_without_check() {
+    let path = source("output_is_required", "hello.qv", HELLO.as_bytes());
     let out = qvc(&[path.to_str().unwrap()]);
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("--output <DIR>"), "{}", stderr(&out));
+}
+
+#[test]
+fn check_and_output_conflict() {
+    let out = qvc(&["--check", "-o", "out", "hello.qv"]);
+    assert_eq!(out.status.code(), Some(2));
     assert!(
-        stderr(&out).contains("error: code generation is not implemented yet"),
+        stderr(&out).contains("cannot be used with"),
         "{}",
         stderr(&out)
+    );
+}
+
+#[test]
+fn backend_errors_are_source_located() {
+    let text = HELLO.replace("Hello, World!", "Héllo, World!");
+    let path = source("backend_errors", "game.qv", text.as_bytes());
+    let out_dir = path.parent().unwrap().join("game");
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(path.parent().unwrap())
+        .args(["game.qv", "-o", "game"])
+        .output()
+        .expect("run qvc");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        "\
+error: character U+00E9 cannot be used in a message
+ --> game.qv:7:17
+  |
+7 |         print(\"Héllo, World!\");
+  |                 ^
+  = note: messages may only contain printable ASCII characters (U+0020 to U+007E) so far
+"
+    );
+    assert!(!out_dir.exists());
+    // `--check` reports backend errors too.
+    assert_eq!(
+        check_errors("backend_errors_check", text.as_bytes())
+            .lines()
+            .next(),
+        Some("error: character U+00E9 cannot be used in a message")
     );
 }
 
