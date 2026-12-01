@@ -11,7 +11,8 @@ name = "qvc"
 path = "src/main.rs"
 
 [dependencies]
-anyhow = "1.0.104"
+clap = { version = "4", features = ["derive"] }
+unicode-width = "0.2.3"
 
 
 [package.metadata.deb]
@@ -25,5 +26,6 @@ assets = [
     ["target/release/qvc", "usr/bin/", "755"],
     ["README.md", "usr/share/doc/questive/README.md", "644"],
     ["LICENSE", "usr/share/doc/questive/LICENSE", "644"],
+    ["THIRD-PARTY-NOTICES.txt", "usr/share/doc/questive/THIRD-PARTY-NOTICES.txt", "644"],
 ]
 

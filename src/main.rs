@@ -1,29 +1,46 @@
 //! `qvc`, the Questive compiler.
-//!
-//! The compiler is not implemented yet. This executable only reports its
-//! version and usage.
 
-use anyhow::bail;
+use std::path::PathBuf;
+use std::process::ExitCode;
 
-const USAGE: &str = "\
-Usage: qvc [OPTIONS]
+use clap::Parser;
 
-The Questive compiler. Compilation is not implemented yet.
+/// The Questive compiler.
+#[derive(Parser)]
+#[command(name = "qvc", version)]
+struct Cli {
+    /// Check the program for errors without generating output
+    #[arg(long)]
+    check: bool,
 
-Options:
-  -h, --help     Print help
-  -V, --version  Print version
-";
+    /// Questive source file
+    input: PathBuf,
+}
 
-fn main() -> anyhow::Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.as_slice() {
-        [arg] if arg == "-V" || arg == "--version" => {
-            println!("qvc {}", env!("CARGO_PKG_VERSION"));
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let name = cli.input.display().to_string();
+    let shown = questive::diagnostic::escape(&name);
+    let bytes = match std::fs::read(&cli.input) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            eprintln!("error: cannot read `{shown}`: {error}");
+            return ExitCode::FAILURE;
         }
-        [arg] if arg == "-h" || arg == "--help" => print!("{USAGE}"),
-        [] => bail!("no input given; compilation is not implemented yet\n\n{USAGE}"),
-        _ => bail!("unrecognized arguments: {}\n\n{USAGE}", args.join(" ")),
+    };
+    let (game, report) = questive::check_source(&name, &bytes);
+    if !report.diagnostics.is_empty() {
+        eprint!("{}", report.render());
     }
-    Ok(())
+    match game {
+        None => ExitCode::FAILURE,
+        Some(_) if cli.check => ExitCode::SUCCESS,
+        Some(_) => {
+            eprintln!(
+                "error: code generation is not implemented yet; \
+                 use `--check` to check `{shown}` without generating output"
+            );
+            ExitCode::FAILURE
+        }
+    }
 }

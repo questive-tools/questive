@@ -41,4 +41,4 @@ CI runs the same checks on every pull request. Releases are published automatica
 
 ## License
 
-Questive is available under the [MIT License](LICENSE).
+Questive is available under the [MIT License](LICENSE). Release packages also include [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), the licenses of the Rust crates `qvc` is built with; [docs/provenance.md](docs/provenance.md) explains how it is maintained.
