@@ -321,7 +321,8 @@ object ego {
 - `picture NAME { ... }` and `view NAME { ... }` are top-level declarations, like `room` and `object`. Declaring them inside other declarations, or in areas, is not supported yet.
 - The block takes exactly one property, `file`, whose value is a string literal. A missing `file`, a repeated property or any other property is a source-located error.
 - Each declaration is one resource. Declaring the same file under two names gives two resources.
-- Resource names follow the naming conventions (`snake_case`) and share one namespace with every other named declaration: rooms, objects, pictures and views. Declaring two things with the same name is an error, so `room beach` and `picture beach` cannot both exist.
+- Resource names follow the naming conventions (`snake_case`) and share one namespace with the other named world declarations: areas, rooms, objects and classes. Using one name for two different kinds of declaration is an error, so `room beach` and `picture beach` cannot both exist, and neither can `picture beach` and `view beach`.
+- Pictures and views are not open declarations. Declaring the same picture or view name twice is an error. Repeating the name of a room, object, area or class is still governed by the [open declaration rules](#open-named-declarations) where they are supported; M2 need not implement reopening.
 
 **References.**
 
