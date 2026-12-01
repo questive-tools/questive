@@ -81,7 +81,7 @@ $score += $bonus;
 
 Bindings are lexically scoped, following Perl and Rust in spirit. Nested scopes may shadow outer bindings. Redeclaring a binding in the same scope is an error, regardless of whether either declaration uses `let` or `var`. Assigning to an immutable binding or using an undeclared variable is an error. A binding is not visible before its declaration, even in an earlier handler or fragment of a reopened named scope.
 
-Scope and storage lifetime are distinct. Global bindings live for the game; parameters and function or event-handler locals live for their invocation; block locals live for each execution of their block. The backend may reuse storage when lifetimes or liveness do not overlap. AGI's globally allocated variables and flags must not dictate the language's lexical semantics. Recursion and escaping closures need not be supported by the initial AGI backend.
+Scope and storage lifetime are distinct. Global bindings live for the game; area bindings live for each entry into their area; room bindings live for each entry into their room; parameters and function or event-handler locals live for their invocation; block locals live for each execution of their block. The backend may reuse storage when lifetimes or liveness do not overlap. AGI's globally allocated variables and flags must not dictate the language's lexical semantics. Recursion and escaping closures need not be supported by the initial AGI backend.
 
 ## Areas and runtime lifetime
 
@@ -113,9 +113,39 @@ area island {
 
 Moving between cave rooms preserves both island and cave bindings. Moving from a cave to the beach discards cave bindings but retains island bindings. Returning to the caves initializes their bindings again. Moving out of the island discards both scopes. The active area chain is determined by the current room; transitions retain common ancestors, exit scopes from inner to outer, and enter new scopes from outer to inner.
 
-Sibling area lifetimes do not overlap during ordinary room transitions, allowing the AGI backend to overlay physical variable and flag storage where safe. A conservative allocator can initially reserve separate slots without changing language semantics.
+### Room bindings
 
-Restoring a saved game must restore the saved active scopes and their values rather than rerunning ordinary entry initialization. Exact room and area handler ordering, initializer evaluation details, escaping references, and the lifetime of objects or properties carried between areas require further design. Area reentry resets area bindings, not necessarily every world object associated with the area.
+A room is the innermost re-enterable world scope. Bindings declared directly in a room (both `var` and `let`) are initialized afresh on each entry, retained while the player remains in that room, and discarded on exit. Initialization occurs on initial game entry as well as subsequent entries, after any newly entered enclosing area scopes have been initialized and before the room's `on enter` handler runs. This lifetime does not alter lexical visibility or declaration-before-use rules.
+
+```text
+area island {
+    var $visits = 0;
+
+    room beach {
+        var $attempts = 1;
+
+        on enter {
+            $visits += 1;
+        }
+    }
+
+    room harbor {
+        var $attempts = 1;
+    }
+}
+```
+
+Moving from beach to harbor discards beach's bindings and initializes harbor's bindings while preserving the island's bindings. Returning to beach initializes its `$attempts` to 1 again. The two `$attempts` declarations are distinct lexical bindings.
+
+An explicit transition from a room to itself counts as leaving and reentering that room: discard its old bindings, initialize new ones, and run its ordinary entry handler. All enclosing areas remain active and retain their bindings, since the area chain is unchanged. Merely remaining in a room, executing another interpreter cycle, or redrawing its picture is not a transition and does not reset bindings.
+
+Room bindings are distinct from room properties. Reentry resets lexical bindings, not the room's identity or persistent world state. A mutable room property, where supported, can retain its value across visits; state that must outlive a room visit may also be held in an enclosing area or global binding. The property declaration, mutation and initialization model remains subject to further design.
+
+Sibling area lifetimes and separate room-visit lifetimes do not overlap during ordinary room transitions, allowing the AGI backend to overlay physical variable and flag storage where safe. A conservative allocator can initially reserve separate slots without changing language semantics.
+
+Restoring a saved game must restore the saved active area and room scopes and their binding values rather than treating restoration as ordinary entry or rerunning entry initialization. Restarting a game initializes fresh scopes as on a new game. Beyond the initialization-before-room-entry guarantee above, exact room and area handler ordering, initializer evaluation details, escaping references, and the lifetime of objects or properties carried between areas require further design.
+
+These are language lifetime semantics for future binding support, not a requirement to implement bindings in M2 (#23) or a change to the existing feature freeze.
 
 ## Open named declarations
 
