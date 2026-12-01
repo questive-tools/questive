@@ -13,8 +13,12 @@ pub struct Game {
     pub rooms: Vec<Room>,
     /// Pictures in declaration order, including unused ones.
     pub pictures: Vec<Resource>,
+    /// Views in declaration order, including unused ones.
+    pub views: Vec<Resource>,
     /// Index into `rooms` of the room containing `ego` at the start.
     pub start_room: usize,
+    /// Index into `views` of the view showing `ego`, if it has one.
+    pub ego_view: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,7 +31,7 @@ pub struct Room {
     pub on_enter: Vec<Stmt>,
 }
 
-/// An imported resource, such as a picture.
+/// An imported resource: a picture or a view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Resource {
     pub name: String,

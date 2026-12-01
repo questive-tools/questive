@@ -22,6 +22,7 @@ enum Kind {
     Object,
     Room,
     Picture,
+    View,
 }
 
 impl Kind {
@@ -30,19 +31,20 @@ impl Kind {
             Kind::Object => "object",
             Kind::Room => "room",
             Kind::Picture => "picture",
+            Kind::View => "view",
         }
     }
 
     /// Whether declarations of this kind are imported resources, which are
     /// not open declarations.
     fn is_resource(self) -> bool {
-        matches!(self, Kind::Picture)
+        matches!(self, Kind::Picture | Kind::View)
     }
 
     fn article(self) -> &'static str {
         match self {
             Kind::Object => "an",
-            Kind::Room | Kind::Picture => "a",
+            Kind::Room | Kind::Picture | Kind::View => "a",
         }
     }
 }
@@ -62,6 +64,18 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
     let mut diagnostics = Vec::new();
     let names = declare(program, &mut diagnostics);
 
+    // Resources by kind. A duplicate name keeps the first declaration's
+    // index; the duplicate itself has already been reported.
+    let mut pictures = Resources::default();
+    let mut views = Resources::default();
+    for item in &program.items {
+        match item {
+            Item::Picture(decl) => pictures.add(decl, Kind::Picture, read, &mut diagnostics),
+            Item::View(decl) => views.add(decl, Kind::View, read, &mut diagnostics),
+            Item::Object(_) | Item::Room(_) => {}
+        }
+    }
+
     let mut ego = None;
     for item in &program.items {
         let Item::Object(object) = item else { continue };
@@ -78,33 +92,21 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
             );
         }
     }
-    let start = match ego {
-        Some(ego) => start_room(ego, &names, &mut diagnostics),
+    let (start, ego_view) = match ego {
+        Some(ego) => check_ego(ego, &names, &mut views, &mut diagnostics),
         None => {
             diagnostics
                 .push(Diagnostic::error("no `ego` object is declared").with_note(START_NOTE));
-            None
+            (None, None)
         }
     };
-
-    // Pictures by name. A duplicate keeps the first declaration's index; the
-    // duplicate itself has already been reported.
-    let mut pictures = Vec::new();
-    let mut picture_index = HashMap::new();
-    for item in &program.items {
-        let Item::Picture(decl) = item else { continue };
-        picture_index
-            .entry(decl.name.name.as_str())
-            .or_insert(pictures.len());
-        pictures.push(resource(decl, Kind::Picture, read, &mut diagnostics));
-    }
 
     let rooms: Vec<Room> = program
         .items
         .iter()
         .filter_map(|item| match item {
             Item::Room(room) => Some(room),
-            Item::Object(_) | Item::Picture(_) => None,
+            Item::Object(_) | Item::Picture(_) | Item::View(_) => None,
         })
         .map(|room| {
             let mut picture = None;
@@ -127,11 +129,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 }
                 picture_set = Some(property);
                 match resolve(&property.value, "picture", Kind::Picture, &names) {
-                    Ok(name) => {
-                        let index = picture_index[name];
-                        pictures[index].used = true;
-                        picture = Some(index);
-                    }
+                    Ok(name) => picture = Some(pictures.use_name(name)),
                     Err(diagnostic) => diagnostics.push(diagnostic),
                 }
             }
@@ -176,20 +174,29 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
         })
         .collect();
 
-    for (decl, picture) in program
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            Item::Picture(decl) => Some(decl),
-            _ => None,
-        })
-        .zip(&pictures)
-    {
-        if !picture.used {
+    // Warn about unused resources, in declaration order.
+    let (mut next_picture, mut next_view) = (0, 0);
+    for item in &program.items {
+        let (decl, kind, resource) = match item {
+            Item::Picture(decl) => {
+                next_picture += 1;
+                (decl, Kind::Picture, &pictures.list[next_picture - 1])
+            }
+            Item::View(decl) => {
+                next_view += 1;
+                (decl, Kind::View, &views.list[next_view - 1])
+            }
+            Item::Object(_) | Item::Room(_) => continue,
+        };
+        if !resource.used {
             diagnostics.push(
-                Diagnostic::warning(format!("picture `{}` is never used", decl.name.name))
-                    .with_span(decl.name.span)
-                    .with_note("it is still checked, but not included in the game"),
+                Diagnostic::warning(format!(
+                    "{} `{}` is never used",
+                    kind.noun(),
+                    decl.name.name
+                ))
+                .with_span(decl.name.span)
+                .with_note("it is still checked, but not included in the game"),
             );
         }
     }
@@ -205,8 +212,10 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
     (
         Some(Game {
             rooms,
-            pictures,
+            pictures: pictures.list,
+            views: views.list,
             start_room,
+            ego_view,
         }),
         diagnostics,
     )
@@ -220,6 +229,7 @@ fn declare<'a>(program: &'a Program, diagnostics: &mut Vec<Diagnostic>) -> Names
             Item::Object(object) => (Kind::Object, &object.name),
             Item::Room(room) => (Kind::Room, &room.name),
             Item::Picture(picture) => (Kind::Picture, &picture.name),
+            Item::View(view) => (Kind::View, &view.name),
         };
         match names.get(name.name.as_str()) {
             Some(&(first_kind, first_span)) => {
@@ -241,6 +251,37 @@ fn declare<'a>(program: &'a Program, diagnostics: &mut Vec<Diagnostic>) -> Names
         }
     }
     names
+}
+
+/// The resources of one kind, in declaration order.
+#[derive(Default)]
+struct Resources<'a> {
+    list: Vec<Resource>,
+    /// Indexes into `list` by name. A duplicate name keeps the first.
+    index: HashMap<&'a str, usize>,
+}
+
+impl<'a> Resources<'a> {
+    fn add(
+        &mut self,
+        decl: &'a ResourceDecl,
+        kind: Kind,
+        read: &mut ReadFile,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        self.index
+            .entry(decl.name.name.as_str())
+            .or_insert(self.list.len());
+        self.list.push(resource(decl, kind, read, diagnostics));
+    }
+
+    /// Marks the resource called `name`, which must have been declared with
+    /// this kind, as used, and returns its index.
+    fn use_name(&mut self, name: &str) -> usize {
+        let index = self.index[name];
+        self.list[index].used = true;
+        index
+    }
 }
 
 /// A property set a second time.
@@ -285,43 +326,60 @@ fn resolve<'a>(
     }
 }
 
-/// Checks `ego`'s properties and returns the name of its starting room.
-fn start_room<'a>(
+/// Checks `ego`'s properties. Returns the name of its starting room and
+/// the index of its view, marking the view as used.
+fn check_ego<'a>(
     ego: &'a ObjectDecl,
     names: &Names,
+    views: &mut Resources,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Option<&'a str> {
+) -> (Option<&'a str>, Option<usize>) {
     let mut location: Option<&Property> = None;
+    let mut view: Option<&Property> = None;
     for property in &ego.properties {
-        if property.name.name != "location" {
-            diagnostics.push(
-                Diagnostic::error(format!(
-                    "property `{}` is not supported yet",
-                    property.name.name
-                ))
-                .with_span(property.name.span)
-                .with_note("only `location` is supported on `ego` so far"),
-            );
-        } else if let Some(first) = location {
-            diagnostics.push(repeated(property, first));
-        } else {
-            location = Some(property);
+        let slot = match property.name.name.as_str() {
+            "location" => &mut location,
+            "view" => &mut view,
+            _ => {
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "property `{}` is not supported yet",
+                        property.name.name
+                    ))
+                    .with_span(property.name.span)
+                    .with_note("only `location` and `view` are supported on `ego` so far"),
+                );
+                continue;
+            }
+        };
+        match slot {
+            Some(first) => diagnostics.push(repeated(property, first)),
+            None => *slot = Some(property),
         }
     }
 
+    let view = view.and_then(
+        |view| match resolve(&view.value, "view", Kind::View, names) {
+            Ok(name) => Some(views.use_name(name)),
+            Err(diagnostic) => {
+                diagnostics.push(diagnostic);
+                None
+            }
+        },
+    );
     let Some(location) = location else {
         diagnostics.push(
             Diagnostic::error("`ego` has no `location`")
                 .with_span(ego.name.span)
                 .with_note(START_NOTE),
         );
-        return None;
+        return (None, view);
     };
     match resolve(&location.value, "location", Kind::Room, names) {
-        Ok(room) => Some(room),
+        Ok(room) => (Some(room), view),
         Err(diagnostic) => {
             diagnostics.push(diagnostic.with_note(START_NOTE));
-            None
+            (None, view)
         }
     }
 }
@@ -486,7 +544,7 @@ mod tests {
     }
 
     fn check_text(text: &str) -> Result<Game, Vec<Diagnostic>> {
-        match check_files(text, &[("p.agp", b"picture data")]) {
+        match check_files(text, &[("p.agp", b"picture data"), ("v.agv", b"view data")]) {
             (Some(game), diagnostics) if diagnostics.is_empty() => Ok(game),
             (None, diagnostics) => Err(diagnostics),
             (Some(_), diagnostics) => panic!("unexpected warnings: {diagnostics:?}"),
@@ -560,8 +618,8 @@ mod tests {
             ["`location` must name a room"]
         );
         assert_eq!(
-            messages("object ego { location = r; view = v; } room r {}"),
-            ["property `view` is not supported yet"]
+            messages("object ego { location = r; position = here; } room r {}"),
+            ["property `position` is not supported yet"]
         );
         assert_eq!(
             messages("object ego { location = p; } picture p { file = \"p.agp\"; }"),
@@ -640,6 +698,90 @@ mod tests {
             messages(&format!("{EGO}room r {{ music = m; }}")),
             ["property `music` is not supported yet"]
         );
+    }
+
+    #[test]
+    fn ego_view() {
+        let game = check_text(
+            "object ego { view = v; location = r; } room r {} view v { file = \"v.agv\"; }",
+        )
+        .unwrap();
+        assert_eq!(game.ego_view, Some(0));
+        let view = &game.views[0];
+        assert_eq!((view.name.as_str(), view.path.as_str()), ("v", "v.agv"));
+        assert_eq!(view.data, b"view data");
+        assert!(view.used);
+        // The view is optional.
+        let game = check_text("object ego { location = r; } room r {}").unwrap();
+        assert_eq!(game.ego_view, None);
+        assert!(game.views.is_empty());
+    }
+
+    #[test]
+    fn view_errors() {
+        let ego = |value: &str| {
+            format!(
+                "object ego {{ location = r; view = {value}; }} room r {{}}\n\
+                 view v {{ file = \"v.agv\"; }} picture p {{ file = \"p.agp\"; }}"
+            )
+        };
+        let errors = check_text(&ego("p")).unwrap_err();
+        assert_eq!(errors[0].message, "`view` must name a view");
+        assert_eq!(errors[0].label.as_deref(), Some("`p` is a picture"));
+        assert_eq!(messages(&ego("w")), ["cannot find view `w`"]);
+        assert_eq!(messages(&ego("\"v.agv\"")), ["`view` must name a view"]);
+        assert_eq!(
+            messages(
+                "object ego { location = r; view = v; view = v; } room r {}\n\
+                 view v { file = \"v.agv\"; }"
+            ),
+            ["`view` is set more than once"]
+        );
+        // A room's picture must not be a view.
+        let errors = check_text(
+            "object ego { location = r; view = v; } room r { picture = v; }\n\
+             view v { file = \"v.agv\"; }",
+        )
+        .unwrap_err();
+        assert_eq!(errors[0].message, "`picture` must name a picture");
+        assert_eq!(errors[0].label.as_deref(), Some("`v` is a view"));
+        // Declaration errors name the kind.
+        let view = |body: &str| {
+            format!("object ego {{ location = r; view = v; }} room r {{}} view v {{ {body} }}")
+        };
+        assert_eq!(messages(&view("")), ["view `v` has no `file`"]);
+        let errors = check_text(&view("file = \"v.agv\"; loops = many;")).unwrap_err();
+        assert_eq!(errors[0].message, "unknown view property `loops`");
+        assert_eq!(
+            errors[0].notes[0].message,
+            "a view's only property is `file`, the path of its file"
+        );
+        assert_eq!(
+            messages(&view("file = \"/v.agv\";")),
+            ["resource path must be relative"]
+        );
+        assert_eq!(
+            messages(&view("file = \"missing.agv\";")),
+            ["cannot read `missing.agv`"]
+        );
+    }
+
+    #[test]
+    fn unused_resources_are_read_and_reported_in_order() {
+        let (game, diagnostics) = check_files(
+            "object ego { location = r; } room r {}\n\
+             view v { file = \"v.agv\"; } picture p { file = \"p.agp\"; }",
+            &[("p.agp", b"p"), ("v.agv", b"v")],
+        );
+        let game = game.unwrap();
+        assert_eq!(game.views[0].data, b"v");
+        assert!(!game.views[0].used);
+        let warnings: Vec<_> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            warnings,
+            ["view `v` is never used", "picture `p` is never used"]
+        );
+        assert!(diagnostics.iter().all(|d| !d.is_error()));
     }
 
     #[test]
@@ -745,6 +887,20 @@ mod tests {
         assert_eq!(
             messages("object ego { location = r; } room r {} picture r { file = \"p.agp\"; }"),
             ["`r` is declared more than once"]
+        );
+        let errors = check_text(
+            "object ego { location = r; view = v; } room r {}\n\
+             view v { file = \"v.agv\"; } view v { file = \"v.agv\"; }",
+        )
+        .unwrap_err();
+        assert_eq!(errors[0].message, "`v` is declared more than once");
+        assert_eq!(errors[0].notes.len(), 1);
+        assert_eq!(
+            messages(
+                "object ego { location = r; } room r { picture = p; }\n\
+                 picture p { file = \"p.agp\"; } view p { file = \"v.agv\"; }"
+            ),
+            ["`p` is declared more than once"]
         );
         assert_eq!(
             messages("object ego { location = r; } object key {} room r {}"),

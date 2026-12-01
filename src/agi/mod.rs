@@ -1,10 +1,10 @@
 //! The AGI backend.
 //!
-//! Imported picture files are validated first ([`picture`]), with the
-//! checks they share in this module. Lowering
+//! Imported picture and view files are validated first ([`picture`],
+//! [`view`]), with the checks they share in this module. Lowering
 //! ([`lower`]) turns the engine-independent [`Game`] into AGI logic
 //! resources, applying AGI's limits and text encoding, and numbers the
-//! pictures. Serialization ([`v2`]) writes those resources as AGI 2 game
+//! pictures and views. Serialization ([`v2`]) writes those resources as AGI 2 game
 //! files. See `docs/agi-backend.md`.
 
 pub mod logic;
@@ -96,12 +96,10 @@ impl OutputFile {
 
 /// Compiles a game to AGI 2 files.
 pub fn compile_v2(game: &Game) -> Result<Vec<OutputFile>, Vec<Diagnostic>> {
-    // Unused pictures are validated too, though they are not packaged.
-    let mut diagnostics: Vec<Diagnostic> = game
-        .pictures
-        .iter()
-        .filter_map(|picture| picture::check(picture).err())
-        .collect();
+    // Unused resources are validated too, though they are not packaged.
+    let pictures = game.pictures.iter().map(picture::check);
+    let views = game.views.iter().map(view::check);
+    let mut diagnostics: Vec<Diagnostic> = pictures.chain(views).filter_map(Result::err).collect();
     let resources = match lower::lower(game) {
         Ok(resources) if diagnostics.is_empty() => resources,
         Ok(_) => return Err(diagnostics),

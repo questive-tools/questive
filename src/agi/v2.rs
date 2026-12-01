@@ -1,7 +1,7 @@
 //! Serializes AGI 2 game files.
 //!
-//! Every resource is stored in `VOL.0`: the logics, then the pictures. The
-//! game has no views or sounds yet, so `VIEWDIR` and `SNDDIR` are empty,
+//! Every resource is stored in `VOL.0`: the logics, then the pictures, then
+//! the views. The game has no sounds yet, so `SNDDIR` is empty,
 //! `WORDS.TOK` has no vocabulary, and `OBJECT` holds one placeholder
 //! inventory item.
 
@@ -22,11 +22,12 @@ pub fn files(resources: &Resources) -> Result<Vec<OutputFile>, TooLarge> {
     let mut volume = Vec::new();
     let logdir = store(&mut volume, &resources.logics)?;
     let picdir = store(&mut volume, &resources.pictures)?;
+    let viewdir = store(&mut volume, &resources.views)?;
 
     Ok(vec![
         OutputFile::new("LOGDIR", logdir),
         OutputFile::new("PICDIR", picdir),
-        OutputFile::new("VIEWDIR", Vec::new()),
+        OutputFile::new("VIEWDIR", viewdir),
         OutputFile::new("SNDDIR", Vec::new()),
         OutputFile::new("VOL.0", volume),
         OutputFile::new("WORDS.TOK", words_tok()),
@@ -124,20 +125,23 @@ mod tests {
     }
 
     #[test]
-    fn pictures_follow_the_logics() {
+    fn pictures_and_views_follow_the_logics() {
         let files = files(&Resources {
             logics: vec![vec![1]],
             pictures: vec![vec![0xF0, 1, 0xFF], vec![0xFF]],
+            views: vec![vec![7, 8]],
         })
         .unwrap();
         assert_eq!(file(&files, "LOGDIR"), [0, 0, 0]);
         assert_eq!(file(&files, "PICDIR"), [0, 0, 6, 0, 0, 14]);
+        assert_eq!(file(&files, "VIEWDIR"), [0, 0, 20]);
         assert_eq!(
             file(&files, "VOL.0"),
             [
                 0x12, 0x34, 0, 1, 0, 1, // logic 0
                 0x12, 0x34, 0, 3, 0, 0xF0, 1, 0xFF, // picture 0
                 0x12, 0x34, 0, 1, 0, 0xFF, // picture 1
+                0x12, 0x34, 0, 2, 0, 7, 8, // view 0
             ]
         );
     }
@@ -161,6 +165,13 @@ mod tests {
         let resources = Resources {
             logics: vec![vec![0; 0xFFF0]; 16],
             pictures: vec![vec![0; 0xFFF0]],
+            views: Vec::new(),
+        };
+        assert_eq!(files(&resources), Err(TooLarge));
+        let resources = Resources {
+            logics: vec![vec![0; 0xFFF0]; 15],
+            pictures: vec![vec![0; 0xFFF0]],
+            views: vec![vec![0; 0xFFF0]],
         };
         assert_eq!(files(&resources), Err(TooLarge));
     }
