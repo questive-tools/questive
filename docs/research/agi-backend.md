@@ -8,7 +8,7 @@ Status: proposal for review (issue #3). Nothing in this document is an accepted 
 
 The main reasons:
 
-- The AGI 2 container formats that `qvc` must write are small and well documented. A dependency-free experiment of about 160 lines produces an AGI 2 and an AGI 3 "Hello, World!" game that ScummVM detects and runs (see [Experiment](#experiment)).
+- The AGI 2 container formats that `qvc` must write are small and well documented. A dependency-free experiment of about 160 lines produces an AGI 2 and an AGI 3 "Hello, World!" game. ScummVM runs both, and Sierra's original AGI 2.936 interpreter runs the AGI 2 game under DOSBox-X (see [Experiment](#experiment)).
 - No existing AGI compiler is a good fit as a library. The maintained ones are GPL-licensed (WinAGI, QT AGI Studio) or are a stale TypeScript project with incomplete license metadata (Agikit). None are in Rust.
 - Emitting conventional logic source for an external compiler would add a second compiler and a second diagnostics layer. Mapping its errors back to Questive source would be awkward, and it would tie builds to another toolchain (Node.js or .NET).
 - Direct generation keeps reproducible builds, source-located diagnostics, resource allocation reports and future WASM builds entirely under our control.
@@ -124,18 +124,18 @@ rustc --edition 2024 -O docs/research/agi-backend/hello_agi.rs -o hello_agi
 ./hello_agi v3 out/v3
 ```
 
-Results, on Linux with ScummVM 2026.1.0 under Xvfb:
+Results, on Linux under Xvfb:
 
-- `scummvm --detect` identifies `out/v2` as "Fanmade AGI game (Unknown v2 Game/DOS)" and `out/v3` as "Fanmade AGI game (Unknown v3 Game/DOS)".
-- Both run and display a "Hello, World!" message box. ScummVM emulates Sierra AGI v2.917 for the v2 game by default.
+- **Stock interpreter:** Sierra's original DOS interpreter, version 2.936 (the one shipped with the GOG release of Space Quest II, dated January 5, 1989), runs the AGI 2 game under DOSBox-X 2026.01.02 and displays the "Hello, World!" message box. The test directory contained only the interpreter files (`SIERRA.COM`, `AGI`, `AGIDATA.OVL`, the `*_GRAF.OVL` and `*_OBJS.OVL` overlays and `HGC_FONT`) plus the generated data files. No Space Quest II game data was used, and none of these files are committed.
+- **ScummVM 2026.1.0:** ScummVM's game detection identifies the AGI 2 output as "Fanmade AGI game (Unknown v2 Game/DOS)" and the AGI 3 output as "Fanmade AGI game (Unknown v3 Game/DOS)". Both run and display the message box. ScummVM emulates Sierra AGI v2.917 for the AGI 2 game by default.
 - Two runs of the generator produce byte-identical output.
 - The AGI 2 game is 111 bytes across seven files.
 
 Limitations:
 
-- **Not yet tested on a stock Sierra interpreter.** No original interpreter is available in this environment, and DESIGN.md does not assume a right to redistribute one. M1 still requires running on an original DOS interpreter (issue #2). That check needs a legally obtained interpreter, run under DOSBox and later on real hardware.
-- LZW and picture compression were not exercised.
-- The minimal `WORDS.TOK` and `OBJECT` files were accepted by ScummVM, but stock interpreters may be stricter.
+- Only one stock interpreter version (2.936) was tested, under emulation. It has not been run on real hardware.
+- The AGI 3 output was tested only in ScummVM, because no stock AGI 3 interpreter was available. LZW and picture compression were not exercised.
+- The minimal `WORDS.TOK` and `OBJECT` files, and the empty `VIEWDIR` and `SNDDIR`, were accepted by interpreter 2.936 and by ScummVM. Other interpreter versions may be stricter.
 - No views, sounds or input handling.
 
 ## Risks and open questions
@@ -143,8 +143,8 @@ Limitations:
 These need answers during M1 or later. None of them change the recommendation.
 
 - **Interpreter profiles.** Command availability and argument counts differ between interpreter releases. The backend needs one command table per supported interpreter profile, starting with a single late AGI 2 profile. DESIGN.md already leaves the exact version open. The candidate should be chosen from interpreter versions that can be tested legally on stock DOS.
-- **Stock interpreter validation.** A repeatable way to run a user-supplied original interpreter in DOSBox, possibly in local or self-hosted CI, without committing or downloading the interpreter in public CI.
-- **Minimum game file set.** Confirm which files and resources stock interpreters require, for example whether an empty `VIEWDIR` or `SNDDIR` is acceptable and what `OBJECT` must contain.
+- **Stock interpreter validation.** The experiment shows that a legally obtained interpreter (here, 2.936 from a GOG game) can be run headless in DOSBox-X with only its interpreter files copied next to generated data. This needs to become a repeatable procedure, for local or self-hosted CI. Public CI must not commit or download the interpreter. Interpreter 2.936 is a natural first candidate for the AGI 2 profile, because it is the version we have already tested.
+- **Minimum game file set.** Interpreter 2.936 accepted the experiment's minimal file set. Confirm this for any other interpreter version we support, and as games add views, sounds and inventory.
 - **Volume layout.** Floppy-sized volumes and resource placement matter for real hardware distribution, not for M1.
 - **Reference licensing.** Ask the Agikit author to clarify the `@agikit/core` license if we want to port its LZW or picture compression code. Otherwise implement from the specifications. Do not copy GPL code from ScummVM, WinAGI or AGI Studio.
 - **Oracle tooling in CI.** ScummVM headless smoke tests (the `--detect` check, plus screen capture under Xvfb as in the experiment) are practical on Linux. Running the experiment needed only ScummVM's Debian package and three library packages, extracted without root.
