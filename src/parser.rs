@@ -15,7 +15,7 @@
 //! first syntax error.
 
 use crate::ast::{
-    Call, Expr, Handler, Ident, Item, ObjectDecl, PictureDecl, Program, Property, RoomDecl,
+    Call, Expr, Handler, Ident, Item, ObjectDecl, Program, Property, ResourceDecl, RoomDecl,
 };
 use crate::diagnostic::Diagnostic;
 use crate::lexer::{Token, TokenKind};
@@ -112,7 +112,7 @@ impl<'a> Parser<'a> {
                     items.push(Item::Room(self.room()?));
                 }
                 "picture" if token.kind == TokenKind::Ident => {
-                    items.push(Item::Picture(self.picture()?));
+                    items.push(Item::Picture(self.resource("picture")?));
                 }
                 "on" if token.kind == TokenKind::Ident => {
                     return Err(
@@ -142,11 +142,13 @@ impl<'a> Parser<'a> {
         Ok(ObjectDecl { name, properties })
     }
 
-    fn picture(&mut self) -> Result<PictureDecl, Diagnostic> {
+    /// A resource declaration, `KIND NAME { PROPERTY = VALUE; ... }`, where
+    /// `kind` is the keyword, such as `picture`.
+    fn resource(&mut self, kind: &str) -> Result<ResourceDecl, Diagnostic> {
         self.bump();
-        let name = self.ident("a picture name")?;
+        let name = self.ident(&format!("a {kind} name"))?;
         let properties = self.properties()?;
-        Ok(PictureDecl { name, properties })
+        Ok(ResourceDecl { name, properties })
     }
 
     /// A block of property assignments: `{ PROPERTY = VALUE; ... }`
@@ -318,7 +320,7 @@ mod tests {
         let program = parse_text(text).unwrap();
         assert_eq!(
             program.items[0],
-            Item::Picture(PictureDecl {
+            Item::Picture(ResourceDecl {
                 name: ident("p", 8),
                 properties: vec![Property {
                     name: ident("file", 12),

@@ -11,7 +11,7 @@ pub struct Program {
 pub enum Item {
     Object(ObjectDecl),
     Room(RoomDecl),
-    Picture(PictureDecl),
+    Picture(ResourceDecl),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,9 +41,9 @@ pub struct RoomDecl {
     pub handlers: Vec<Handler>,
 }
 
-/// `picture NAME { PROPERTY = VALUE; ... }`
+/// A resource declaration, such as `picture NAME { PROPERTY = VALUE; ... }`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PictureDecl {
+pub struct ResourceDecl {
     pub name: Ident,
     pub properties: Vec<Property>,
 }

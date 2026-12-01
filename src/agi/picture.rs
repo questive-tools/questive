@@ -8,7 +8,7 @@
 //! unchanged.
 
 use crate::diagnostic::Diagnostic;
-use crate::game::Picture;
+use crate::game::Resource;
 
 /// The largest x coordinate.
 const MAX_X: u8 = 159;
@@ -37,7 +37,7 @@ impl Invalid {
 ///
 /// The size is checked first, so that a large file is never scanned. The
 /// file may have been read only up to just past [`MAX_LEN`].
-pub fn check(picture: &Picture) -> Result<(), Diagnostic> {
+pub fn check(picture: &Resource) -> Result<(), Diagnostic> {
     if picture.data.len() > MAX_LEN {
         return Err(Diagnostic::error(format!(
             "`{}` is too large for an AGI picture",
@@ -472,8 +472,8 @@ mod tests {
         assert_eq!(validate(&[0xF7, 152, 160, 0x77, 0xFF]), Ok(()));
     }
 
-    fn picture(data: &[u8]) -> Picture {
-        Picture {
+    fn picture(data: &[u8]) -> Resource {
+        Resource {
             name: "p".to_string(),
             path: "p.agp".to_string(),
             path_span: Span::new(10, 17),

@@ -242,7 +242,7 @@ fn escape(text: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::{Picture, Room};
+    use crate::game::{Resource, Room};
 
     fn room(name: &str, on_enter: Vec<Stmt>) -> Room {
         Room {
@@ -312,8 +312,8 @@ mod tests {
         assert_eq!(messages, [b"Hello, World!"]);
     }
 
-    fn picture(name: &str, used: bool) -> Picture {
-        Picture {
+    fn picture(name: &str, used: bool) -> Resource {
+        Resource {
             name: name.to_string(),
             path: format!("{name}.agp"),
             path_span: Span::new(0, 0),

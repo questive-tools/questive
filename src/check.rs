@@ -12,9 +12,9 @@
 use std::collections::HashMap;
 use std::io;
 
-use crate::ast::{Call, Expr, Ident, Item, ObjectDecl, PictureDecl, Program, Property};
+use crate::ast::{Call, Expr, Ident, Item, ObjectDecl, Program, Property, ResourceDecl};
 use crate::diagnostic::Diagnostic;
-use crate::game::{Game, Picture, Room, Stmt};
+use crate::game::{Game, Resource, Room, Stmt};
 use crate::source::Span;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -31,6 +31,12 @@ impl Kind {
             Kind::Room => "room",
             Kind::Picture => "picture",
         }
+    }
+
+    /// Whether declarations of this kind are imported resources, which are
+    /// not open declarations.
+    fn is_resource(self) -> bool {
+        matches!(self, Kind::Picture)
     }
 
     fn article(self) -> &'static str {
@@ -90,7 +96,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
         picture_index
             .entry(decl.name.name.as_str())
             .or_insert(pictures.len());
-        pictures.push(picture(decl, read, &mut diagnostics));
+        pictures.push(resource(decl, Kind::Picture, read, &mut diagnostics));
     }
 
     let rooms: Vec<Room> = program
@@ -221,9 +227,9 @@ fn declare<'a>(program: &'a Program, diagnostics: &mut Vec<Diagnostic>) -> Names
                     Diagnostic::error(format!("`{}` is declared more than once", name.name))
                         .with_span(name.span)
                         .with_note_at(first_span, "first declared here");
-                // Pictures are not open declarations, so they can never be
+                // Resources are not open declarations, so they can never be
                 // reopened.
-                if first_kind == kind && kind != Kind::Picture {
+                if first_kind == kind && !kind.is_resource() {
                     diagnostic =
                         diagnostic.with_note("reopening declarations is not supported yet");
                 }
@@ -320,18 +326,29 @@ fn start_room<'a>(
     }
 }
 
-const PICTURE_FILE_NOTE: &str = "a picture's only property is `file`, the path of its file";
-
-/// Checks a picture declaration and reads its file. The picture's data is
-/// empty if the file could not be read; that is reported as an error.
-fn picture(decl: &PictureDecl, read: &mut ReadFile, diagnostics: &mut Vec<Diagnostic>) -> Picture {
+/// Checks a resource declaration of kind `kind` and reads its file. The
+/// resource's data is empty if the file could not be read; that is reported
+/// as an error.
+fn resource(
+    decl: &ResourceDecl,
+    kind: Kind,
+    read: &mut ReadFile,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Resource {
+    let noun = kind.noun();
+    let file_note = || {
+        format!(
+            "{} {noun}'s only property is `file`, the path of its file",
+            kind.article()
+        )
+    };
     let mut file: Option<&Property> = None;
     for property in &decl.properties {
         if property.name.name != "file" {
             diagnostics.push(
-                Diagnostic::error(format!("unknown picture property `{}`", property.name.name))
+                Diagnostic::error(format!("unknown {noun} property `{}`", property.name.name))
                     .with_span(property.name.span)
-                    .with_note(PICTURE_FILE_NOTE),
+                    .with_note(file_note()),
             );
         } else if let Some(first) = file {
             diagnostics.push(repeated(property, first));
@@ -340,7 +357,7 @@ fn picture(decl: &PictureDecl, read: &mut ReadFile, diagnostics: &mut Vec<Diagno
         }
     }
 
-    let mut picture = Picture {
+    let mut resource = Resource {
         name: decl.name.name.clone(),
         path: String::new(),
         path_span: decl.name.span,
@@ -349,11 +366,11 @@ fn picture(decl: &PictureDecl, read: &mut ReadFile, diagnostics: &mut Vec<Diagno
     };
     let Some(file) = file else {
         diagnostics.push(
-            Diagnostic::error(format!("picture `{}` has no `file`", decl.name.name))
+            Diagnostic::error(format!("{noun} `{}` has no `file`", decl.name.name))
                 .with_span(decl.name.span)
-                .with_note(PICTURE_FILE_NOTE),
+                .with_note(file_note()),
         );
-        return picture;
+        return resource;
     };
     let Expr::Str { value, span } = &file.value else {
         diagnostics.push(
@@ -361,16 +378,16 @@ fn picture(decl: &PictureDecl, read: &mut ReadFile, diagnostics: &mut Vec<Diagno
                 .with_span(file.value.span())
                 .with_note("the path is relative to the directory of this source file"),
         );
-        return picture;
+        return resource;
     };
-    picture.path = value.clone();
-    picture.path_span = *span;
+    resource.path = value.clone();
+    resource.path_span = *span;
     if let Some(diagnostic) = path_problem(value) {
         diagnostics.push(diagnostic.with_span(*span));
-        return picture;
+        return resource;
     }
     match read(value) {
-        Ok(data) => picture.data = data,
+        Ok(data) => resource.data = data,
         Err(error) => diagnostics.push(
             Diagnostic::error(format!("cannot read `{value}`"))
                 .with_span(*span)
@@ -378,7 +395,7 @@ fn picture(decl: &PictureDecl, read: &mut ReadFile, diagnostics: &mut Vec<Diagno
                 .with_note("the path is relative to the directory of this source file"),
         ),
     }
-    picture
+    resource
 }
 
 /// Reports a resource path that is not a plain relative path, judged the
