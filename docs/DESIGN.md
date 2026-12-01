@@ -180,7 +180,13 @@ Accepted for M1 (#2), as the only new language features needed for a minimal gam
 
 Built-ins use ordinary function call syntax. A call used as a statement ends with a semicolon. Like other functions, built-in names have no sigil. Still open: whether built-in names are reserved or are predefined library symbols that can be shadowed, string literal escapes, and non-literal or formatted text.
 
-A string literal denotes literal text, not an interpreter format string. For example, `print("The variable is called %v42.");` must display the characters `%v42`, not interpolate AGI variable 42. The backend must escape interpreter-specific formatting where supported, or emit a source-located compilation error for text it cannot preserve. Ordinary percent signs are literal text too. Questive string escape syntax and explicit interpolation remain separate open decisions; neither is required by this clarification.
+A string literal denotes literal text, not an interpreter format string. For example, `print("The variable is called %v42.");` must display the characters `%v42`, not interpolate AGI variable 42. The backend must escape interpreter-specific formatting where supported, or emit a source-located compilation error for text it cannot preserve. Ordinary percent signs are literal text too, including an unrecognized formatting sequence or a trailing percent sign.
+
+NAGI's reconstructed formatter (`src/ui/msg.c`, `r_display1f93`) suggests that ordinary AGI print messages use backslash to escape the next byte. For that context, the backend should escape every percent sign and backslash in the semantic string, not just recognized substitutions: a literal `%v42` becomes `\%v42`, a trailing `%` becomes `\%`, and a literal backslash becomes two backslashes. These are expected target encodings, not Questive source escape syntax. Verify this behavior on the original DOS interpreters (2.936 for M1 and 3.002.149 when developing AGI 3), including ordinary, unknown and trailing percent sequences and literal backslashes. NAGI also uses `@` as an escape in certain save/restore contexts; do not assume a single escape character across interpreter profiles and message contexts.
+
+Literal text semantics do not imply control over interpreter word wrapping, spacing at wrap boundaries, or message-window layout. Diagnosing text that cannot fit a target message window remains an open implementation item, not a comprehensive M1 layout-validation requirement.
+
+Questive string escape syntax and explicit interpolation remain separate open decisions; neither is required by this clarification.
 
 The smallest complete game:
 
