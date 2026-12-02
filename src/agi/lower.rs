@@ -9,6 +9,7 @@
 //! ```text
 //! if (!isset(f_started)) {       // first cycle of a new game
 //!     set(f_started);
+//!     assignn(v10, 2);           // normal speed
 //!     set.key(0, 44, c_quit);    // Alt+Z
 //!     set(f_place_ego);          // if ego has a view
 //!     new.room(START_ROOM);      // ends this cycle
@@ -59,6 +60,12 @@ use super::view;
 const NEW_ROOM_FLAG: u8 = 5;
 /// The current room number, set by `new.room`.
 const ROOM_VAR: u8 = 0;
+/// The interpreter's delay between cycles, in twentieths of a second. It
+/// starts at 0, the fastest speed.
+const SPEED_VAR: u8 = 10;
+/// The delay Sierra's games start with, which their menus call normal
+/// speed.
+const NORMAL_SPEED: u8 = 2;
 /// Set once the game has started. Flags are cleared on restart, which
 /// starts the game again.
 const STARTED_FLAG: u8 = 200;
@@ -124,6 +131,7 @@ pub fn lower(game: &Game) -> Result<Resources, Vec<Diagnostic>> {
     let start = u8::try_from(game.start_room + 1).expect("room count checked");
     let mut new_game = vec![
         Instr::Set(STARTED_FLAG),
+        Instr::AssignN(SPEED_VAR, NORMAL_SPEED),
         Instr::SetKey(QUIT_KEY.0, QUIT_KEY.1, QUIT_CONTROLLER),
     ];
     if game.ego_view.is_some() {
@@ -477,9 +485,10 @@ mod tests {
         assert_eq!(
             main,
             [
-                // A new game sets Alt+Z to controller 1 and enters room 1.
-                0xFF, 0xFD, 0x07, 200, 0xFF, 8, 0, //
-                0x0C, 200, 0x79, 0, 0x2C, 1, 0x12, 1, //
+                // A new game sets normal speed and Alt+Z to controller 1,
+                // and enters room 1.
+                0xFF, 0xFD, 0x07, 200, 0xFF, 11, 0, //
+                0x0C, 200, 0x03, 10, 2, 0x79, 0, 0x2C, 1, 0x12, 1, //
                 // Alt+Z quits, asking first.
                 0xFF, 0x0C, 1, 0xFF, 2, 0, 0x86, 0, //
                 0x17, 0, 0x00,
@@ -530,10 +539,10 @@ mod tests {
         let logics = lower(&game).unwrap().logics;
         let (main, _) = decode(&logics[0]);
         assert_eq!(
-            &main[..19],
+            &main[..22],
             [
-                0xFF, 0xFD, 0x07, 200, 0xFF, 10, 0, //
-                0x0C, 200, 0x79, 0, 0x2C, 1, 0x0C, 201, 0x12, 2, //
+                0xFF, 0xFD, 0x07, 200, 0xFF, 13, 0, //
+                0x0C, 200, 0x03, 10, 2, 0x79, 0, 0x2C, 1, 0x0C, 201, 0x12, 2, //
                 0xFF, 0x0C,
             ]
         );
@@ -695,7 +704,7 @@ mod tests {
         let logics = lower(&game).unwrap().logics;
         assert_eq!(logics.len(), 4);
         let (main, _) = decode(&logics[0]);
-        assert_eq!(&main[13..15], &[0x12, 3]);
+        assert_eq!(&main[16..18], &[0x12, 3]);
     }
 
     #[test]

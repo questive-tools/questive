@@ -31,6 +31,7 @@ Each room becomes a logic, numbered from 1 in declaration order. Logic 0 is the 
 ```text
 if (!isset(f200)) {     // the first cycle of a new game
     set(f200);
+    assignn(v10, 2);    // normal speed
     set.key(0, 44, c1); // Alt+Z sets controller 1
     set(f201);          // if ego has a view: place it when it is first drawn
     new.room(START);    // ends this cycle
@@ -67,7 +68,7 @@ return();
 
 A room without a `picture` has no picture commands, as in M1, and an `ego` without a view has no object commands. What the screen shows on moving from a room with a picture to one without is left to the room transition design.
 
-Flags 200 and 201 are cleared when the game restarts, so a restart is a new game, as the [design](DESIGN.md#future-game-wide-initialization) requires, and `ego` starts at its starting position again. Each distinct message is stored once per logic.
+`v10` is the interpreter's delay between cycles, in twentieths of a second. It starts at 0, which runs the game as fast as the computer allows, so that `ego` crosses the screen in under a second on a fast machine. Sierra's games start at 2, which their menus call normal speed, and so does every compiled game. Flags 200 and 201 are cleared when the game restarts, so a restart is a new game, as the [design](DESIGN.md#future-game-wide-initialization) requires, and `ego` starts at its starting position again. Each distinct message is stored once per logic.
 
 ## Pictures
 
