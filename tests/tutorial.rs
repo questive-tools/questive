@@ -210,3 +210,29 @@ fn island_picture_is_packaged_unchanged() {
     assert!(volume.ends_with(&picture));
     assert_eq!(fs::read(out_dir.join("PICDIR")).unwrap().len(), 3);
 }
+
+/// The error shown in chapter 3's "Mistakes" section is what `qvc` reports.
+#[test]
+fn ego_position_mistake_matches_qvc() {
+    mistake_matches_qvc("03-meet-ego", "island.qv", "y = 140;", "y = 30;");
+}
+
+/// Chapter 3's picture and view were verified on Sierra's interpreter and
+/// ScummVM, so they must be packaged unchanged: logics, then the picture,
+/// then the view.
+#[test]
+fn ego_view_and_picture_are_packaged_unchanged() {
+    let chapter = tutorial_dir().join("03-meet-ego");
+    let out_dir = scratch("ego-view");
+    let out = qvc(&chapter, &["island.qv", "-o", out_dir.to_str().unwrap()]);
+    assert!(out.status.success());
+    let picture = fs::read(chapter.join("art/beach.agp")).unwrap();
+    let view = fs::read(chapter.join("art/ego.agv")).unwrap();
+    let mut tail = picture.clone();
+    tail.extend([0x12, 0x34, 0]);
+    tail.extend(u16::try_from(view.len()).unwrap().to_le_bytes());
+    tail.extend(&view);
+    let volume = fs::read(out_dir.join("VOL.0")).unwrap();
+    assert!(volume.ends_with(&tail));
+    assert_eq!(fs::read(out_dir.join("VIEWDIR")).unwrap().len(), 3);
+}

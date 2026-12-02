@@ -167,4 +167,17 @@ Hello World (`tests/golden/hello`) was run on:
 
 Chapter 2's game (`docs/tutorial/02-a-room-of-your-own`), the first with a picture, was run on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0. Both draw the whole beach picture, with the same colours and shapes, and show the message window over it; pressing Enter returns to DOS or closes ScummVM. `cargo test` checks that the picture is packaged unchanged. Physical DOS hardware has not been tested yet.
 
+Every game's logic 0 changed in M2 step 4, to set normal speed and map Alt+Z. Hello World and chapter 2 were run again on both interpreters afterwards and behave as before: the message window appears, and Enter returns to DOS or closes ScummVM.
+
+Chapter 3's game (`docs/tutorial/03-meet-ego`), the first with a view, was run on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, driving the keyboard with `xdotool`. On both:
+
+- `ego` appears at its starting position with the picture, before the message window, and stays there once it is closed.
+- The arrow keys walk `ego` in each direction, at about 10 pixels a second, with the loop for its direction animated. Without the speed setting, on 2.936 it crossed the screen in under a second.
+- The shoreline's block line stops `ego` walking into the sea, and the box around the boat stops it walking into the boat.
+- Behind the rock, only `ego`'s head shows over it; in front of it, `ego` is drawn over the rock.
+- Turning between left and right five times in a row shows the mirrored left loop and the right loop correctly each time, with no damage to either.
+- Alt+Z shows "Press ENTER to quit. Press ESC to keep playing." Esc returns to the game, and Enter returns to DOS or closes ScummVM.
+
+`cargo test` checks that chapter 3's picture and view are packaged unchanged. Physical DOS hardware has not been tested yet.
+
 `cargo test` compares the compiled Hello World with the golden files in `tests/golden/hello`. After an intended change to the output, regenerate them with `UPDATE_GOLDEN=1 cargo test`, and run the result on both interpreters again.
