@@ -310,6 +310,7 @@ mod tests {
             views: Vec::new(),
             start_room: 0,
             ego_view: None,
+            ego_position: None,
         };
         let logics = lower(&game).unwrap().logics;
         assert_eq!(logics.len(), 2);
@@ -350,6 +351,7 @@ mod tests {
             views: vec![view("unused", false), view("ego", true)],
             start_room: 0,
             ego_view: Some(1),
+            ego_position: None,
         };
         assert_eq!(lower(&game).unwrap().views, [b"ego"]);
     }
@@ -370,6 +372,7 @@ mod tests {
             views: Vec::new(),
             start_room: 0,
             ego_view: None,
+            ego_position: None,
         };
         let resources = lower(&game).unwrap();
         // Used pictures are numbered from 0 in declaration order.
@@ -404,6 +407,7 @@ mod tests {
             views: Vec::new(),
             start_room: 2,
             ego_view: None,
+            ego_position: None,
         };
         let logics = lower(&game).unwrap().logics;
         assert_eq!(logics.len(), 4);
@@ -419,6 +423,7 @@ mod tests {
             views: Vec::new(),
             start_room: 0,
             ego_view: None,
+            ego_position: None,
         };
         let (code, messages) = decode(&lower(&game).unwrap().logics[1]);
         assert_eq!(messages, [b"a", b"b"]);
@@ -440,6 +445,7 @@ mod tests {
                 views: Vec::new(),
                 start_room: 0,
                 ego_view: None,
+                ego_position: None,
             };
             let errors = lower(&game).unwrap_err();
             assert_eq!(errors.len(), 1, "{text}");
@@ -453,6 +459,7 @@ mod tests {
             views: Vec::new(),
             start_room: 0,
             ego_view: None,
+            ego_position: None,
         };
         assert_eq!(lower(&game).unwrap_err().len(), 2);
     }
@@ -466,6 +473,7 @@ mod tests {
             views: Vec::new(),
             start_room: 0,
             ego_view: None,
+            ego_position: None,
         };
         let errors = lower(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -486,6 +494,7 @@ mod tests {
                 views: Vec::new(),
                 start_room: 0,
                 ego_view: None,
+                ego_position: None,
             };
             assert!(lower(&game).is_err(), "{text:?}");
         }
@@ -500,6 +509,7 @@ mod tests {
             views: Vec::new(),
             start_room: 0,
             ego_view: None,
+            ego_position: None,
         };
         assert!(lower(&game).is_ok());
     }
@@ -513,6 +523,7 @@ mod tests {
             views: Vec::new(),
             start_room: 0,
             ego_view: None,
+            ego_position: None,
         };
         let errors = lower(&game).unwrap_err();
         assert_eq!(
@@ -529,6 +540,7 @@ mod tests {
             views: Vec::new(),
             start_room: 0,
             ego_view: None,
+            ego_position: None,
         };
         assert_eq!(
             lower(&game).unwrap_err()[0].message,

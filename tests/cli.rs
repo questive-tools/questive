@@ -557,6 +557,8 @@ const EGO_VIEW: &str = "\
 object ego {
     location = beach;
     view = ego_view;
+    x = 80;
+    y = 140;
 }
 
 view ego_view {
@@ -613,9 +615,9 @@ fn invalid_views_are_reported_at_their_path() {
         stderr(&out),
         "\
 error: `art/ego.agv` is not a valid AGI view
- --> game.qv:7:12
+ --> game.qv:9:12
   |
-7 |     file = \"art/ego.agv\";
+9 |     file = \"art/ego.agv\";
   |            ^^^^^^^^^^^^^
   = note: at byte offset 10 (0xA): cel 0 of loop 0 is 161 pixels wide; cels are 1 to 160 pixels wide
 "

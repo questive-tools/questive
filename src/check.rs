@@ -14,7 +14,7 @@ use std::io;
 
 use crate::ast::{Call, Expr, Ident, Item, ObjectDecl, Program, Property, ResourceDecl};
 use crate::diagnostic::Diagnostic;
-use crate::game::{Game, Resource, Room, Stmt};
+use crate::game::{Coordinate, Game, Position, Resource, Room, Stmt};
 use crate::source::Span;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -92,12 +92,12 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
             );
         }
     }
-    let (start, ego_view) = match ego {
+    let ego = match ego {
         Some(ego) => check_ego(ego, &names, &mut views, &mut diagnostics),
         None => {
             diagnostics
                 .push(Diagnostic::error("no `ego` object is declared").with_note(START_NOTE));
-            (None, None)
+            Ego::default()
         }
     };
 
@@ -204,7 +204,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
     if diagnostics.iter().any(Diagnostic::is_error) {
         return (None, diagnostics);
     }
-    let start = start.expect("a start room when there are no errors");
+    let start = ego.start.expect("a start room when there are no errors");
     let start_room = rooms
         .iter()
         .position(|room| room.name == start)
@@ -215,7 +215,8 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
             pictures: pictures.list,
             views: views.list,
             start_room,
-            ego_view,
+            ego_view: ego.view,
+            ego_position: ego.position,
         }),
         diagnostics,
     )
@@ -327,20 +328,35 @@ fn resolve<'a>(
     }
 }
 
-/// Checks `ego`'s properties. Returns the name of its starting room and
-/// the index of its view, marking the view as used.
+/// What [`check_ego`] finds out about `ego`.
+#[derive(Default)]
+struct Ego<'a> {
+    /// The name of its starting room.
+    start: Option<&'a str>,
+    /// The index of its view, which is marked as used.
+    view: Option<usize>,
+    position: Option<Position>,
+}
+
+const POSITION_NOTE: &str = "`x` and `y` give `ego`'s position when the game starts";
+
+/// Checks `ego`'s properties.
 fn check_ego<'a>(
     ego: &'a ObjectDecl,
     names: &Names,
     views: &mut Resources,
     diagnostics: &mut Vec<Diagnostic>,
-) -> (Option<&'a str>, Option<usize>) {
+) -> Ego<'a> {
     let mut location: Option<&Property> = None;
     let mut view: Option<&Property> = None;
+    let mut x: Option<&Property> = None;
+    let mut y: Option<&Property> = None;
     for property in &ego.properties {
         let slot = match property.name.name.as_str() {
             "location" => &mut location,
             "view" => &mut view,
+            "x" => &mut x,
+            "y" => &mut y,
             _ => {
                 diagnostics.push(
                     Diagnostic::error(format!(
@@ -348,7 +364,9 @@ fn check_ego<'a>(
                         property.name.name
                     ))
                     .with_span(property.name.span)
-                    .with_note("only `location` and `view` are supported on `ego` so far"),
+                    .with_note(
+                        "only `location`, `view`, `x` and `y` are supported on `ego` so far",
+                    ),
                 );
                 continue;
             }
@@ -359,30 +377,72 @@ fn check_ego<'a>(
         }
     }
 
-    let view = view.and_then(
-        |view| match resolve(&view.value, "view", Kind::View, names) {
-            Ok(name) => Some(views.use_name(name)),
-            Err(diagnostic) => {
-                diagnostics.push(diagnostic);
-                None
+    let mut result = Ego::default();
+    if let Some(view) = view {
+        match resolve(&view.value, "view", Kind::View, names) {
+            Ok(name) => result.view = Some(views.use_name(name)),
+            Err(diagnostic) => diagnostics.push(diagnostic),
+        }
+    }
+
+    let coordinate = |property: &Property, diagnostics: &mut Vec<Diagnostic>| match property.value {
+        Expr::Int { value, span } => Some(Coordinate { value, span }),
+        ref other => {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "`{}` must be an integer literal",
+                    property.name.name
+                ))
+                .with_span(other.span())
+                .with_note(POSITION_NOTE),
+            );
+            None
+        }
+    };
+    match (x, y) {
+        (Some(x), Some(y)) => {
+            let x = coordinate(x, diagnostics);
+            let y = coordinate(y, diagnostics);
+            if let (Some(x), Some(y)) = (x, y) {
+                result.position = Some(Position { x, y });
             }
-        },
-    );
+        }
+        (Some(given), None) | (None, Some(given)) => {
+            let missing = if x.is_some() { "y" } else { "x" };
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "`ego` has `{}` but no `{missing}`",
+                    given.name.name
+                ))
+                .with_span(given.name.span)
+                .with_note(POSITION_NOTE)
+                .with_note("they are set together"),
+            );
+        }
+        (None, None) => {
+            if let Some(view) = view {
+                diagnostics.push(
+                    Diagnostic::error("`ego` has a `view` but no starting position")
+                        .with_span(view.name.span)
+                        .with_note("set `x` and `y` to give `ego`'s position when the game starts"),
+                );
+            }
+        }
+    }
+
     let Some(location) = location else {
         diagnostics.push(
             Diagnostic::error("`ego` has no `location`")
                 .with_span(ego.name.span)
                 .with_note(START_NOTE),
         );
-        return (None, view);
+        return result;
     };
     match resolve(&location.value, "location", Kind::Room, names) {
-        Ok(room) => (Some(room), view),
-        Err(diagnostic) => {
-            diagnostics.push(diagnostic.with_note(START_NOTE));
-            (None, view)
-        }
+        Ok(room) => result.start = Some(room),
+        Err(diagnostic) => diagnostics.push(diagnostic.with_note(START_NOTE)),
     }
+    result
 }
 
 /// Checks a resource declaration of kind `kind` and reads its file. The
@@ -704,7 +764,7 @@ mod tests {
     #[test]
     fn ego_view() {
         let game = check_text(
-            "object ego { view = v; location = r; } room r {} view v { file = \"v.agv\"; }",
+            "object ego { view = v; x = 80; y = 140; location = r; } room r {} view v { file = \"v.agv\"; }",
         )
         .unwrap();
         assert_eq!(game.ego_view, Some(0));
@@ -719,10 +779,73 @@ mod tests {
     }
 
     #[test]
+    fn ego_position() {
+        let game = check_text("object ego { location = r; x = 0; y = 140; } room r {}").unwrap();
+        let position = game.ego_position.unwrap();
+        assert_eq!(position.x.value, 0);
+        assert_eq!(position.x.span, Span::new(31, 32));
+        assert_eq!(position.y.value, 140);
+        // Without a view, the position is optional.
+        let game = check_text("object ego { location = r; } room r {}").unwrap();
+        assert_eq!(game.ego_position, None);
+        // Ranges are the target's.
+        let game =
+            check_text("object ego { location = r; x = 99999999999999999999; y = 7; } room r {}")
+                .unwrap();
+        assert_eq!(game.ego_position.unwrap().x.value, u64::MAX);
+    }
+
+    #[test]
+    fn ego_position_errors() {
+        let ego =
+            |properties: &str| format!("object ego {{ location = r; {properties} }} room r {{}}");
+        let errors = check_text(&ego("x = 80;")).unwrap_err();
+        assert_eq!(errors[0].message, "`ego` has `x` but no `y`");
+        assert_eq!(errors[0].span, Some(Span::new(27, 28)));
+        assert_eq!(
+            errors[0].notes[0].message,
+            "`x` and `y` give `ego`'s position when the game starts"
+        );
+        assert_eq!(messages(&ego("y = 80;")), ["`ego` has `y` but no `x`"]);
+        assert_eq!(
+            messages(&ego("x = r; y = \"1\";")),
+            [
+                "`x` must be an integer literal",
+                "`y` must be an integer literal"
+            ]
+        );
+        assert_eq!(
+            messages(&ego("x = 1; y = 2; x = 3;")),
+            ["`x` is set more than once"]
+        );
+        let errors = check_text(
+            "object ego { location = r; view = v; } room r {} view v { file = \"v.agv\"; }",
+        )
+        .unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(
+            errors[0].message,
+            "`ego` has a `view` but no starting position"
+        );
+        assert_eq!(errors[0].span, Some(Span::new(27, 31)));
+        // An integer is not a name.
+        let errors = check_text("object ego { location = 3; } room r {}").unwrap_err();
+        assert_eq!(errors[0].message, "`location` must name a room");
+        assert_eq!(
+            errors[0].label.as_deref(),
+            Some("this is an integer literal")
+        );
+        assert_eq!(
+            messages(&ego("z = 1;")),
+            ["property `z` is not supported yet"]
+        );
+    }
+
+    #[test]
     fn view_errors() {
         let ego = |value: &str| {
             format!(
-                "object ego {{ location = r; view = {value}; }} room r {{}}\n\
+                "object ego {{ location = r; view = {value}; x = 0; y = 50; }} room r {{}}\n\
                  view v {{ file = \"v.agv\"; }} picture p {{ file = \"p.agp\"; }}"
             )
         };
@@ -733,14 +856,14 @@ mod tests {
         assert_eq!(messages(&ego("\"v.agv\"")), ["`view` must name a view"]);
         assert_eq!(
             messages(
-                "object ego { location = r; view = v; view = v; } room r {}\n\
+                "object ego { location = r; view = v; view = v; x = 0; y = 50; } room r {}\n\
                  view v { file = \"v.agv\"; }"
             ),
             ["`view` is set more than once"]
         );
         // A room's picture must not be a view.
         let errors = check_text(
-            "object ego { location = r; view = v; } room r { picture = v; }\n\
+            "object ego { location = r; view = v; x = 0; y = 50; } room r { picture = v; }\n\
              view v { file = \"v.agv\"; }",
         )
         .unwrap_err();
@@ -748,7 +871,9 @@ mod tests {
         assert_eq!(errors[0].label.as_deref(), Some("`v` is a view"));
         // Declaration errors name the kind.
         let view = |body: &str| {
-            format!("object ego {{ location = r; view = v; }} room r {{}} view v {{ {body} }}")
+            format!(
+                "object ego {{ location = r; view = v; x = 0; y = 50; }} room r {{}} view v {{ {body} }}"
+            )
         };
         assert_eq!(messages(&view("")), ["view `v` has no `file`"]);
         let errors = check_text(&view("file = \"v.agv\"; loops = many;")).unwrap_err();
@@ -890,7 +1015,7 @@ mod tests {
             ["`r` is declared more than once"]
         );
         let errors = check_text(
-            "object ego { location = r; view = v; } room r {}\n\
+            "object ego { location = r; view = v; x = 0; y = 50; } room r {}\n\
              view v { file = \"v.agv\"; } view v { file = \"v.agv\"; }",
         )
         .unwrap_err();

@@ -19,6 +19,26 @@ pub struct Game {
     pub start_room: usize,
     /// Index into `views` of the view showing `ego`, if it has one.
     pub ego_view: Option<usize>,
+    /// Where `ego` is when the game starts. A game whose `ego` has a view
+    /// always has one.
+    pub ego_position: Option<Position>,
+}
+
+/// A position in the target's coordinates. Its meaning and range are the
+/// target's: on AGI, `x` is the left edge of an object and `y` its bottom
+/// row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Position {
+    pub x: Coordinate,
+    pub y: Coordinate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Coordinate {
+    /// The value as written, saturated at `u64::MAX`.
+    pub value: u64,
+    /// The integer literal giving the value.
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

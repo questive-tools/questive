@@ -218,11 +218,12 @@ view ego_view {
 object ego : Player {
     location = lakeside;
     view = ego_view;
-    position = (80, 140);
+    x = 80;
+    y = 140;
 }
 ```
 
-Views are declared and referenced as described in [Picture and view resources](#picture-and-view-resources). The superclass and `position` remain illustrative.
+Views are declared and referenced as described in [Picture and view resources](#picture-and-view-resources), and the starting position as described in [Starting position](#starting-position). The superclass remains illustrative.
 
 The exact declaration mechanism, including whether `ego` is a predefined library symbol or a reserved identifier, remains open. A standard-library `Player` class derived from `Actor` is the proposed model.
 
@@ -231,6 +232,12 @@ The exact declaration mechanism, including whether `ego` is a predefined library
 Accepted for M1 (#2): the game begins with `ego` in the room named by its `location` property, and entering that room runs its `on enter` handler. A game must declare `ego` with a `location` that names a room; a missing `ego`, a missing `location`, or a `location` that is not a room is a source-located compile-time error.
 
 The M1 compiler accepts `object ego` without a superclass, because classes are not implemented yet. This does not settle the declaration mechanism described above.
+
+### Starting position
+
+Accepted for M2 (#23): `ego`'s `x` and `y` properties give its position when the game starts. Each is an [integer literal](#integer-literals), and they are set together: giving one without the other is a source-located error. An `ego` with a `view` must have a starting position, so there is no hidden default; an `ego` without a view may have one or not.
+
+The position applies only at the start of a game. Where `ego` appears on later entries to a room is part of the room transition design. The coordinates are the target's, as is the range of valid values: on AGI, `x` is the column of ego's left edge and `y` the row of its bottom edge, on the 160 × 168 picture. The AGI target's checks are described in [agi-backend.md](agi-backend.md#ego).
 
 ## Future game-wide initialization
 
