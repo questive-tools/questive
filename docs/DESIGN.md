@@ -264,6 +264,10 @@ Built-ins use ordinary function call syntax. A call used as a statement ends wit
 
 A string literal denotes literal text, not an interpreter format string. For example, `print("The variable is called %v42.");` must display the characters `%v42`, not interpolate AGI variable 42. The backend must escape interpreter-specific formatting where supported, or emit a source-located compilation error for text it cannot preserve. Ordinary percent signs are literal text too, including an unrecognized formatting sequence or a trailing percent sign.
 
+### Leaving a game
+
+Accepted for M2 (#23): every game gives the player a way to leave it, provided by the target rather than written in the source. On AGI it is Alt+Z, the key Sierra's own games use, and the interpreter asks for confirmation before quitting. This needs no language feature, and it does not change `quit()`, which still ends the game without asking. A game-defined way to leave, such as a menu or a parsed `quit` command, comes with the features it needs. The AGI details are in [agi-backend.md](agi-backend.md#leaving-a-game).
+
 ### Percent signs on AGI 2
 
 Accepted for M1 (#2, #14): the AGI 2 target rejects `%` in message text with a source-located compilation error, and encodes a backslash as two backslashes. This is a limitation of the AGI 2 interpreter, not of the Questive language: `%` remains ordinary literal text in Questive strings, and other targets, or a later AGI 2 implementation, may display it.

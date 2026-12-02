@@ -26,18 +26,23 @@ Logic messages are encrypted with the AGI key (`Avis Durgan`). The output contai
 
 ## Lowering
 
-Each room becomes a logic, numbered from 1 in declaration order. Logic 0 is the main logic, which the interpreter runs every cycle. It starts the game in `ego`'s starting room and then runs the current room's logic:
+Each room becomes a logic, numbered from 1 in declaration order. Logic 0 is the main logic, which the interpreter runs every cycle. It starts the game in `ego`'s starting room, lets the player quit with Alt+Z (see [Leaving a game](#leaving-a-game)), and runs the current room's logic:
 
 ```text
 if (!isset(f200)) {     // the first cycle of a new game
     set(f200);
+    set.key(0, 44, c1); // Alt+Z sets controller 1
+    set(f201);          // if ego has a view: place it when it is first drawn
     new.room(START);    // ends this cycle
+}
+if (controller(c1)) {
+    quit(0);            // asks the player first
 }
 call.v(v0);             // v0 is the current room
 return();
 ```
 
-A room logic runs its `on enter` handler while the interpreter's new-room flag, `f5`, is set, which it is during the first cycle in a room. A room with a `picture` first draws it and shows it, so it is on screen before the handler runs:
+A room logic runs its `on enter` handler while the interpreter's new-room flag, `f5`, is set, which it is during the first cycle in a room. A room with a `picture` first draws it, and if `ego` has a view, `ego` is drawn too (see [Ego](#ego)). The picture is then shown, so the whole scene is on screen before the handler runs:
 
 ```text
 if (isset(f5)) {
@@ -45,6 +50,14 @@ if (isset(f5)) {
     load.pic(v200);
     draw.pic(v200);     // clears the picture buffer, then draws
     discard.pic(v200);
+    animate.obj(o0);    // if ego has a view
+    load.view(0);
+    set.view(o0, 0);
+    if (isset(f201)) {  // only at the start of the game
+        reset(f201);
+        position(o0, 80, 140);
+    }
+    draw(o0);
     show.pic();
     print(m1);          // print("...")
     quit(1);            // quit(): quit without asking
@@ -52,9 +65,9 @@ if (isset(f5)) {
 return();
 ```
 
-A room without a `picture` has no picture commands, as in M1. What the screen shows on moving from a room with a picture to one without is left to the room transition design.
+A room without a `picture` has no picture commands, as in M1, and an `ego` without a view has no object commands. What the screen shows on moving from a room with a picture to one without is left to the room transition design.
 
-Flag 200 is cleared when the game restarts, so a restart is a new game, as the [design](DESIGN.md#future-game-wide-initialization) requires. Each distinct message is stored once per logic.
+Flags 200 and 201 are cleared when the game restarts, so a restart is a new game, as the [design](DESIGN.md#future-game-wide-initialization) requires, and `ego` starts at its starting position again. Each distinct message is stored once per logic.
 
 ## Pictures
 
@@ -71,7 +84,7 @@ An error points at the `file` string and gives the byte offset of the problem. I
 
 ## Views
 
-A view file is a raw, uncompressed AGI view, as described in [Picture and view resources](DESIGN.md#picture-and-view-resources). Only `ego` can have a view so far. Its view is numbered 0 and packaged unchanged; a view that nothing uses is still read and validated, but left out, with a warning. Nothing displays `ego`'s view yet: the logic that does so comes with movement, in the next step of M2 (#23).
+A view file is a raw, uncompressed AGI view, as described in [Picture and view resources](DESIGN.md#picture-and-view-resources). Only `ego` can have a view so far. Its view is numbered 0 and packaged unchanged; a view that nothing uses is still read and validated, but left out, with a warning. How `ego` is shown is described in [Ego](#ego).
 
 Every view is validated strictly, following the [import contract](research/agi-resource-import.md#proposed-import-contract):
 
@@ -88,6 +101,23 @@ Sierra's interpreter flips a mirrored cel in place, rewriting its rows within th
 The simulation tracks only the encoding, although the [import contract](research/agi-resource-import.md#proposed-import-contract) asks for the source loop and orientation to be tracked too. With two loops this loses nothing. Every flip switches the stored loop to the other loop, so after `k` flips the rows are the original flipped `k` times, and the stored loop is the source loop exactly when `k` is even. Which loops a game draws decides only how far the cel gets along this one sequence, never which flip comes next, and reloading the view starts the sequence again. A flip depends only on the rows and on the cel's width, height and transparent colour, which never change, so once an encoding repeats, every later encoding repeats one already checked. Each flip mirrors the pixels of every row, so the source loop always shows the cel as stored and the other loop always shows it mirrored. With a third loop, the stored loop would no longer follow from the number of flips: drawing loops 0, 1, 2 and then 0 again flips the cel three times and shows loop 0 mirrored. These rules are provisional until 2.936 has been tested with mirrored views.
 
 An error points at the `file` string and gives the byte offset of the problem. A file that still has a 5-byte `VOL` header with a matching length, followed by a valid view, is identified, as is an AGI256 view (starting `0F F0`), which needs a modified interpreter.
+
+## Ego
+
+`ego` is animated object 0. If it has a view, every room logic adds it to the animated objects and draws it when the room is entered, because `new.room` removes every object from the screen. The interpreter then does the rest natively: the arrow keys move `ego` (pressing one again stops it), it is animated with the loop for its direction while it moves, and it is drawn in front of or behind parts of the picture according to the picture's priority screen. It cannot walk onto the picture's control lines that block movement (priority 0) or past the horizon. None of this needs logic code. A view meant for walking has a loop for each direction, in the interpreter's order: right, left, down, up.
+
+`ego` is moved to its starting position, `x` and `y`, only at the start of a game: flag 201 is set for the first room's entry and reset once `ego` has been placed. Where `ego` appears on later entries is left to the room transition design.
+
+On AGI, `x` is the column of `ego`'s left edge and `y` the row of its bottom edge, on the 160 × 168 picture. When the interpreter draws an object, it moves it to the nearest acceptable position if it cannot be where it is (`FindPosn` and `GoodPos` in Sierra's `FINDPOSN.C`). So that `ego` appears where the source says, the starting position must be one the interpreter accepts as it stands, checked against cel 0 of loop 0 of `ego`'s view, the cel it is first drawn with:
+
+- the cel lies entirely on the picture: `x` is at most 160 minus the cel's width, and `y` is at least the cel's height minus 1 and at most 167;
+- `y` is below the horizon, which is at row 36 when a room starts: `y` is at least 37.
+
+Either error points at the coordinate's literal and gives its valid range. The picture's control lines are not checked; if `ego` starts on one that blocks it, the interpreter moves it.
+
+## Leaving a game
+
+Every game compiled for AGI can be left by pressing Alt+Z. The interpreter asks for confirmation ("Press ENTER to quit. Press ESC to keep playing." on 2.936), so a stray key press does not end the game. This is the AGI target's standard way out, like Sierra's own games, not a language feature: it needs no source code, and `quit()` still quits without asking. Logic 0 maps the key to a controller once per new game and tests it every cycle; while a message window is waiting for Enter, the key is not seen.
 
 ## Message text
 
@@ -123,6 +153,7 @@ These produce compilation errors:
 - A room whose logic exceeds 64 KiB.
 - Game data larger than one volume file (1 MiB). Splitting data across volumes is not supported yet.
 - An invalid picture or view, or one larger than 65,535 bytes (see [Pictures](#pictures) and [Views](#views)).
+- An `ego` starting position the interpreter would move `ego` from (see [Ego](#ego)).
 
 Whether a message fits in a message window is not checked.
 

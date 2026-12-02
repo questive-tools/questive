@@ -2,22 +2,31 @@
 //!
 //! Each room becomes a logic, numbered from 1 in declaration order. Each
 //! picture that a room uses is numbered from 0 in declaration order, and so
-//! is `ego`'s view; unused pictures and views are left out. Nothing shows
-//! `ego`'s view yet. Logic 0 is the main logic, which the interpreter
-//! runs every cycle:
+//! is `ego`'s view; unused pictures and views are left out. `ego` is
+//! animated object 0. Logic 0 is the main logic, which the interpreter runs
+//! every cycle:
 //!
 //! ```text
 //! if (!isset(f_started)) {       // first cycle of a new game
 //!     set(f_started);
+//!     set.key(0, 44, c_quit);    // Alt+Z
+//!     set(f_place_ego);          // if ego has a view
 //!     new.room(START_ROOM);      // ends this cycle
+//! }
+//! if (controller(c_quit)) {
+//!     quit(0);                   // asks the player first
 //! }
 //! call.v(v0);                    // run the current room's logic
 //! return();
 //! ```
 //!
 //! A room logic runs its `on enter` handler when the interpreter's new room
-//! flag (f5) is set, which is during the first cycle in that room. A room
-//! with a picture first draws and shows it:
+//! flag (f5) is set, which is during the first cycle in that room. Before
+//! the handler, it draws the room's picture, if it has one, and `ego`, if it
+//! has a view, which `new.room` has removed. `ego` is moved to its starting
+//! position only at the start of the game; the interpreter then moves it
+//! with the arrow keys, animating it, and keeps it out of the places the
+//! picture's control lines block:
 //!
 //! ```text
 //! if (isset(f5)) {
@@ -25,17 +34,26 @@
 //!     load.pic(v200);
 //!     draw.pic(v200);
 //!     discard.pic(v200);
-//!     show.pic();
+//!     animate.obj(o0);           // if ego has a view
+//!     load.view(VIEW);
+//!     set.view(o0, VIEW);
+//!     if (isset(f_place_ego)) {
+//!         reset(f_place_ego);
+//!         position(o0, X, Y);
+//!     }
+//!     draw(o0);
+//!     show.pic();                // if the room has a picture
 //!     ...
 //! }
 //! return();
 //! ```
 
 use crate::diagnostic::Diagnostic;
-use crate::game::{Game, Stmt};
+use crate::game::{Game, Position, Stmt};
 use crate::source::Span;
 
 use super::logic::{self, Cond, Instr};
+use super::view;
 
 /// Set by the interpreter during the first cycle after `new.room`.
 const NEW_ROOM_FLAG: u8 = 5;
@@ -44,8 +62,22 @@ const ROOM_VAR: u8 = 0;
 /// Set once the game has started. Flags are cleared on restart, which
 /// starts the game again.
 const STARTED_FLAG: u8 = 200;
+/// Set at the start of a game, until `ego` has been moved to its starting
+/// position.
+const PLACE_EGO_FLAG: u8 = 201;
 /// Holds the number of the picture being drawn.
 const PICTURE_VAR: u8 = 200;
+/// The animated object showing `ego`.
+const EGO: u8 = 0;
+/// Set when the player presses Alt+Z.
+const QUIT_CONTROLLER: u8 = 1;
+/// Alt+Z: no ASCII code, and the Z key's scan code.
+const QUIT_KEY: (u8, u8) = (0, 0x2C);
+/// The width and height of the AGI picture.
+const SCREEN: (u64, u64) = (160, 168);
+/// The interpreter's horizon at the start of a room. It moves an object at
+/// or above it to the row below.
+const HORIZON: u64 = 36;
 /// The highest logic number.
 const MAX_LOGIC: usize = 255;
 
@@ -59,8 +91,9 @@ pub struct Resources {
     pub views: Vec<Vec<u8>>,
 }
 
-/// Lowers a game to encoded resources. Pictures and views must already have
-/// been validated.
+/// Lowers a game to encoded resources. Pictures and views are validated
+/// separately, and may be invalid; checks that depend on a view are skipped
+/// if it is, as that has been reported.
 pub fn lower(game: &Game) -> Result<Resources, Vec<Diagnostic>> {
     let mut diagnostics = Vec::new();
     if game.rooms.len() > MAX_LOGIC {
@@ -73,12 +106,33 @@ pub fn lower(game: &Game) -> Result<Resources, Vec<Diagnostic>> {
         return Err(diagnostics);
     }
 
+    // `ego`'s view number and starting position.
+    let ego = match game.ego_view {
+        Some(index) if view::validate(&game.views[index].data).is_ok() => {
+            let position = game.ego_position.expect("ego with a view has a position");
+            match ego_position(position, &game.views[index].data) {
+                Ok((x, y)) => Some((0, x, y)),
+                Err(errors) => {
+                    diagnostics.extend(errors);
+                    None
+                }
+            }
+        }
+        Some(_) | None => None,
+    };
+
     let start = u8::try_from(game.start_room + 1).expect("room count checked");
+    let mut new_game = vec![
+        Instr::Set(STARTED_FLAG),
+        Instr::SetKey(QUIT_KEY.0, QUIT_KEY.1, QUIT_CONTROLLER),
+    ];
+    if game.ego_view.is_some() {
+        new_game.push(Instr::Set(PLACE_EGO_FLAG));
+    }
+    new_game.push(Instr::NewRoom(start));
     let main = [
-        Instr::If(
-            Cond::Not(Box::new(Cond::IsSet(STARTED_FLAG))),
-            vec![Instr::Set(STARTED_FLAG), Instr::NewRoom(start)],
-        ),
+        Instr::If(Cond::Not(Box::new(Cond::IsSet(STARTED_FLAG))), new_game),
+        Instr::If(Cond::Controller(QUIT_CONTROLLER), vec![Instr::Quit(0)]),
         Instr::CallV(ROOM_VAR),
         Instr::Return,
     ];
@@ -107,8 +161,22 @@ pub fn lower(game: &Game) -> Result<Resources, Vec<Diagnostic>> {
                 Instr::LoadPic(PICTURE_VAR),
                 Instr::DrawPic(PICTURE_VAR),
                 Instr::DiscardPic(PICTURE_VAR),
-                Instr::ShowPic,
             ]);
+        }
+        if let Some((view, x, y)) = ego {
+            on_enter.extend([
+                Instr::AnimateObj(EGO),
+                Instr::LoadView(view),
+                Instr::SetView(EGO, view),
+                Instr::If(
+                    Cond::IsSet(PLACE_EGO_FLAG),
+                    vec![Instr::Reset(PLACE_EGO_FLAG), Instr::Position(EGO, x, y)],
+                ),
+                Instr::Draw(EGO),
+            ]);
+        }
+        if room.picture.is_some() {
+            on_enter.push(Instr::ShowPic);
         }
         for stmt in &room.on_enter {
             match stmt {
@@ -166,6 +234,64 @@ pub fn lower(game: &Game) -> Result<Resources, Vec<Diagnostic>> {
     } else {
         Err(diagnostics)
     }
+}
+
+/// Checks `ego`'s starting position against the first cel of its view,
+/// `view`, returning the coordinates. The interpreter would move `ego` from
+/// any other position when drawing it; see `FindPosn` and `GoodPos` in
+/// Sierra's `FINDPOSN.C`.
+fn ego_position(position: Position, view: &[u8]) -> Result<(u8, u8), Vec<Diagnostic>> {
+    let (width, height) = view::first_cel_size(view);
+    let (width, height) = (u64::from(width), u64::from(height));
+    let max_x = SCREEN.0 - width;
+    let min_y = (HORIZON + 1).max(height - 1);
+    let max_y = SCREEN.1 - 1;
+    let mut errors = Vec::new();
+    if position.x.value > max_x {
+        errors.push(
+            Diagnostic::error("`x` is out of range for AGI")
+                .with_span(position.x.span)
+                .with_label(format!("must be from 0 to {max_x}"))
+                .with_note(format!(
+                    "on AGI, `x` is the column of `ego`'s left edge, and the screen is {} \
+                     pixels wide",
+                    SCREEN.0
+                ))
+                .with_note(cel_note(width, height)),
+        );
+    }
+    if !(min_y..=max_y).contains(&position.y.value) {
+        let mut error = Diagnostic::error("`y` is out of range for AGI")
+            .with_span(position.y.span)
+            .with_label(format!("must be from {min_y} to {max_y}"))
+            .with_note(format!(
+                "on AGI, `y` is the row of `ego`'s bottom edge, and the screen is {} pixels \
+                 high",
+                SCREEN.1
+            ))
+            .with_note(cel_note(width, height));
+        if position.y.value <= HORIZON {
+            error = error.with_note(format!(
+                "the interpreter moves `ego` below the horizon, which is at row {HORIZON} \
+                 when a room starts"
+            ));
+        }
+        errors.push(error);
+    }
+    if errors.is_empty() {
+        let x = u8::try_from(position.x.value).expect("x checked");
+        let y = u8::try_from(position.y.value).expect("y checked");
+        Ok((x, y))
+    } else {
+        Err(errors)
+    }
+}
+
+fn cel_note(width: u64, height: u64) -> String {
+    format!(
+        "`ego` is first drawn with cel 0 of loop 0 of its view, which is {width} by {height} \
+         pixels"
+    )
 }
 
 /// A logic's message table, without duplicates.
@@ -256,7 +382,7 @@ fn escape(text: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::{Resource, Room};
+    use crate::game::{Coordinate, Resource, Room};
 
     fn room(name: &str, on_enter: Vec<Stmt>) -> Room {
         Room {
@@ -278,6 +404,38 @@ mod tests {
         Stmt::Quit {
             span: Span::new(0, 0),
         }
+    }
+
+    /// A valid view: one loop with one 1 × 1 cel.
+    const DOT: &[u8] = &[1, 1, 1, 0, 0, 7, 0, 1, 3, 0, 1, 1, 0, 0x41, 0];
+
+    /// A valid view whose only cel is `width` by `height` pixels.
+    fn cel_view(width: u8, height: u8) -> Vec<u8> {
+        let mut data = vec![1, 1, 1, 0, 0, 7, 0, 1, 3, 0, width, height, 0];
+        data.extend([0x41, 0].repeat(usize::from(height)));
+        assert_eq!(view::validate(&data), Ok(()));
+        data
+    }
+
+    fn view(data: &[u8], used: bool) -> Resource {
+        Resource {
+            data: data.to_vec(),
+            ..picture("v", used)
+        }
+    }
+
+    /// A position whose coordinates' literals are at 1000 and 1003.
+    fn at(x: u64, y: u64) -> Option<Position> {
+        Some(Position {
+            x: Coordinate {
+                value: x,
+                span: Span::new(1000, 1001),
+            },
+            y: Coordinate {
+                value: y,
+                span: Span::new(1003, 1005),
+            },
+        })
     }
 
     /// Decodes a logic resource into its bytecode and decrypted messages.
@@ -319,7 +477,12 @@ mod tests {
         assert_eq!(
             main,
             [
-                0xFF, 0xFD, 0x07, 200, 0xFF, 4, 0, 0x0C, 200, 0x12, 1, 0x17, 0, 0x00
+                // A new game sets Alt+Z to controller 1 and enters room 1.
+                0xFF, 0xFD, 0x07, 200, 0xFF, 8, 0, //
+                0x0C, 200, 0x79, 0, 0x2C, 1, 0x12, 1, //
+                // Alt+Z quits, asking first.
+                0xFF, 0x0C, 1, 0xFF, 2, 0, 0x86, 0, //
+                0x17, 0, 0x00,
             ]
         );
         assert!(messages.is_empty());
@@ -341,19 +504,139 @@ mod tests {
 
     #[test]
     fn only_used_views_are_packaged() {
-        let view = |name: &str, used| Resource {
-            data: name.as_bytes().to_vec(),
-            ..picture(name, used)
-        };
         let game = Game {
             rooms: vec![room("r", vec![])],
             pictures: Vec::new(),
-            views: vec![view("unused", false), view("ego", true)],
+            views: vec![view(b"unused", false), view(DOT, true)],
             start_room: 0,
             ego_view: Some(1),
-            ego_position: None,
+            ego_position: at(0, 37),
         };
-        assert_eq!(lower(&game).unwrap().views, [b"ego"]);
+        assert_eq!(lower(&game).unwrap().views, [DOT]);
+    }
+
+    #[test]
+    fn ego_is_drawn_at_its_starting_position() {
+        let mut beach = room("beach", vec![print("Hi", 0)]);
+        beach.picture = Some(0);
+        let game = Game {
+            rooms: vec![room("plain", vec![]), beach],
+            pictures: vec![picture("p", true)],
+            views: vec![view(DOT, true)],
+            start_room: 1,
+            ego_view: Some(0),
+            ego_position: at(80, 140),
+        };
+        let logics = lower(&game).unwrap().logics;
+        let (main, _) = decode(&logics[0]);
+        assert_eq!(
+            &main[..19],
+            [
+                0xFF, 0xFD, 0x07, 200, 0xFF, 10, 0, //
+                0x0C, 200, 0x79, 0, 0x2C, 1, 0x0C, 201, 0x12, 2, //
+                0xFF, 0x0C,
+            ]
+        );
+        let ego = [
+            0x21, 0, 0x1E, 0, 0x29, 0, 0, //
+            0xFF, 0x07, 201, 0xFF, 6, 0, 0x0D, 201, 0x25, 0, 80, 140, //
+            0x23, 0,
+        ];
+        // Without a picture, ego is drawn on its own.
+        let (code, _) = decode(&logics[1]);
+        assert_eq!(&code[..6], [0xFF, 0x07, 5, 0xFF, 21, 0]);
+        assert_eq!(&code[6..27], ego);
+        assert_eq!(&code[27..], [0x00]);
+        // With one, it is drawn after the picture, which is then shown, and
+        // before `on enter` runs.
+        let (code, _) = decode(&logics[2]);
+        assert_eq!(
+            &code[6..17],
+            [0x03, 200, 0, 0x18, 200, 0x19, 200, 0x1B, 200, 0x21, 0]
+        );
+        assert_eq!(&code[15..36], ego);
+        assert_eq!(&code[36..], [0x1A, 0x65, 1, 0x00]);
+    }
+
+    /// `ego`'s position errors with a view whose first cel is `width` by
+    /// `height` pixels, as (message, label) pairs.
+    fn position_errors(width: u8, height: u8, x: u64, y: u64) -> Vec<(String, String)> {
+        let data = cel_view(width, height);
+        let game = Game {
+            rooms: vec![room("r", vec![])],
+            pictures: Vec::new(),
+            views: vec![view(&data, true)],
+            start_room: 0,
+            ego_view: Some(0),
+            ego_position: at(x, y),
+        };
+        match lower(&game) {
+            Ok(_) => Vec::new(),
+            Err(errors) => errors
+                .into_iter()
+                .map(|e| (e.message, e.label.unwrap_or_default()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn ego_must_start_on_the_screen_below_the_horizon() {
+        // The limits of a 1 by 1 cel.
+        assert!(position_errors(1, 1, 0, 37).is_empty());
+        assert!(position_errors(1, 1, 159, 167).is_empty());
+        assert_eq!(
+            position_errors(1, 1, 160, 168),
+            [
+                (
+                    "`x` is out of range for AGI".to_string(),
+                    "must be from 0 to 159".to_string()
+                ),
+                (
+                    "`y` is out of range for AGI".to_string(),
+                    "must be from 37 to 167".to_string()
+                ),
+            ]
+        );
+        // A wide cel must not run off the right edge.
+        assert!(position_errors(20, 1, 140, 100).is_empty());
+        assert_eq!(
+            position_errors(20, 1, 141, 100)[0].1,
+            "must be from 0 to 140"
+        );
+        // A tall cel must not run off the top, even below the horizon.
+        assert!(position_errors(1, 100, 0, 99).is_empty());
+        assert_eq!(
+            position_errors(1, 100, 0, 98)[0].1,
+            "must be from 99 to 167"
+        );
+        // Saturated values are out of range too.
+        assert_eq!(position_errors(1, 1, u64::MAX, 50).len(), 1);
+    }
+
+    #[test]
+    fn position_notes() {
+        let data = cel_view(12, 30);
+        let game = Game {
+            rooms: vec![room("r", vec![])],
+            pictures: Vec::new(),
+            views: vec![view(&data, true)],
+            start_room: 0,
+            ego_view: Some(0),
+            ego_position: at(10, 36),
+        };
+        let errors = lower(&game).unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].span, Some(Span::new(1003, 1005)));
+        let notes: Vec<&str> = errors[0].notes.iter().map(|n| n.message.as_str()).collect();
+        assert_eq!(
+            notes,
+            [
+                "on AGI, `y` is the row of `ego`'s bottom edge, and the screen is 168 pixels high",
+                "`ego` is first drawn with cel 0 of loop 0 of its view, which is 12 by 30 pixels",
+                "the interpreter moves `ego` below the horizon, which is at row 36 when a room \
+                 starts",
+            ]
+        );
     }
 
     #[test]
@@ -412,7 +695,7 @@ mod tests {
         let logics = lower(&game).unwrap().logics;
         assert_eq!(logics.len(), 4);
         let (main, _) = decode(&logics[0]);
-        assert_eq!(&main[9..11], &[0x12, 3]);
+        assert_eq!(&main[13..15], &[0x12, 3]);
     }
 
     #[test]

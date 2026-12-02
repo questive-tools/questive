@@ -148,6 +148,15 @@ struct Cel {
     storage_end: usize,
 }
 
+/// The width and height of cel 0 of loop 0 of a valid view: the cel an
+/// object is first drawn with.
+pub fn first_cel_size(data: &[u8]) -> (u8, u8) {
+    let word = |at: usize| usize::from(u16::from_le_bytes([data[at], data[at + 1]]));
+    let first_loop = word(HEADER_LEN);
+    let cel = first_loop + word(first_loop + 1);
+    (data[cel], data[cel + 1])
+}
+
 /// Validates a raw AGI view, simulating mirrored cels within `limits`.
 pub fn validate_with(data: &[u8], limits: Limits) -> Result<(), Invalid> {
     let len = data.len();
@@ -875,6 +884,16 @@ mod tests {
             rows,
             padding,
         }
+    }
+
+    #[test]
+    fn first_cel_size_is_loop_0_cel_0() {
+        assert_eq!(first_cel_size(&MINIMAL), (1, 1));
+        let first = [cel(3, 2, &[0x43, 0, 0x43, 0]), cel(1, 1, &[0x41, 0])];
+        let second = [cel(5, 1, &[0x45, 0])];
+        let view = build(&[Loop::Cels(&first), Loop::Cels(&second)], None);
+        assert_eq!(validate(&view), Ok(()));
+        assert_eq!(first_cel_size(&view), (3, 2));
     }
 
     #[test]

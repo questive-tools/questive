@@ -625,6 +625,31 @@ error: `art/ego.agv` is not a valid AGI view
 }
 
 #[test]
+fn ego_position_is_checked_against_its_view() {
+    let text = EGO_VIEW.replace("y = 140;", "y = 20;");
+    let path = view_game("ego_position", &text, DOT);
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(path.parent().unwrap())
+        .args(["--check", "game.qv"])
+        .output()
+        .expect("run qvc");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        "\
+error: `y` is out of range for AGI
+ --> game.qv:5:9
+  |
+5 |     y = 20;
+  |         ^^ must be from 37 to 167
+  = note: on AGI, `y` is the row of `ego`'s bottom edge, and the screen is 168 pixels high
+  = note: `ego` is first drawn with cel 0 of loop 0 of its view, which is 1 by 1 pixels
+  = note: the interpreter moves `ego` below the horizon, which is at row 36 when a room starts
+"
+    );
+}
+
+#[test]
 fn unused_views_are_checked_with_a_warning() {
     let text = EGO_VIEW.replace("    view = ego_view;\n", "");
     let path = view_game("unused_view", &text, DOT);
