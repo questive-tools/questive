@@ -252,7 +252,14 @@ pub fn validate_with(data: &[u8], limits: Limits) -> Result<(), Invalid> {
     let mut flips = 0;
     for cel in &decoded {
         if cel.flags & MIRRORED != 0 {
-            mirrored(data, cel, loops, &users[&cel.start], limits, &mut flips)?;
+            mirrored(
+                data,
+                cel,
+                &loop_starts,
+                &users[&cel.start],
+                limits,
+                &mut flips,
+            )?;
         }
     }
     Ok(())
@@ -346,18 +353,39 @@ fn decode(
     })
 }
 
-/// Checks a mirrored cel shown in the loops `users`: its source loop must be
-/// one of them, and every flip the interpreter can make must fit.
+/// Checks a mirrored cel shown in the loops `users`, whose cel tables start
+/// at `loop_starts`: its source loop must be one of them, and every flip the
+/// interpreter can make must fit.
+///
+/// The interpreter keeps a mirrored cel's rows and the number of the loop
+/// they are currently oriented for, and flips the rows when the cel is drawn
+/// in another loop. The cel may be shown in at most two loops, its source
+/// loop and one other, sharing one cel table, so every flip toggles the
+/// stored loop between the two: after `k` flips the rows are the original
+/// rows flipped `k` times, and the stored loop is the source loop exactly
+/// when `k` is even. Which loops a game draws decides only how
+/// far along this one sequence the cel gets, never which flip comes next,
+/// and reloading the view starts it again. `flip` depends only on the rows
+/// and on the cel's width, height and transparent colour, which never
+/// change, so once an encoding repeats, the encodings that follow repeat
+/// ones already checked. The stored loop adds nothing to the state that is
+/// tracked, as it follows from the number of flips, and each flip mirrors
+/// the cel's pixels, so the source loop always shows the cel as stored and
+/// the other loop always shows it mirrored. With a third loop the stored
+/// loop would no longer follow from the number of flips, and drawing loops
+/// 0, 1, 2 and 0 again would flip the cel three times and show loop 0
+/// mirrored, which is why that is rejected.
 fn mirrored(
     data: &[u8],
     cel: &Cel,
-    loops: usize,
+    loop_starts: &[usize],
     users: &BTreeSet<usize>,
     limits: Limits,
     flips: &mut usize,
 ) -> Result<(), Invalid> {
     let name = cel.part.describe();
     let flags_at = cel.start + 2;
+    let loops = loop_starts.len();
     let source = usize::from((cel.flags >> 4) & 0x07);
     if source >= loops {
         return Err(Invalid::new(
@@ -374,6 +402,18 @@ fn mirrored(
             format!("{name} is mirrored from loop {source}, which does not share this cel"),
         ));
     }
+    if let Some(&other) = users
+        .iter()
+        .find(|&&lp| loop_starts[lp] != loop_starts[source])
+    {
+        return Err(Invalid::new(
+            HEADER_LEN + 2 * other,
+            format!(
+                "{name} is mirrored from loop {source} and also listed by loop {other}, which \
+                 has its own cel table; loops showing a mirrored cel must share a cel table"
+            ),
+        ));
+    }
     // The source loop is one of the users, so this covers it too.
     if let Some(&high) = users.iter().find(|&&lp| lp > MAX_MIRROR_LOOP) {
         return Err(Invalid::new(
@@ -381,6 +421,19 @@ fn mirrored(
             format!(
                 "{name} is mirrored and shown in loop {high}; mirrored cels are limited to \
                  loops 0 to {MAX_MIRROR_LOOP} until higher loops are verified on interpreter 2.936"
+            ),
+        ));
+    }
+    if users.len() > 2 {
+        let shown: Vec<String> = users.iter().map(usize::to_string).collect();
+        let (last, rest) = shown.split_last().expect("more than two loops");
+        return Err(Invalid::new(
+            flags_at,
+            format!(
+                "{name} is mirrored and shown in loops {} and {last}; a mirrored cel is \
+                 limited to its source loop and one other until sharing among more loops is \
+                 verified on interpreter 2.936",
+                rest.join(", ")
             ),
         ));
     }
@@ -923,8 +976,120 @@ mod tests {
              to loops 0 to 3 until higher loops are verified on interpreter 2.936"
         );
         assert!(error(&view(4, &loops)).1.contains("shown in loop 4"));
-        loops.pop();
+        // Loop 3 can be the source of a cel loop 0 also shows.
+        let loops = [
+            Loop::Cels(&cels),
+            Loop::Cels(&other),
+            Loop::Cels(&other),
+            Loop::Shared(0),
+        ];
         assert_eq!(validate(&view(3, &loops)), Ok(()));
+    }
+
+    #[test]
+    fn mirrored_cels_are_shown_in_two_loops_at_most() {
+        let rows = [0x41, 0];
+        let cels = [mirrored(1, 1, 0, &rows, 0)];
+        let three = [Loop::Cels(&cels), Loop::Shared(0), Loop::Shared(0)];
+        assert_eq!(
+            error(&build(&three, None)),
+            (
+                16,
+                "cel 0 of loop 0 is mirrored and shown in loops 0, 1 and 2; a mirrored cel \
+                 is limited to its source loop and one other until sharing among more loops \
+                 is verified on interpreter 2.936"
+                    .to_string()
+            )
+        );
+        let four = [
+            Loop::Cels(&cels),
+            Loop::Shared(0),
+            Loop::Shared(0),
+            Loop::Shared(0),
+        ];
+        assert!(
+            error(&build(&four, None))
+                .1
+                .contains("loops 0, 1, 2 and 3;")
+        );
+        // Any number of loops can share a cel that is not mirrored.
+        let plain = [cel(1, 1, &rows)];
+        let three = [Loop::Cels(&plain), Loop::Shared(0), Loop::Shared(0)];
+        assert_eq!(validate(&build(&three, None)), Ok(()));
+    }
+
+    #[test]
+    fn mirrored_cels_need_a_shared_cel_table() {
+        // Loops 0 and 1 have separate cel tables, at offsets 9 and 12, that
+        // both list the cel at offset 15.
+        let view = |flags: u8| {
+            vec![
+                1, 1, 2, 0, 0, 9, 0, 12, 0, //
+                1, 6, 0, //
+                1, 3, 0, //
+                4, 1, flags, 0x41, 0, 0,
+            ]
+        };
+        assert_eq!(validate(&view(0)), Ok(()));
+        assert_eq!(
+            error(&view(MIRRORED)),
+            (
+                7,
+                "cel 0 of loop 0 is mirrored from loop 0 and also listed by loop 1, which has \
+                 its own cel table; loops showing a mirrored cel must share a cel table"
+                    .to_string()
+            )
+        );
+        // The same cel, with the loops sharing one table, is valid.
+        let shared = [mirrored(4, 1, 0, &[0x41, 0], 1)];
+        assert_eq!(
+            validate(&build(&[Loop::Cels(&shared), Loop::Shared(0)], None)),
+            Ok(())
+        );
+    }
+
+    /// Decodes `rows` into each row's pixels.
+    fn pixels(rows: &[u8], width: u8, transparent: u8) -> Vec<Vec<u8>> {
+        rows.split(|&b| b == 0)
+            .map(|row| {
+                let mut out: Vec<u8> = row
+                    .iter()
+                    .flat_map(|&run| std::iter::repeat_n(run >> 4, usize::from(run & 0x0F)))
+                    .collect();
+                out.resize(usize::from(width), transparent);
+                out
+            })
+            .collect()
+    }
+
+    #[test]
+    fn flipping_mirrors_the_pixels() {
+        // Each flip mirrors every row within the cel's width, so the stored
+        // loop number, not the encoding, decides which way the cel faces.
+        let cases: [(&[u8], u8, u8, u8); 5] = [
+            (&[0x02, 0x41, 0x52, 0], 8, 1, 0),
+            (&[0x41, 0x02, 0], 5, 1, 0),
+            (&[0x03, 0, 0x13, 0], 3, 2, 0),
+            (&[0x52, 0x01, 0, 0x01, 0], 4, 2, 5),
+            (&[0x41, 0x0F, 0x0F, 0x0F, 0x23, 0], 50, 1, 0),
+        ];
+        for (rows, width, height, transparent) in cases {
+            let mut current = rows.to_vec();
+            let original = pixels(&current, width, transparent);
+            let mirror: Vec<Vec<u8>> = original
+                .iter()
+                .map(|row| row.iter().rev().copied().collect())
+                .collect();
+            for k in 1..=4 {
+                current = flip(&current, width, height, transparent);
+                let expected = if k % 2 == 1 { &mirror } else { &original };
+                assert_eq!(
+                    &pixels(&current, width, transparent),
+                    expected,
+                    "{rows:02X?}"
+                );
+            }
+        }
     }
 
     #[test]
