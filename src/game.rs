@@ -12,9 +12,13 @@ pub struct Game {
     /// Rooms in declaration order.
     pub rooms: Vec<Room>,
     /// Pictures in declaration order, including unused ones.
-    pub pictures: Vec<Picture>,
+    pub pictures: Vec<Resource>,
+    /// Views in declaration order, including unused ones.
+    pub views: Vec<Resource>,
     /// Index into `rooms` of the room containing `ego` at the start.
     pub start_room: usize,
+    /// Index into `views` of the view showing `ego`, if it has one.
+    pub ego_view: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,8 +31,9 @@ pub struct Room {
     pub on_enter: Vec<Stmt>,
 }
 
+/// An imported resource: a picture or a view.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Picture {
+pub struct Resource {
     pub name: String,
     /// The `file` path as written in the source.
     pub path: String,
@@ -37,8 +42,8 @@ pub struct Picture {
     pub path_span: Span,
     /// The file's contents.
     pub data: Vec<u8>,
-    /// Whether a room refers to the picture. An unused picture is still
-    /// validated, but not packaged.
+    /// Whether anything refers to the resource. An unused resource is
+    /// still validated, but not packaged.
     pub used: bool,
 }
 

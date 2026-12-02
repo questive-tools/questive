@@ -6,7 +6,7 @@ The goal is to describe rooms, objects, characters, grammar and interactions at 
 
 ## Project status
 
-Questive is in early development. `qvc` compiles games of rooms that show a background picture and print messages to AGI 2 game files, which run in ScummVM and on Sierra's original DOS interpreter. Pictures are imported from files made with AGI picture editors. Nothing more interactive can be compiled yet, and no playable release exists.
+Questive is in early development. `qvc` compiles games of rooms that show a background picture and print messages to AGI 2 game files, which run in ScummVM and on Sierra's original DOS interpreter. Pictures are imported from files made with AGI picture editors, and `ego` can be given a view, which is validated and packaged but not shown yet. Nothing more interactive can be compiled yet, and no playable release exists.
 
 - Compiler: `qvc`, implemented in Rust.
 - Source files: `.qv`.

@@ -552,3 +552,94 @@ fn unused_pictures_are_checked_with_a_warning() {
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("error: `../art/beach.agp` is not a valid AGI picture"));
 }
+
+const EGO_VIEW: &str = "\
+object ego {
+    location = beach;
+    view = ego_view;
+}
+
+view ego_view {
+    file = \"art/ego.agv\";
+}
+
+room beach {}
+";
+
+/// A small valid view: one loop with one 1 × 1 cel of colour 4.
+const DOT: &[u8] = &[1, 1, 1, 0, 0, 7, 0, 1, 3, 0, 1, 1, 0, 0x41, 0];
+
+/// Writes `text` to `game.qv` and `view` to `art/ego.agv` in a per-test
+/// directory, returning the source's path.
+fn view_game(test: &str, text: &str, view: &[u8]) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("art")).unwrap();
+    std::fs::write(dir.join("art/ego.agv"), view).unwrap();
+    source(test, "game.qv", text.as_bytes())
+}
+
+#[test]
+fn ego_view_is_packaged_unchanged() {
+    let path = view_game("ego_view", EGO_VIEW, DOT);
+    let out_dir = path.parent().unwrap().join("out");
+    let out = qvc(&[path.to_str().unwrap(), "-o", out_dir.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(out.stderr.is_empty(), "{}", stderr(&out));
+
+    // The view is view 0, after the logics.
+    let volume = std::fs::read(out_dir.join("VOL.0")).unwrap();
+    let viewdir = std::fs::read(out_dir.join("VIEWDIR")).unwrap();
+    assert_eq!(viewdir.len(), 3);
+    let offset = (usize::from(viewdir[0] & 0x0F) << 16)
+        | (usize::from(viewdir[1]) << 8)
+        | usize::from(viewdir[2]);
+    assert_eq!(&volume[offset..offset + 5], &[0x12, 0x34, 0, 15, 0]);
+    assert_eq!(&volume[offset + 5..], DOT);
+}
+
+#[test]
+fn invalid_views_are_reported_at_their_path() {
+    let mut view = DOT.to_vec();
+    view[10] = 161;
+    let path = view_game("invalid_view", EGO_VIEW, &view);
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(path.parent().unwrap())
+        .args(["--check", "game.qv"])
+        .output()
+        .expect("run qvc");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        "\
+error: `art/ego.agv` is not a valid AGI view
+ --> game.qv:7:12
+  |
+7 |     file = \"art/ego.agv\";
+  |            ^^^^^^^^^^^^^
+  = note: at byte offset 10 (0xA): cel 0 of loop 0 is 161 pixels wide; cels are 1 to 160 pixels wide
+"
+    );
+}
+
+#[test]
+fn unused_views_are_checked_with_a_warning() {
+    let text = EGO_VIEW.replace("    view = ego_view;\n", "");
+    let path = view_game("unused_view", &text, DOT);
+    let out_dir = path.parent().unwrap().join("out");
+    let out = qvc(&[path.to_str().unwrap(), "-o", out_dir.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        stderr(&out).starts_with("warning: view `ego_view` is never used\n"),
+        "{}",
+        stderr(&out)
+    );
+    // It is not packaged.
+    assert!(std::fs::read(out_dir.join("VIEWDIR")).unwrap().is_empty());
+
+    // It is still validated.
+    let path = view_game("unused_invalid_view", &text, &DOT[..14]);
+    let out = qvc(&["--check", path.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("error: `art/ego.agv` is not a valid AGI view"));
+}

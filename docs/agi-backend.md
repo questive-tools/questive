@@ -4,8 +4,8 @@
 
 The backend has two stages, kept separate from the engine-independent game representation (`src/game.rs`):
 
-- **Picture validation** (`src/agi/picture.rs`) checks imported picture files against the [import contract](research/agi-resource-import.md#proposed-import-contract).
-- **Lowering** (`src/agi/lower.rs`) turns the game into AGI logic resources. It assigns logic and picture numbers, applies AGI's limits and encodes message text, reporting source-located errors.
+- **Resource validation** (`src/agi/picture.rs`, `src/agi/view.rs`) checks imported picture and view files against the [import contract](research/agi-resource-import.md#proposed-import-contract).
+- **Lowering** (`src/agi/lower.rs`) turns the game into AGI logic resources. It assigns logic, picture and view numbers, applies AGI's limits and encodes message text, reporting source-located errors.
 - **Serialization** (`src/agi/v2.rs`, with bytecode and logic encoding in `src/agi/logic.rs`) writes those resources as AGI 2 files.
 
 ## Generated files
@@ -14,8 +14,9 @@ The backend has two stages, kept separate from the engine-independent game repre
 |---|---|
 | `LOGDIR` | One 3-byte entry per logic: volume (4 bits) and offset (20 bits), big-endian |
 | `PICDIR` | One 3-byte entry per picture, in the same format |
-| `VIEWDIR`, `SNDDIR` | Empty: there are no views or sounds yet |
-| `VOL.0` | Every logic, then every picture, each with a 5-byte header (`12 34`, volume, little-endian length) |
+| `VIEWDIR` | One 3-byte entry per view, in the same format |
+| `SNDDIR` | Empty: there are no sounds yet |
+| `VOL.0` | Every logic, then every picture, then every view, each with a 5-byte header (`12 34`, volume, little-endian length) |
 | `WORDS.TOK` | No vocabulary: 26 empty letter offsets and a terminator |
 | `OBJECT` | One placeholder inventory item, `?`, and room for 16 animated objects, encrypted |
 
@@ -68,6 +69,26 @@ Every picture is validated strictly, because how Sierra's interpreter handles ma
 
 An error points at the `file` string and gives the byte offset of the problem. If the file is invalid but recognisably in a related format, a second note says so and how to get a raw export: a file that still has a 5-byte `VOL` header with a matching length (as AGDS writes), a JSON file (as Agikit 0.8 writes), or an AGI 3 picture with packed colour numbers. These are identified only after validation fails, so a valid picture is never rejected for resembling one.
 
+## Views
+
+A view file is a raw, uncompressed AGI view, as described in [Picture and view resources](DESIGN.md#picture-and-view-resources). Only `ego` can have a view so far. Its view is numbered 0 and packaged unchanged; a view that nothing uses is still read and validated, but left out, with a warning. Nothing displays `ego`'s view yet: the logic that does so comes with movement, in the next step of M2 (#23).
+
+Every view is validated strictly, following the [import contract](research/agi-resource-import.md#proposed-import-contract):
+
+- The header gives at least one loop, and every loop has at least one cel. Every offset points inside the file.
+- A cel is 1 to 160 pixels wide and 1 to 168 pixels high. Each of its rows is a sequence of runs, each a colour and a count of 1 to 15 pixels, adding up to at most the cel's width, and ends with `00`.
+- A description, if present, ends with a `00` byte. Its bytes are not otherwise checked; `qvc` never displays it.
+- The header, each loop's cel table, each cel and the description are separate structures that must not overlap. Two loops may share a cel table, and two cel tables may list the same cel, unless it is mirrored. Each cel may use the bytes up to the start of the next structure, or the end of the file, and unused bytes between structures are allowed.
+- The file is at most 65,535 bytes, checked first, as for pictures.
+
+**Mirrored cels.** A cel flagged as mirrored is shown flipped in a loop other than its source loop, the loop number stored in the cel. The source loop must exist and show the cel. Until 2.936 has been tested with more complicated sharing, a mirrored cel is limited to its source loop and one other, and the two loops must share one cel table, not list the cel from separate tables. This is enough for the usual four-direction view whose left and right loops are mirror images. Mirrored cels are also limited to loops 0 to 3, because the older interpreter keeps only two bits of the source loop number.
+
+Sierra's interpreter flips a mirrored cel in place, rewriting its rows within the bytes the cel occupies and storing the loop it now faces, and an editor must leave room for that by padding the cel. `qvc` simulates the flip routine recovered from an older interpreter (`MirrorCell` in `CMOBJSBR.ASM`): it drops each row's leading transparent runs, reverses the remaining runs, and puts transparent runs of up to 15 pixels in front for the pixels the row left out at its end. The cel is flipped repeatedly, as when the player turns back and forth, until an encoding repeats; each result must fit in the cel's storage and in the routine's 2,048-byte buffer. The simulation stops after 16 flips of one cel or 4,096 flips in one view, and a view that has not repeated by then is rejected; valid cels repeat within a few flips.
+
+The simulation tracks only the encoding, although the [import contract](research/agi-resource-import.md#proposed-import-contract) asks for the source loop and orientation to be tracked too. With two loops this loses nothing. Every flip switches the stored loop to the other loop, so after `k` flips the rows are the original flipped `k` times, and the stored loop is the source loop exactly when `k` is even. Which loops a game draws decides only how far the cel gets along this one sequence, never which flip comes next, and reloading the view starts the sequence again. A flip depends only on the rows and on the cel's width, height and transparent colour, which never change, so once an encoding repeats, every later encoding repeats one already checked. Each flip mirrors the pixels of every row, so the source loop always shows the cel as stored and the other loop always shows it mirrored. With a third loop, the stored loop would no longer follow from the number of flips: drawing loops 0, 1, 2 and then 0 again flips the cel three times and shows loop 0 mirrored. These rules are provisional until 2.936 has been tested with mirrored views.
+
+An error points at the `file` string and gives the byte offset of the problem. A file that still has a 5-byte `VOL` header with a matching length, followed by a valid view, is identified, as is an AGI256 view (starting `0F F0`), which needs a modified interpreter.
+
 ## Message text
 
 M1 messages must be printable ASCII (U+0020 to U+007E), as the [design](DESIGN.md#source-encoding-and-text-repertoire) requires, and must not contain `%`. Other characters are source-located errors.
@@ -101,7 +122,7 @@ These produce compilation errors:
 - More than 255 distinct messages in one room.
 - A room whose logic exceeds 64 KiB.
 - Game data larger than one volume file (1 MiB). Splitting data across volumes is not supported yet.
-- An invalid picture, or one larger than 65,535 bytes (see [Pictures](#pictures)).
+- An invalid picture or view, or one larger than 65,535 bytes (see [Pictures](#pictures) and [Views](#views)).
 
 Whether a message fits in a message window is not checked.
 
