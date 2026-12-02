@@ -236,3 +236,56 @@ fn ego_view_and_picture_are_packaged_unchanged() {
     assert!(volume.ends_with(&tail));
     assert_eq!(fs::read(out_dir.join("VIEWDIR")).unwrap().len(), 3);
 }
+
+/// The tutorial's generated art matches the scripts that generate it.
+#[test]
+fn generated_art_is_up_to_date() {
+    let python = ["python3", "python"].into_iter().find(|python| {
+        // On Windows, `python3` may be a placeholder that fails.
+        Command::new(python)
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success())
+    });
+    let Some(python) = python else {
+        eprintln!("skipping: no Python");
+        return;
+    };
+    for chapter in chapters() {
+        let art = chapter.join("art");
+        if !art.is_dir() {
+            continue;
+        }
+        for entry in fs::read_dir(&art).unwrap() {
+            let script = entry.unwrap().path();
+            if script.extension().is_none_or(|ext| ext != "py") {
+                continue;
+            }
+            // Each script writes its output next to itself; run a copy in a
+            // scratch directory and compare.
+            let name = script.file_stem().unwrap().to_str().unwrap();
+            let dir = scratch(&format!(
+                "art-{}-{name}",
+                chapter.file_name().unwrap().to_str().unwrap()
+            ));
+            let copy = dir.join(script.file_name().unwrap());
+            fs::copy(&script, &copy).unwrap();
+            let status = Command::new(python).arg("-I").arg(&copy).status().unwrap();
+            assert!(status.success(), "{}", script.display());
+            for output in fs::read_dir(&dir).unwrap() {
+                let output = output.unwrap().path();
+                if output == copy {
+                    continue;
+                }
+                let committed = art.join(output.file_name().unwrap());
+                assert_eq!(
+                    fs::read(&output).unwrap(),
+                    fs::read(&committed).unwrap(),
+                    "{} is not what {} generates",
+                    committed.display(),
+                    script.display()
+                );
+            }
+        }
+    }
+}
