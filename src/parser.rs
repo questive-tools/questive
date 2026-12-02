@@ -245,9 +245,8 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Int => {
                 self.bump();
-                let value = self.text(token).parse().unwrap_or(u64::MAX);
                 Ok(Expr::Int {
-                    value,
+                    digits: self.text(token).to_string(),
                     span: token.span,
                 })
             }
@@ -382,24 +381,27 @@ mod tests {
 
     #[test]
     fn integer_values() {
-        let program = parse_text("object ego { x = 80; y = 99999999999999999999; }").unwrap();
+        let program = parse_text(
+            "object ego { x = 80; y = 18446744073709551615; z = 18446744073709551616; }",
+        )
+        .unwrap();
         let Item::Object(ego) = &program.items[0] else {
             panic!("expected an object");
         };
         assert_eq!(
             ego.properties[0].value,
             Expr::Int {
-                value: 80,
+                digits: "80".to_string(),
                 span: Span::new(17, 19),
             }
         );
-        assert_eq!(
-            ego.properties[1].value,
-            Expr::Int {
-                value: u64::MAX,
-                span: Span::new(25, 45),
-            }
-        );
+        // Literals are kept exactly, however large: u64::MAX and one more.
+        let digits = |i: usize| match &ego.properties[i].value {
+            Expr::Int { digits, .. } => digits.clone(),
+            other => panic!("expected an integer, found {other:?}"),
+        };
+        assert_eq!(digits(1), "18446744073709551615");
+        assert_eq!(digits(2), "18446744073709551616");
     }
 
     #[test]

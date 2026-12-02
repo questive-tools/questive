@@ -43,7 +43,7 @@
 //!         position(o0, X, Y);
 //!     }
 //!     draw(o0);
-//!     show.pic();                // if the room has a picture
+//!     show.pic();                // if the room has a picture or ego a view
 //!     ...
 //! }
 //! return();
@@ -99,9 +99,10 @@ pub struct Resources {
 }
 
 /// Lowers a game to encoded resources. Pictures and views are validated
-/// separately, and may be invalid; checks that depend on a view are skipped
-/// if it is, as that has been reported.
-pub fn lower(game: &Game) -> Result<Resources, Vec<Diagnostic>> {
+/// separately, and may be invalid: `views` holds what was found checking
+/// each of `game.views`, or `None` for an invalid one, whose error has been
+/// reported. Checks that depend on an invalid view are skipped.
+pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, Vec<Diagnostic>> {
     let mut diagnostics = Vec::new();
     if game.rooms.len() > MAX_LOGIC {
         let extra = &game.rooms[MAX_LOGIC];
@@ -113,19 +114,20 @@ pub fn lower(game: &Game) -> Result<Resources, Vec<Diagnostic>> {
         return Err(diagnostics);
     }
 
-    // `ego`'s view number and starting position.
-    let ego = match game.ego_view {
-        Some(index) if view::validate(&game.views[index].data).is_ok() => {
-            let position = game.ego_position.expect("ego with a view has a position");
-            match ego_position(position, &game.views[index].data) {
-                Ok((x, y)) => Some((0, x, y)),
-                Err(errors) => {
-                    diagnostics.extend(errors);
-                    None
-                }
-            }
-        }
-        Some(_) | None => None,
+    // `ego`'s view number and starting position, if it is drawn. A starting
+    // position is checked even without a view.
+    let first_cel = game
+        .ego_view
+        .and_then(|index| views[index])
+        .map(|view| view.first_cel);
+    let position = game.ego_position.as_ref().and_then(|position| {
+        ego_position(position, first_cel)
+            .map_err(|errors| diagnostics.extend(errors))
+            .ok()
+    });
+    let ego = match (first_cel, position) {
+        (Some(_), Some((x, y))) => Some((0, x, y)),
+        _ => None,
     };
 
     let start = u8::try_from(game.start_room + 1).expect("room count checked");
@@ -183,7 +185,11 @@ pub fn lower(game: &Game) -> Result<Resources, Vec<Diagnostic>> {
                 Instr::Draw(EGO),
             ]);
         }
-        if room.picture.is_some() {
+        // The interpreter puts no object on the screen until `show.pic` has
+        // shown the picture buffer (`picVisible` in Sierra's `PICTURE.C` and
+        // `CMOBJSBR.ASM`), so a room without a picture shows the buffer too
+        // if `ego` is drawn. At the start of a game it is empty, and black.
+        if room.picture.is_some() || ego.is_some() {
             on_enter.push(Instr::ShowPic);
         }
         for stmt in &room.on_enter {
@@ -244,31 +250,41 @@ pub fn lower(game: &Game) -> Result<Resources, Vec<Diagnostic>> {
     }
 }
 
-/// Checks `ego`'s starting position against the first cel of its view,
-/// `view`, returning the coordinates. The interpreter would move `ego` from
-/// any other position when drawing it; see `FindPosn` and `GoodPos` in
-/// Sierra's `FINDPOSN.C`.
-fn ego_position(position: Position, view: &[u8]) -> Result<(u8, u8), Vec<Diagnostic>> {
-    let (width, height) = view::first_cel_size(view);
-    let (width, height) = (u64::from(width), u64::from(height));
+/// Checks `ego`'s starting position, returning the coordinates. They must
+/// be on the screen. If `ego` has a valid view whose first cel is
+/// `first_cel`, as width and height, the cel must be on the screen too, and
+/// below the horizon: the interpreter would move `ego` from any other
+/// position when drawing it (see `FindPosn` and `GoodPos` in Sierra's
+/// `FINDPOSN.C`).
+fn ego_position(
+    position: &Position,
+    first_cel: Option<(u8, u8)>,
+) -> Result<(u8, u8), Vec<Diagnostic>> {
+    let (width, height) = first_cel.map_or((1, 1), |(w, h)| (u64::from(w), u64::from(h)));
     let max_x = SCREEN.0 - width;
-    let min_y = (HORIZON + 1).max(height - 1);
+    let min_y = if first_cel.is_some() {
+        (HORIZON + 1).max(height - 1)
+    } else {
+        0
+    };
     let max_y = SCREEN.1 - 1;
+    let (x, y) = (position.x.value(), position.y.value());
     let mut errors = Vec::new();
-    if position.x.value > max_x {
-        errors.push(
-            Diagnostic::error("`x` is out of range for AGI")
-                .with_span(position.x.span)
-                .with_label(format!("must be from 0 to {max_x}"))
-                .with_note(format!(
-                    "on AGI, `x` is the column of `ego`'s left edge, and the screen is {} \
-                     pixels wide",
-                    SCREEN.0
-                ))
-                .with_note(cel_note(width, height)),
-        );
+    if !x.is_some_and(|x| x <= max_x) {
+        let mut error = Diagnostic::error("`x` is out of range for AGI")
+            .with_span(position.x.span)
+            .with_label(format!("must be from 0 to {max_x}"))
+            .with_note(format!(
+                "on AGI, `x` is the column of `ego`'s left edge, and the screen is {} \
+                 pixels wide",
+                SCREEN.0
+            ));
+        if first_cel.is_some() {
+            error = error.with_note(cel_note(width, height));
+        }
+        errors.push(error);
     }
-    if !(min_y..=max_y).contains(&position.y.value) {
+    if !y.is_some_and(|y| (min_y..=max_y).contains(&y)) {
         let mut error = Diagnostic::error("`y` is out of range for AGI")
             .with_span(position.y.span)
             .with_label(format!("must be from {min_y} to {max_y}"))
@@ -276,22 +292,24 @@ fn ego_position(position: Position, view: &[u8]) -> Result<(u8, u8), Vec<Diagnos
                 "on AGI, `y` is the row of `ego`'s bottom edge, and the screen is {} pixels \
                  high",
                 SCREEN.1
-            ))
-            .with_note(cel_note(width, height));
-        if position.y.value <= HORIZON {
-            error = error.with_note(format!(
-                "the interpreter moves `ego` below the horizon, which is at row {HORIZON} \
-                 when a room starts"
             ));
+        if first_cel.is_some() {
+            error = error.with_note(cel_note(width, height));
+            if y.is_some_and(|y| y <= HORIZON) {
+                error = error.with_note(format!(
+                    "the interpreter moves `ego` below the horizon, which is at row {HORIZON} \
+                     when a room starts"
+                ));
+            }
         }
         errors.push(error);
     }
-    if errors.is_empty() {
-        let x = u8::try_from(position.x.value).expect("x checked");
-        let y = u8::try_from(position.y.value).expect("y checked");
-        Ok((x, y))
-    } else {
-        Err(errors)
+    match (x, y) {
+        (Some(x), Some(y)) if errors.is_empty() => Ok((
+            u8::try_from(x).expect("x checked"),
+            u8::try_from(y).expect("y checked"),
+        )),
+        _ => Err(errors),
     }
 }
 
@@ -414,6 +432,12 @@ mod tests {
         }
     }
 
+    /// Lowers `game`, checking its views first as `compile_v2` does.
+    fn lowered(game: &Game) -> Result<Resources, Vec<Diagnostic>> {
+        let views: Vec<_> = game.views.iter().map(|v| view::check(v).ok()).collect();
+        lower(game, &views)
+    }
+
     /// A valid view: one loop with one 1 × 1 cel.
     const DOT: &[u8] = &[1, 1, 1, 0, 0, 7, 0, 1, 3, 0, 1, 1, 0, 0x41, 0];
 
@@ -433,14 +457,14 @@ mod tests {
     }
 
     /// A position whose coordinates' literals are at 1000 and 1003.
-    fn at(x: u64, y: u64) -> Option<Position> {
+    fn at(x: impl ToString, y: impl ToString) -> Option<Position> {
         Some(Position {
             x: Coordinate {
-                value: x,
+                digits: x.to_string(),
                 span: Span::new(1000, 1001),
             },
             y: Coordinate {
-                value: y,
+                digits: y.to_string(),
                 span: Span::new(1003, 1005),
             },
         })
@@ -478,7 +502,7 @@ mod tests {
             ego_view: None,
             ego_position: None,
         };
-        let logics = lower(&game).unwrap().logics;
+        let logics = lowered(&game).unwrap().logics;
         assert_eq!(logics.len(), 2);
 
         let (main, messages) = decode(&logics[0]);
@@ -521,7 +545,7 @@ mod tests {
             ego_view: Some(1),
             ego_position: at(0, 37),
         };
-        assert_eq!(lower(&game).unwrap().views, [DOT]);
+        assert_eq!(lowered(&game).unwrap().views, [DOT]);
     }
 
     #[test]
@@ -536,7 +560,7 @@ mod tests {
             ego_view: Some(0),
             ego_position: at(80, 140),
         };
-        let logics = lower(&game).unwrap().logics;
+        let logics = lowered(&game).unwrap().logics;
         let (main, _) = decode(&logics[0]);
         assert_eq!(
             &main[..22],
@@ -551,11 +575,12 @@ mod tests {
             0xFF, 0x07, 201, 0xFF, 6, 0, 0x0D, 201, 0x25, 0, 80, 140, //
             0x23, 0,
         ];
-        // Without a picture, ego is drawn on its own.
+        // Without a picture, ego is drawn on its own, and the empty picture
+        // buffer shown, as the interpreter shows no objects until then.
         let (code, _) = decode(&logics[1]);
-        assert_eq!(&code[..6], [0xFF, 0x07, 5, 0xFF, 21, 0]);
+        assert_eq!(&code[..6], [0xFF, 0x07, 5, 0xFF, 22, 0]);
         assert_eq!(&code[6..27], ego);
-        assert_eq!(&code[27..], [0x00]);
+        assert_eq!(&code[27..], [0x1A, 0x00]);
         // With one, it is drawn after the picture, which is then shown, and
         // before `on enter` runs.
         let (code, _) = decode(&logics[2]);
@@ -569,7 +594,12 @@ mod tests {
 
     /// `ego`'s position errors with a view whose first cel is `width` by
     /// `height` pixels, as (message, label) pairs.
-    fn position_errors(width: u8, height: u8, x: u64, y: u64) -> Vec<(String, String)> {
+    fn position_errors(
+        width: u8,
+        height: u8,
+        x: impl ToString,
+        y: impl ToString,
+    ) -> Vec<(String, String)> {
         let data = cel_view(width, height);
         let game = Game {
             rooms: vec![room("r", vec![])],
@@ -579,7 +609,11 @@ mod tests {
             ego_view: Some(0),
             ego_position: at(x, y),
         };
-        match lower(&game) {
+        errors_and_labels(&game)
+    }
+
+    fn errors_and_labels(game: &Game) -> Vec<(String, String)> {
+        match lowered(game) {
             Ok(_) => Vec::new(),
             Err(errors) => errors
                 .into_iter()
@@ -618,8 +652,81 @@ mod tests {
             position_errors(1, 100, 0, 98)[0].1,
             "must be from 99 to 167"
         );
-        // Saturated values are out of range too.
-        assert_eq!(position_errors(1, 1, u64::MAX, 50).len(), 1);
+        // Literals too large for any integer type are out of range, not
+        // substituted.
+        for huge in [
+            "18446744073709551615",
+            "18446744073709551616",
+            "999999999999999999999999999999",
+        ] {
+            assert_eq!(
+                position_errors(1, 1, huge, 50),
+                [(
+                    "`x` is out of range for AGI".to_string(),
+                    "must be from 0 to 159".to_string()
+                )]
+            );
+            assert_eq!(
+                position_errors(1, 1, 0, huge)[0].1,
+                "must be from 37 to 167"
+            );
+        }
+    }
+
+    #[test]
+    fn positions_without_a_view_must_be_on_the_screen() {
+        let game = |x: &str, y: &str| Game {
+            rooms: vec![room("r", vec![])],
+            pictures: Vec::new(),
+            views: Vec::new(),
+            start_room: 0,
+            ego_view: None,
+            ego_position: at(x, y),
+        };
+        // Without a view, only the screen's bounds apply: no horizon.
+        assert!(errors_and_labels(&game("0", "0")).is_empty());
+        assert!(errors_and_labels(&game("159", "167")).is_empty());
+        assert_eq!(
+            errors_and_labels(&game("160", "168")),
+            [
+                (
+                    "`x` is out of range for AGI".to_string(),
+                    "must be from 0 to 159".to_string()
+                ),
+                (
+                    "`y` is out of range for AGI".to_string(),
+                    "must be from 0 to 167".to_string()
+                ),
+            ]
+        );
+        assert_eq!(errors_and_labels(&game("999999", "999999")).len(), 2);
+        let errors = lowered(&game("18446744073709551616", "5")).unwrap_err();
+        assert_eq!(errors[0].span, Some(Span::new(1000, 1001)));
+        assert_eq!(
+            errors[0].notes.len(),
+            1,
+            "no cel to describe: {:?}",
+            errors[0].notes
+        );
+        // Nothing is drawn.
+        let logics = lowered(&game("80", "140")).unwrap().logics;
+        let (code, _) = decode(&logics[1]);
+        assert_eq!(code, [0xFF, 0x07, 5, 0xFF, 0, 0, 0x00]);
+
+        // With an invalid view, whose error is reported when it is checked,
+        // the screen's bounds are still checked, but not the cel's.
+        let invalid = Game {
+            views: vec![view(b"not a view", true)],
+            ego_view: Some(0),
+            ..game("160", "10")
+        };
+        assert_eq!(
+            errors_and_labels(&invalid),
+            [(
+                "`x` is out of range for AGI".to_string(),
+                "must be from 0 to 159".to_string()
+            )]
+        );
     }
 
     #[test]
@@ -633,7 +740,7 @@ mod tests {
             ego_view: Some(0),
             ego_position: at(10, 36),
         };
-        let errors = lower(&game).unwrap_err();
+        let errors = lowered(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].span, Some(Span::new(1003, 1005)));
         let notes: Vec<&str> = errors[0].notes.iter().map(|n| n.message.as_str()).collect();
@@ -666,7 +773,7 @@ mod tests {
             ego_view: None,
             ego_position: None,
         };
-        let resources = lower(&game).unwrap();
+        let resources = lowered(&game).unwrap();
         // Used pictures are numbered from 0 in declaration order.
         assert_eq!(
             resources.pictures,
@@ -701,7 +808,7 @@ mod tests {
             ego_view: None,
             ego_position: None,
         };
-        let logics = lower(&game).unwrap().logics;
+        let logics = lowered(&game).unwrap().logics;
         assert_eq!(logics.len(), 4);
         let (main, _) = decode(&logics[0]);
         assert_eq!(&main[16..18], &[0x12, 3]);
@@ -717,7 +824,7 @@ mod tests {
             ego_view: None,
             ego_position: None,
         };
-        let (code, messages) = decode(&lower(&game).unwrap().logics[1]);
+        let (code, messages) = decode(&lowered(&game).unwrap().logics[1]);
         assert_eq!(messages, [b"a", b"b"]);
         assert_eq!(&code[6..12], &[0x65, 1, 0x65, 2, 0x65, 1]);
     }
@@ -739,7 +846,7 @@ mod tests {
                 ego_view: None,
                 ego_position: None,
             };
-            let errors = lower(&game).unwrap_err();
+            let errors = lowered(&game).unwrap_err();
             assert_eq!(errors.len(), 1, "{text}");
             assert_eq!(errors[0].message, "`%` cannot be used in an AGI 2 message");
             assert_eq!(errors[0].span, Some(Span::new(11 + index, 12 + index)));
@@ -753,7 +860,7 @@ mod tests {
             ego_view: None,
             ego_position: None,
         };
-        assert_eq!(lower(&game).unwrap_err().len(), 2);
+        assert_eq!(lowered(&game).unwrap_err().len(), 2);
     }
 
     #[test]
@@ -767,7 +874,7 @@ mod tests {
             ego_view: None,
             ego_position: None,
         };
-        let errors = lower(&game).unwrap_err();
+        let errors = lowered(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
         assert_eq!(
             errors[0].message,
@@ -788,7 +895,7 @@ mod tests {
                 ego_view: None,
                 ego_position: None,
             };
-            assert!(lower(&game).is_err(), "{text:?}");
+            assert!(lowered(&game).is_err(), "{text:?}");
         }
     }
 
@@ -803,7 +910,7 @@ mod tests {
             ego_view: None,
             ego_position: None,
         };
-        assert!(lower(&game).is_ok());
+        assert!(lowered(&game).is_ok());
     }
 
     #[test]
@@ -817,7 +924,7 @@ mod tests {
             ego_view: None,
             ego_position: None,
         };
-        let errors = lower(&game).unwrap_err();
+        let errors = lowered(&game).unwrap_err();
         assert_eq!(
             errors[0].message,
             "too many different messages in one room for AGI"
@@ -835,7 +942,7 @@ mod tests {
             ego_position: None,
         };
         assert_eq!(
-            lower(&game).unwrap_err()[0].message,
+            lowered(&game).unwrap_err()[0].message,
             "too many rooms for AGI"
         );
     }

@@ -386,7 +386,12 @@ fn check_ego<'a>(
     }
 
     let coordinate = |property: &Property, diagnostics: &mut Vec<Diagnostic>| match property.value {
-        Expr::Int { value, span } => Some(Coordinate { value, span }),
+        Expr::Int {
+            ref digits, span, ..
+        } => Some(Coordinate {
+            digits: digits.clone(),
+            span,
+        }),
         ref other => {
             diagnostics.push(
                 Diagnostic::error(format!(
@@ -782,17 +787,19 @@ mod tests {
     fn ego_position() {
         let game = check_text("object ego { location = r; x = 0; y = 140; } room r {}").unwrap();
         let position = game.ego_position.unwrap();
-        assert_eq!(position.x.value, 0);
+        assert_eq!(position.x.digits, "0");
         assert_eq!(position.x.span, Span::new(31, 32));
-        assert_eq!(position.y.value, 140);
+        assert_eq!(position.y.value(), Some(140));
         // Without a view, the position is optional.
         let game = check_text("object ego { location = r; } room r {}").unwrap();
         assert_eq!(game.ego_position, None);
-        // Ranges are the target's.
+        // Ranges are the target's, so the digits are kept exactly.
         let game =
             check_text("object ego { location = r; x = 99999999999999999999; y = 7; } room r {}")
                 .unwrap();
-        assert_eq!(game.ego_position.unwrap().x.value, u64::MAX);
+        let x = game.ego_position.unwrap().x;
+        assert_eq!(x.digits, "99999999999999999999");
+        assert_eq!(x.value(), None);
     }
 
     #[test]

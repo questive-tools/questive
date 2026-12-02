@@ -97,10 +97,23 @@ impl OutputFile {
 /// Compiles a game to AGI 2 files.
 pub fn compile_v2(game: &Game) -> Result<Vec<OutputFile>, Vec<Diagnostic>> {
     // Unused resources are validated too, though they are not packaged.
-    let pictures = game.pictures.iter().map(picture::check);
-    let views = game.views.iter().map(view::check);
-    let mut diagnostics: Vec<Diagnostic> = pictures.chain(views).filter_map(Result::err).collect();
-    let resources = match lower::lower(game) {
+    let mut diagnostics: Vec<Diagnostic> = game
+        .pictures
+        .iter()
+        .filter_map(|picture| picture::check(picture).err())
+        .collect();
+    let views: Vec<Option<view::Checked>> = game
+        .views
+        .iter()
+        .map(|view| match view::check(view) {
+            Ok(checked) => Some(checked),
+            Err(diagnostic) => {
+                diagnostics.push(diagnostic);
+                None
+            }
+        })
+        .collect();
+    let resources = match lower::lower(game, &views) {
         Ok(resources) if diagnostics.is_empty() => resources,
         Ok(_) => return Err(diagnostics),
         Err(errors) => {

@@ -43,7 +43,7 @@ call.v(v0);             // v0 is the current room
 return();
 ```
 
-A room logic runs its `on enter` handler while the interpreter's new-room flag, `f5`, is set, which it is during the first cycle in a room. A room with a `picture` first draws it, and if `ego` has a view, `ego` is drawn too (see [Ego](#ego)). The picture is then shown, so the whole scene is on screen before the handler runs:
+A room logic runs its `on enter` handler while the interpreter's new-room flag, `f5`, is set, which it is during the first cycle in a room. A room with a `picture` first draws it, and if `ego` has a view, `ego` is drawn too (see [Ego](#ego)). The picture is then shown, so the whole scene is on screen before the handler runs. `show.pic()` is also used in a room without a picture if `ego` has a view, because the interpreter puts no object on the screen until a picture has been shown (`picVisible` in Sierra's `PICTURE.C` and `CMOBJSBR.ASM`). It shows the picture buffer, which is empty and black at the start of a game:
 
 ```text
 if (isset(f5)) {
@@ -66,7 +66,7 @@ if (isset(f5)) {
 return();
 ```
 
-A room without a `picture` has no picture commands, as in M1, and an `ego` without a view has no object commands. What the screen shows on moving from a room with a picture to one without is left to the room transition design.
+A room without a `picture` has no picture-drawing commands, as in M1, and an `ego` without a view has no object commands and no `show.pic()`. What the screen shows on moving from a room with a picture to one without is left to the room transition design.
 
 `v10` is the interpreter's delay between cycles, in twentieths of a second. It starts at 0, which runs the game as fast as the computer allows, so that `ego` crosses the screen in under a second on a fast machine. Sierra's games start at 2, which their menus call normal speed, and so does every compiled game. Flags 200 and 201 are cleared when the game restarts, so a restart is a new game, as the [design](DESIGN.md#future-game-wide-initialization) requires, and `ego` starts at its starting position again. Each distinct message is stored once per logic.
 
@@ -114,7 +114,11 @@ On AGI, `x` is the column of `ego`'s left edge and `y` the row of its bottom edg
 - the cel lies entirely on the picture: `x` is at most 160 minus the cel's width, and `y` is at least the cel's height minus 1 and at most 167;
 - `y` is below the horizon, which is at row 36 when a room starts: `y` is at least 37.
 
-Either error points at the coordinate's literal and gives its valid range. The picture's control lines are not checked; if `ego` starts on one that blocks it, the interpreter moves it.
+Either error points at the coordinate's literal and gives its valid range. A literal too large for any integer type is out of range like any other. The picture's control lines are not checked; if `ego` starts on one that blocks it, the interpreter moves it.
+
+An `ego` without a view may still have a starting position. Nothing is drawn, and what an invisible, positioned `ego` means at run time is left open, but the position must still be on the picture: `x` from 0 to 159 and `y` from 0 to 167. The cel and horizon checks need a view, and are skipped if `ego`'s view is invalid, as that is reported on its own.
+
+`qvc` validates each view once. Lowering uses the first cel's size found while validating it, and does not read an invalid view.
 
 ## Leaving a game
 
@@ -177,6 +181,8 @@ Chapter 3's game (`docs/tutorial/03-meet-ego`), the first with a view, was run o
 - Behind the rock, only `ego`'s head shows over it; in front of it, `ego` is drawn over the rock.
 - Turning between left and right five times in a row shows the mirrored left loop and the right loop correctly each time, with no damage to either.
 - Alt+Z shows "Press ENTER to quit. Press ESC to keep playing." Esc returns to the game, and Enter returns to DOS or closes ScummVM.
+
+A game whose room has no picture and whose `ego` has chapter 3's view was run on both interpreters as well. Before `show.pic()` was added for this case, `ego` was invisible on both. With it, `ego` is drawn on a black background and walks left, right and down without leaving trails.
 
 `cargo test` checks that chapter 3's picture and view are packaged unchanged. Physical DOS hardware has not been tested yet.
 

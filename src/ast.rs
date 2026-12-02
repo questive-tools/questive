@@ -75,11 +75,10 @@ pub enum Expr {
         value: String,
         span: Span,
     },
-    /// An integer literal. A value too large for `u64` is stored as
-    /// `u64::MAX`; no target accepts such a value, and the language does not
-    /// yet limit integers itself.
+    /// An integer literal, kept as its decimal digits: the language has no
+    /// integer range of its own, so each use converts and checks it.
     Int {
-        value: u64,
+        digits: String,
         span: Span,
     },
     Name(Ident),

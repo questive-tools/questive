@@ -650,6 +650,29 @@ error: `y` is out of range for AGI
 }
 
 #[test]
+fn oversized_coordinates_are_out_of_range_without_a_view() {
+    let text = "object ego {\n    location = r;\n    x = 18446744073709551616;\n    y = 0;\n}\n\nroom r {}\n";
+    let path = source("oversized_coordinate", "game.qv", text.as_bytes());
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(path.parent().unwrap())
+        .args(["--check", "game.qv"])
+        .output()
+        .expect("run qvc");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        "\
+error: `x` is out of range for AGI
+ --> game.qv:3:9
+  |
+3 |     x = 18446744073709551616;
+  |         ^^^^^^^^^^^^^^^^^^^^ must be from 0 to 159
+  = note: on AGI, `x` is the column of `ego`'s left edge, and the screen is 160 pixels wide
+"
+    );
+}
+
+#[test]
 fn unused_views_are_checked_with_a_warning() {
     let text = EGO_VIEW.replace("    view = ego_view;\n", "");
     let path = view_game("unused_view", &text, DOT);

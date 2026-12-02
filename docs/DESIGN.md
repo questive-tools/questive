@@ -67,7 +67,7 @@ Extended native character mapping (including CP437), interpreter/display-context
 
 Accepted for M2 (#23), for `ego`'s starting position: an integer literal is a sequence of decimal digits, such as `0`, `80` or `140`. It has no sign, so negative numbers cannot be written yet. Only `0` itself may start with `0`: a leading zero, as in `080`, is an error, keeping that form open for other number bases. A literal may not run straight into a name, so `12abc` is an error.
 
-The language does not yet have an integer type, arithmetic or a range of its own. Where an integer is accepted, its meaning and range are set by that use, and a target may restrict it further, as the AGI target does for coordinates.
+The language does not yet have an integer type, arithmetic or a range of its own. A literal is kept exactly as written, however large, until it is used; its meaning and range are set by that use, and a target may restrict it further, as the AGI target does for coordinates. A value outside the range is a source-located error, never replaced by another value.
 
 ## Bindings and lexical scope
 

@@ -74,10 +74,22 @@ pub const LIMITS: Limits = Limits {
     flips_per_view: 4096,
 };
 
+/// What lowering needs to know about a valid view, found while checking it
+/// so that it need not be validated again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Checked {
+    /// The width and height of cel 0 of loop 0: the cel an object is first
+    /// drawn with.
+    pub first_cel: (u8, u8),
+}
+
 /// Checks that a view file is a valid AGI view that fits in a resource,
 /// reporting problems at the file's path.
-pub fn check(view: &Resource) -> Result<(), Diagnostic> {
-    super::check_import(view, "view", validate, other_format)
+pub fn check(view: &Resource) -> Result<Checked, Diagnostic> {
+    super::check_import(view, "view", validate, other_format)?;
+    Ok(Checked {
+        first_cel: first_cel_size(&view.data),
+    })
 }
 
 /// Validates a raw AGI view with the usual [`LIMITS`].
@@ -148,9 +160,8 @@ struct Cel {
     storage_end: usize,
 }
 
-/// The width and height of cel 0 of loop 0 of a valid view: the cel an
-/// object is first drawn with.
-pub fn first_cel_size(data: &[u8]) -> (u8, u8) {
+/// The width and height of cel 0 of loop 0 of a valid view.
+fn first_cel_size(data: &[u8]) -> (u8, u8) {
     let word = |at: usize| usize::from(u16::from_le_bytes([data[at], data[at + 1]]));
     let first_loop = word(HEADER_LEN);
     let cel = first_loop + word(first_loop + 1);
@@ -1175,7 +1186,10 @@ mod tests {
 
     #[test]
     fn diagnostics() {
-        assert_eq!(check(&resource(&MINIMAL)), Ok(()));
+        assert_eq!(
+            check(&resource(&MINIMAL)),
+            Ok(Checked { first_cel: (1, 1) })
+        );
         assert_eq!(
             notes(&MINIMAL[..14]),
             ["at byte offset 14 (0xE): cel 0 of loop 0 runs past the end of the file"]
