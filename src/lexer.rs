@@ -1,8 +1,10 @@
 //! Converts source text into tokens.
 //!
-//! The M1 token set covers identifiers, string literals, `//` line comments
-//! and the punctuation used by object and room declarations. Identifiers are
-//! ASCII letters, digits and underscores, not starting with a digit. String
+//! The token set covers identifiers, string literals, integer literals, `//`
+//! line comments and the punctuation used by declarations. Identifiers are
+//! ASCII letters, digits and underscores, not starting with a digit. Integer
+//! literals are decimal digits with no sign, and only `0` itself may start
+//! with `0`; a literal may not run into a following identifier. String
 //! literals are delimited by double quotes, must end on the same line and may
 //! not contain a backslash, which is reserved for future escape syntax.
 
@@ -13,6 +15,7 @@ use crate::source::{SourceFile, Span};
 pub enum TokenKind {
     Ident,
     Str,
+    Int,
     LBrace,
     RBrace,
     LParen,
@@ -79,6 +82,40 @@ pub fn lex(file: &SourceFile) -> Result<Vec<Token>, Diagnostic> {
                     span: Span::new(start, end),
                 });
             }
+            c if c.is_ascii_digit() => {
+                let mut end = start + 1;
+                while let Some(&(i, c)) = chars.peek() {
+                    if !(c.is_ascii_alphanumeric() || c == '_') {
+                        break;
+                    }
+                    end = i + 1;
+                    chars.next();
+                }
+                let span = Span::new(start, end);
+                let literal = &text[start..end];
+                if let Some(bad) = literal.find(|c: char| !c.is_ascii_digit()) {
+                    return Err(Diagnostic::error("invalid integer literal")
+                        .with_span(span)
+                        .with_label(format!("`{}` is not a decimal digit", &literal[bad..=bad]))
+                        .with_note(
+                            "integer literals are decimal digits, and names may not start \
+                             with a digit",
+                        ));
+                }
+                if literal.len() > 1 && literal.starts_with('0') {
+                    let trimmed = literal.trim_start_matches('0');
+                    let value = if trimmed.is_empty() { "0" } else { trimmed };
+                    return Err(Diagnostic::error("integer literal with a leading zero")
+                        .with_span(span)
+                        .with_note(format!(
+                            "write `{value}`; leading zeros are reserved for other number bases"
+                        )));
+                }
+                tokens.push(Token {
+                    kind: TokenKind::Int,
+                    span,
+                });
+            }
             c if c.is_ascii_alphabetic() || c == '_' => {
                 let mut end = start + 1;
                 while let Some(&(i, c)) = chars.peek() {
@@ -138,8 +175,6 @@ fn unexpected_character(c: char, start: usize) -> Diagnostic {
         .with_span(Span::new(start, start + c.len_utf8()));
     if c == '$' {
         diagnostic.with_note("variables are not supported yet")
-    } else if c.is_ascii_digit() {
-        diagnostic.with_note("numbers are not supported yet")
     } else if !c.is_ascii() && c.is_alphabetic() {
         diagnostic.with_note("identifiers may only contain ASCII letters, digits and underscores")
     } else {
@@ -171,6 +206,7 @@ mod tests {
             ]
         );
         assert_eq!(kinds("ego:x=,"), [Ident, Colon, Ident, Eq, Comma, Eof]);
+        assert_eq!(kinds("x = 80;"), [Ident, Eq, Int, Semi, Eof]);
     }
 
     #[test]
@@ -219,9 +255,32 @@ mod tests {
     }
 
     #[test]
+    fn integer_literals() {
+        let file = SourceFile::new("t.qv", "0 7 140 4294967296");
+        let tokens = lex(&file).unwrap();
+        let texts: Vec<&str> = tokens[..4].iter().map(|t| file.slice(t.span)).collect();
+        assert_eq!(texts, ["0", "7", "140", "4294967296"]);
+        assert!(tokens[..4].iter().all(|t| t.kind == Int));
+
+        let diagnostic = error("x = 080;");
+        assert_eq!(diagnostic.message, "integer literal with a leading zero");
+        assert_eq!(diagnostic.span, Some(Span::new(4, 7)));
+        assert_eq!(
+            diagnostic.notes[0].message,
+            "write `80`; leading zeros are reserved for other number bases"
+        );
+        assert!(error("00").notes[0].message.starts_with("write `0`;"));
+
+        let diagnostic = error("12abc");
+        assert_eq!(diagnostic.message, "invalid integer literal");
+        assert_eq!(diagnostic.span, Some(Span::new(0, 5)));
+        assert_eq!(error("0x1F").message, "invalid integer literal");
+        assert_eq!(error("-1").message, "unexpected character `-`");
+    }
+
+    #[test]
     fn unexpected_characters() {
         assert_eq!(error("$x").message, "unexpected character `$`");
-        assert_eq!(error("1").notes[0].message, "numbers are not supported yet");
         let diagnostic = error("rööm");
         assert_eq!(diagnostic.message, "unexpected character U+00F6");
         assert_eq!(diagnostic.span, Some(Span::new(1, 3)));

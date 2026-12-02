@@ -63,6 +63,12 @@ M1 supports printable ASCII (U+0020 through U+007E) in emitted message strings, 
 
 Extended native character mapping (including CP437), interpreter/display-context compatibility testing, and distinct diagnostics for unrepresentable characters versus potentially unreliable rendering are post-MVP work tracked in #9.
 
+### Integer literals
+
+Accepted for M2 (#23), for `ego`'s starting position: an integer literal is a sequence of decimal digits, such as `0`, `80` or `140`. It has no sign, so negative numbers cannot be written yet. Only `0` itself may start with `0`: a leading zero, as in `080`, is an error, keeping that form open for other number bases. A literal may not run straight into a name, so `12abc` is an error.
+
+The language does not yet have an integer type, arithmetic or a range of its own. Where an integer is accepted, its meaning and range are set by that use, and a target may restrict it further, as the AGI target does for coordinates.
+
 ## Bindings and lexical scope
 
 Variables must be explicitly declared before use. `var` declares a mutable binding; `let` declares an immutable binding. An immutable binding may have a runtime-computed value; it need not be a compile-time constant. The compiler may fold constant expressions and eliminate unnecessary storage. A separate named-constant mechanism, if needed, remains open.

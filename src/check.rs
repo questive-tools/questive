@@ -323,6 +323,7 @@ fn resolve<'a>(
             ),
         },
         Expr::Str { span, .. } => Err(wrong_kind(*span).with_label("this is a string literal")),
+        Expr::Int { span, .. } => Err(wrong_kind(*span).with_label("this is an integer literal")),
     }
 }
 

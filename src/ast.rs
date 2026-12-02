@@ -75,13 +75,20 @@ pub enum Expr {
         value: String,
         span: Span,
     },
+    /// An integer literal. A value too large for `u64` is stored as
+    /// `u64::MAX`; no target accepts such a value, and the language does not
+    /// yet limit integers itself.
+    Int {
+        value: u64,
+        span: Span,
+    },
     Name(Ident),
 }
 
 impl Expr {
     pub fn span(&self) -> Span {
         match self {
-            Expr::Str { span, .. } => *span,
+            Expr::Str { span, .. } | Expr::Int { span, .. } => *span,
             Expr::Name(ident) => ident.span,
         }
     }
