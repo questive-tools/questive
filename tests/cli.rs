@@ -247,6 +247,43 @@ fn programs_at_the_parser_limits_are_checked() {
 }
 
 #[test]
+fn known_values_are_checked() {
+    let text = "\
+let $none = 0;
+var $score = 200 + 100;
+
+object ego { location = beach; }
+
+room beach {
+    on enter {
+        $score /= $none;
+    }
+}
+";
+    let errors = check_errors("known_values", text.as_bytes());
+    assert!(
+        errors.starts_with(
+            "\
+error: integer out of range for AGI
+ --> game.qv:2:14
+  |
+2 | var $score = 200 + 100;
+  |              ^^^^^^^^^ this works out to 300
+  = note: AGI integers are from 0 to 255
+
+error: division by zero
+ --> game.qv:8:19
+  |
+8 |         $score /= $none;
+  |                   ^^^^^ this is always 0
+
+"
+        ),
+        "{errors}"
+    );
+}
+
+#[test]
 fn missing_file() {
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("does-not-exist.qv");
     let out = qvc(&["--check", path.to_str().unwrap()]);

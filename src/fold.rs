@@ -1,0 +1,684 @@
+//! Constant folding: works out every compile-time-known value, as defined in
+//! `docs/DESIGN.md`, and checks it against the target's integer range.
+//!
+//! Known values are integer and boolean literals, `let` bindings with known
+//! initializers, and operators applied to known values. A `var` binding is
+//! never known, so its run-time arithmetic is left to the target. Values are exact
+//! while they are worked out: a known value outside the target's range, at
+//! any step, is a source-located error rather than being wrapped. A known
+//! zero divisor is an error too.
+//!
+//! Folding keeps the evaluation order. The right operand of `&&` and `||`
+//! is only checked when it may be evaluated, so in `false && $x / 0 > 1`
+//! the division is not an error. Statements are always checked, even in a
+//! branch whose condition is known to be false.
+
+use crate::diagnostic::Diagnostic;
+use crate::game::{BinaryOp, Binding, Branch, Expr, Game, Stmt, Var};
+use crate::source::Span;
+
+/// The target's integers: from 0 to `max`.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// At most `u32::MAX`, so that exact products of in-range values fit
+    /// in an `i128`.
+    pub max: u32,
+    /// The target's name, for diagnostics.
+    pub target: &'static str,
+}
+
+/// A game's bindings and statements, folded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Folded {
+    /// The game's global bindings, in the same order.
+    pub globals: Vec<Binding>,
+    /// For each room, in the same order.
+    pub rooms: Vec<FoldedRoom>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoldedRoom {
+    pub bindings: Vec<Binding>,
+    pub on_enter: Vec<Stmt>,
+}
+
+/// Folds every expression in `game`. In the result, every known value is
+/// a literal, in range, and a use of a `let` binding with a known value is
+/// replaced by the value.
+pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
+    let mut folder = Folder {
+        limits,
+        globals: Vec::new(),
+        room: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    let globals = game
+        .globals
+        .iter()
+        .map(|binding| {
+            let (binding, known) = folder.binding(binding);
+            folder.globals.push(known);
+            binding
+        })
+        .collect();
+    let rooms = game
+        .rooms
+        .iter()
+        .map(|room| {
+            folder.room.clear();
+            let bindings = room
+                .bindings
+                .iter()
+                .map(|binding| {
+                    let (binding, known) = folder.binding(binding);
+                    folder.room.push(known);
+                    binding
+                })
+                .collect();
+            let on_enter = folder.stmts(&room.on_enter);
+            FoldedRoom { bindings, on_enter }
+        })
+        .collect();
+    if folder.diagnostics.is_empty() {
+        Ok(Folded { globals, rooms })
+    } else {
+        Err(folder.diagnostics)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Value {
+    Int(i128),
+    Bool(bool),
+}
+
+struct Folder {
+    limits: Limits,
+    /// The known values of the global bindings folded so far: `None` for a
+    /// `var`, or a `let` whose value is not known.
+    globals: Vec<Option<Value>>,
+    /// The same for the bindings of the room being folded.
+    room: Vec<Option<Value>>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl Folder {
+    /// Folds a binding's initializer, and returns the binding's value if it
+    /// is a `let` with a known value.
+    fn binding(&mut self, binding: &Binding) -> (Binding, Option<Value>) {
+        let value = self.expr(&binding.value);
+        let known = if binding.mutable {
+            None
+        } else {
+            self.limits.known(&value)
+        };
+        // Built field by field, so that the original initializer is not
+        // copied only to be replaced.
+        (
+            Binding {
+                name: binding.name.clone(),
+                span: binding.span,
+                mutable: binding.mutable,
+                ty: binding.ty,
+                value,
+            },
+            known,
+        )
+    }
+
+    fn stmts(&mut self, stmts: &[Stmt]) -> Vec<Stmt> {
+        stmts.iter().map(|stmt| self.stmt(stmt)).collect()
+    }
+
+    fn stmt(&mut self, stmt: &Stmt) -> Stmt {
+        match stmt {
+            Stmt::Print { .. } | Stmt::Quit { .. } => stmt.clone(),
+            Stmt::Assign {
+                var,
+                op,
+                value: written,
+                span,
+                op_span,
+            } => {
+                let value = self.expr(written);
+                if matches!(op, Some(BinaryOp::Div | BinaryOp::Rem))
+                    && self.limits.known(&value) == Some(Value::Int(0))
+                {
+                    division_by_zero(&mut self.diagnostics, written);
+                }
+                Stmt::Assign {
+                    var: *var,
+                    op: *op,
+                    value,
+                    span: *span,
+                    op_span: *op_span,
+                }
+            }
+            Stmt::If {
+                branches,
+                otherwise,
+            } => Stmt::If {
+                branches: branches
+                    .iter()
+                    .map(|branch| Branch {
+                        condition: self.expr(&branch.condition),
+                        body: self.stmts(&branch.body),
+                    })
+                    .collect(),
+                otherwise: self.stmts(otherwise),
+            },
+        }
+    }
+
+    // Expressions are folded recursively, as deeply as the parser allows,
+    // so the recursive functions keep their stack frames small: errors are
+    // built in separate functions.
+
+    fn expr(&mut self, expr: &Expr) -> Expr {
+        match expr {
+            Expr::Int { span, .. } => {
+                if self.limits.known(expr).is_none() {
+                    literal_out_of_range(&mut self.diagnostics, self.limits, *span);
+                }
+                expr.clone()
+            }
+            Expr::Bool { .. } => expr.clone(),
+            Expr::Var { var, span } => {
+                let known = match var {
+                    Var::Global(index) => self.globals[*index],
+                    Var::Room(index) => self.room[*index],
+                };
+                match known {
+                    Some(value) => literal(value, *span),
+                    None => expr.clone(),
+                }
+            }
+            Expr::Not { operand, span } => {
+                let operand = self.expr(operand);
+                match self.limits.known(&operand) {
+                    Some(Value::Bool(value)) => Expr::Bool {
+                        value: !value,
+                        span: *span,
+                    },
+                    _ => Expr::Not {
+                        operand: Box::new(operand),
+                        span: *span,
+                    },
+                }
+            }
+            Expr::Binary {
+                op,
+                lhs,
+                rhs,
+                op_span,
+                span,
+            } => self.binary(*op, lhs, rhs, *op_span, *span),
+        }
+    }
+
+    fn binary(
+        &mut self,
+        op: BinaryOp,
+        lhs: &Expr,
+        written: &Expr,
+        op_span: Span,
+        span: Span,
+    ) -> Expr {
+        let lhs = self.expr(lhs);
+        // The right operand of `&&` and `||` is not evaluated if the left
+        // one decides the result, and is the result if it does not.
+        if let (BinaryOp::And | BinaryOp::Or, Some(Value::Bool(left))) =
+            (op, self.limits.known(&lhs))
+        {
+            if left == (op == BinaryOp::Or) {
+                return Expr::Bool { value: left, span };
+            }
+            let rhs = self.expr(written);
+            // A known result covers the whole expression.
+            return match self.limits.known(&rhs) {
+                Some(value) => literal(value, span),
+                None => rhs,
+            };
+        }
+        let rhs = self.expr(written);
+        if matches!(op, BinaryOp::Div | BinaryOp::Rem)
+            && self.limits.known(&rhs) == Some(Value::Int(0))
+        {
+            division_by_zero(&mut self.diagnostics, written);
+        } else if let (Some(left), Some(right)) = (self.limits.known(&lhs), self.limits.known(&rhs))
+            && let Some(value) = apply(op, left, right)
+        {
+            if let Value::Int(int) = value
+                && !(0..=i128::from(self.limits.max)).contains(&int)
+            {
+                value_out_of_range(&mut self.diagnostics, self.limits, span, int);
+            } else {
+                return literal(value, span);
+            }
+        }
+        Expr::Binary {
+            op,
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+            op_span,
+            span,
+        }
+    }
+}
+
+impl Limits {
+    /// The value of a folded expression, if it is known. Out-of-range
+    /// literals have been reported, and are not known.
+    fn known(self, expr: &Expr) -> Option<Value> {
+        match expr {
+            Expr::Int { digits, .. } => digits
+                .parse::<u32>()
+                .ok()
+                .filter(|&value| value <= self.max)
+                .map(|value| Value::Int(value.into())),
+            Expr::Bool { value, .. } => Some(Value::Bool(*value)),
+            Expr::Var { .. } | Expr::Not { .. } | Expr::Binary { .. } => None,
+        }
+    }
+}
+
+fn literal(value: Value, span: Span) -> Expr {
+    match value {
+        Value::Int(value) => Expr::Int {
+            digits: value.to_string(),
+            span,
+        },
+        Value::Bool(value) => Expr::Bool { value, span },
+    }
+}
+
+/// Applies `op` to known operands, which are in range, so the exact result
+/// fits.
+/// Division by zero has been ruled out.
+fn apply(op: BinaryOp, left: Value, right: Value) -> Option<Value> {
+    use Value::{Bool, Int};
+    Some(match (op, left, right) {
+        (BinaryOp::Add, Int(a), Int(b)) => Int(a + b),
+        (BinaryOp::Sub, Int(a), Int(b)) => Int(a - b),
+        (BinaryOp::Mul, Int(a), Int(b)) => Int(a * b),
+        (BinaryOp::Div, Int(a), Int(b)) => Int(a / b),
+        (BinaryOp::Rem, Int(a), Int(b)) => Int(a % b),
+        (BinaryOp::Lt, Int(a), Int(b)) => Bool(a < b),
+        (BinaryOp::Le, Int(a), Int(b)) => Bool(a <= b),
+        (BinaryOp::Gt, Int(a), Int(b)) => Bool(a > b),
+        (BinaryOp::Ge, Int(a), Int(b)) => Bool(a >= b),
+        (BinaryOp::Eq, a, b) => Bool(a == b),
+        (BinaryOp::Ne, a, b) => Bool(a != b),
+        (BinaryOp::And, Bool(a), Bool(b)) => Bool(a && b),
+        (BinaryOp::Or, Bool(a), Bool(b)) => Bool(a || b),
+        _ => return None,
+    })
+}
+
+fn range_note(limits: Limits) -> String {
+    format!("{} integers are from 0 to {}", limits.target, limits.max)
+}
+
+#[cold]
+#[inline(never)]
+fn literal_out_of_range(diagnostics: &mut Vec<Diagnostic>, limits: Limits, span: Span) {
+    diagnostics.push(
+        Diagnostic::error(format!("integer out of range for {}", limits.target))
+            .with_span(span)
+            .with_note(range_note(limits)),
+    );
+}
+
+#[cold]
+#[inline(never)]
+fn value_out_of_range(diagnostics: &mut Vec<Diagnostic>, limits: Limits, span: Span, value: i128) {
+    diagnostics.push(
+        Diagnostic::error(format!("integer out of range for {}", limits.target))
+            .with_span(span)
+            .with_label(format!("this works out to {value}"))
+            .with_note(range_note(limits)),
+    );
+}
+
+#[cold]
+#[inline(never)]
+/// Reports a divisor, as written, that is known to be zero.
+fn division_by_zero(diagnostics: &mut Vec<Diagnostic>, divisor: &Expr) {
+    let mut error = Diagnostic::error("division by zero").with_span(divisor.span());
+    // A literal speaks for itself; a binding or an expression does not.
+    if !matches!(divisor, Expr::Int { .. }) {
+        error = error.with_label("this is always 0");
+    }
+    diagnostics.push(error);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexer::lex;
+    use crate::parser::parse;
+    use crate::source::SourceFile;
+
+    const AGI: Limits = Limits {
+        max: 255,
+        target: "AGI",
+    };
+
+    /// Checks and folds a game with `items` at the top level and `room`
+    /// inside its room.
+    fn folded(items: &str, room: &str) -> (String, Result<Folded, Vec<Diagnostic>>) {
+        let text = format!("{items}\nobject ego {{ location = r; }}\nroom r {{ {room} }}");
+        let file = SourceFile::new("t.qv", &text);
+        let tokens = lex(&file).unwrap();
+        let program = parse(&file, &tokens).unwrap();
+        let mut read = |_: &str| Err(std::io::Error::other("no files"));
+        let (game, diagnostics) = crate::check::check(&program, &mut read);
+        let game = game.unwrap_or_else(|| panic!("{diagnostics:?}"));
+        let result = fold(&game, AGI);
+        (text, result)
+    }
+
+    /// The source text of `expr`.
+    fn source<'a>(text: &'a str, expr: &Expr) -> &'a str {
+        let span = expr.span();
+        &text[span.start..span.end]
+    }
+
+    /// Describes a folded expression: a known value, or `?` for one that is
+    /// not, followed by its source text.
+    fn describe(text: &str, expr: &Expr) -> String {
+        match expr {
+            Expr::Int { digits, .. } => format!("{digits} <- {}", source(text, expr)),
+            Expr::Bool { value, .. } => format!("{value} <- {}", source(text, expr)),
+            _ => format!("? <- {}", source(text, expr)),
+        }
+    }
+
+    /// The errors from folding, each as its message, the text at its span,
+    /// its label and its notes.
+    fn errors(items: &str, room: &str) -> Vec<(String, String, Option<String>, Vec<String>)> {
+        let (text, result) = folded(items, room);
+        result
+            .unwrap_err()
+            .into_iter()
+            .map(|d| {
+                let span = d.span.unwrap();
+                let notes = d.notes.into_iter().map(|n| n.message).collect();
+                (
+                    d.message,
+                    text[span.start..span.end].to_string(),
+                    d.label,
+                    notes,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn known_values() {
+        let (text, result) = folded(
+            "let $a = 2 + 3 * 4;\n\
+             var $b = $a * 2;\n\
+             var $c = $b + 1;\n\
+             let $t = !(1 < 2) || $a == 14;\n\
+             let $u = true == ($a != 14);\n\
+             var $v = (10 - 3) / 2 + 10 % 4;",
+            "let $r = $a - 14; var $s = $r; on enter { $c = $c / ($r + 1); }",
+        );
+        let folded = result.unwrap();
+        let globals: Vec<String> = folded
+            .globals
+            .iter()
+            .map(|b| describe(&text, &b.value))
+            .collect();
+        assert_eq!(
+            globals,
+            [
+                "14 <- 2 + 3 * 4",
+                "28 <- $a * 2",
+                "? <- $b + 1",
+                "true <- !(1 < 2) || $a == 14",
+                "false <- true == ($a != 14)",
+                "5 <- (10 - 3) / 2 + 10 % 4",
+            ]
+        );
+        let room = &folded.rooms[0];
+        let bindings: Vec<String> = room
+            .bindings
+            .iter()
+            .map(|b| describe(&text, &b.value))
+            .collect();
+        assert_eq!(bindings, ["0 <- $a - 14", "0 <- $r"]);
+        // A `var` is never known, but a `let` is replaced by its value.
+        let [Stmt::Assign { value, .. }] = &room.on_enter[..] else {
+            panic!("{:?}", room.on_enter);
+        };
+        let Expr::Binary { lhs, rhs, .. } = value else {
+            panic!("{value:?}");
+        };
+        assert_eq!(describe(&text, lhs), "? <- $c");
+        assert_eq!(describe(&text, rhs), "1 <- $r + 1");
+    }
+
+    #[test]
+    fn short_circuits() {
+        let (text, result) = folded(
+            "var $x = 1;\n\
+             var $a = false && $x / 0 > 1;\n\
+             var $b = true || 300 > $x / 0;\n\
+             var $c = true && $x > 1;\n\
+             var $d = false || $x > 1;\n\
+             var $e = $x > 1 && false;",
+            "",
+        );
+        let globals: Vec<String> = result
+            .unwrap()
+            .globals
+            .iter()
+            .map(|b| describe(&text, &b.value))
+            .collect();
+        assert_eq!(
+            globals,
+            [
+                "1 <- 1",
+                "false <- false && $x / 0 > 1",
+                "true <- true || 300 > $x / 0",
+                "? <- $x > 1",
+                "? <- $x > 1",
+                // The left operand is still evaluated.
+                "? <- $x > 1 && false",
+            ]
+        );
+        // The right operand is checked when it may be evaluated.
+        let zero = |at: &str| ("division by zero".to_string(), at.to_string(), None, vec![]);
+        assert_eq!(
+            errors("var $x = 1; var $a = $x != 0 && $x / 0 > 1;", ""),
+            [zero("0")]
+        );
+        assert_eq!(
+            errors("var $x = 1; var $a = true && $x / 0 > 1;", ""),
+            [zero("0")]
+        );
+        assert_eq!(
+            errors("var $x = 1; var $a = $x == 0 || $x % 0 > 1;", ""),
+            [zero("0")]
+        );
+    }
+
+    #[test]
+    fn division_by_zero() {
+        let always = |at: &str| {
+            (
+                "division by zero".to_string(),
+                at.to_string(),
+                Some("this is always 0".to_string()),
+                vec![],
+            )
+        };
+        let literal = |at: &str| ("division by zero".to_string(), at.to_string(), None, vec![]);
+        let handler = |body: &str| format!("on enter {{ {body} }}");
+        let items = "var $x = 1; let $z = 0;";
+        let cases = [
+            ("$x = $x / 0;", vec![literal("0")]),
+            ("$x = $x / (1 - 1);", vec![always("1 - 1")]),
+            ("$x = $x % $z;", vec![always("$z")]),
+            ("$x = 0 / 0;", vec![literal("0")]),
+            ("$x /= 0;", vec![literal("0")]),
+            ("$x %= $z * 5;", vec![always("$z * 5")]),
+            // Statements are checked even where they cannot run.
+            ("if false { $x = $x / 0; }", vec![literal("0")]),
+            ("if true {} else { $x /= $z; }", vec![always("$z")]),
+        ];
+        for (body, expected) in cases {
+            assert_eq!(errors(items, &handler(body)), expected, "{body}");
+        }
+        // Unknown and nonzero divisors, and multiplying by zero, are fine.
+        let (_, result) = folded(
+            items,
+            &handler("$x = $x / $x; $x /= 2; $x = 5 % ($z + 1); $x *= 0; $x = $z / 3;"),
+        );
+        result.unwrap();
+    }
+
+    #[test]
+    fn range() {
+        let note = vec!["AGI integers are from 0 to 255".to_string()];
+        let literal = |at: &str| {
+            (
+                "integer out of range for AGI".to_string(),
+                at.to_string(),
+                None,
+                note.clone(),
+            )
+        };
+        let works_out = |at: &str, value: i128| {
+            (
+                "integer out of range for AGI".to_string(),
+                at.to_string(),
+                Some(format!("this works out to {value}")),
+                note.clone(),
+            )
+        };
+        let cases = [
+            ("var $a = 256;", vec![literal("256")]),
+            (
+                "var $a = 99999999999999999999999;",
+                vec![literal("99999999999999999999999")],
+            ),
+            // The out-of-range literal is not known, so nothing else is
+            // reported.
+            ("var $a = 300 - 100;", vec![literal("300")]),
+            ("var $a = 200 + 100;", vec![works_out("200 + 100", 300)]),
+            ("var $a = 0 - 1;", vec![works_out("0 - 1", -1)]),
+            ("var $a = (16 * 16) / 2;", vec![works_out("16 * 16", 256)]),
+            (
+                "let $a = 255; var $b = $a + 1;",
+                vec![works_out("$a + 1", 256)],
+            ),
+            ("var $x = 1; var $a = $x + 256;", vec![literal("256")]),
+            ("var $x = 1; var $b = $x < 1000;", vec![literal("1000")]),
+            (
+                "var $a = 256; var $b = 2 - 3;",
+                vec![literal("256"), works_out("2 - 3", -1)],
+            ),
+        ];
+        for (items, expected) in cases {
+            assert_eq!(errors(items, ""), expected, "{items}");
+        }
+        // Values worked out at run time are not checked here: AGI wraps
+        // them. An unevaluated operand is not checked either.
+        let (_, result) = folded(
+            "var $x = 255; var $y = $x + 255; var $z = 0 - $x; var $b = false && 300 > 1;",
+            "",
+        );
+        result.unwrap();
+    }
+
+    #[test]
+    fn parser_limits() {
+        // 256 operators, and `!` and parentheses as deep as the parser
+        // allows, folded and with errors at the bottom.
+        let sum = format!("var $a = 0{};", " + 1".repeat(255));
+        let (text, result) = folded(&sum, "");
+        assert_eq!(
+            describe(&text, &result.unwrap().globals[0].value),
+            format!("255 <- 0{}", " + 1".repeat(255))
+        );
+        let nots = format!("var $b = {}true{};", "!(".repeat(32), ")".repeat(32));
+        folded(&nots, "").1.unwrap();
+        let over = format!("var $a = 0{};", " + 1".repeat(256));
+        assert_eq!(errors(&over, "").len(), 1);
+        let deep = format!(
+            "var $x = 1; var $a = {}$x / 0{};",
+            "(".repeat(64),
+            ")".repeat(64)
+        );
+        assert_eq!(errors(&deep, "").len(), 1);
+    }
+
+    #[test]
+    fn conditional_limits() {
+        let items = "var $x = 1; var $y = 2; let $k = 3; let $z = $k - 3;";
+        let handler = |body: &str| format!("on enter {{ {body} }}");
+        // A handler's block and 63 `if` blocks are as deep as the parser
+        // allows, with a 256-operator expression of mutable bindings, which
+        // is not folded, at the bottom.
+        let long = format!("$x{}", " + $y * $k".repeat(128));
+        let nested = |innermost: &str| {
+            handler(&format!(
+                "{}{innermost}{}",
+                "if $x < $y {".repeat(63),
+                "}".repeat(63)
+            ))
+        };
+        let (text, result) = folded(items, &nested(&format!("$x = {long};")));
+        let mut stmts = &result.unwrap().rooms[0].on_enter;
+        for _ in 0..63 {
+            let [Stmt::If { branches, .. }] = &stmts[..] else {
+                panic!("expected an `if`");
+            };
+            stmts = &branches[0].body;
+        }
+        let [Stmt::Assign { value, .. }] = &stmts[..] else {
+            panic!("expected an assignment");
+        };
+        // `$k` is replaced by its value; the rest is left to run time.
+        assert_eq!(describe(&text, value), format!("? <- {long}"));
+        let Expr::Binary { rhs, .. } = value else {
+            panic!("expected an operator");
+        };
+        assert!(matches!(**rhs, Expr::Binary { ref rhs, .. } if matches!(**rhs, Expr::Int { .. })));
+
+        // An error at the bottom is reported once.
+        assert_eq!(errors(items, &nested("$x = 300;")).len(), 1);
+        assert_eq!(
+            errors(
+                items,
+                &nested(&format!("$x = $x{} / $z;", " + $y * $k".repeat(127)))
+            )
+            .len(),
+            1
+        );
+
+        // A flat chain of 10,000 branches, valid and with an error in each.
+        let chain = |body: &str| {
+            handler(&format!(
+                "{}{{ {body} }}",
+                format!("if $x == $y {{ {body} }} else ").repeat(10_000)
+            ))
+        };
+        let (_, result) = folded(items, &chain("$x = $x / ($k - 1) + $y;"));
+        let folded = result.unwrap();
+        let [
+            Stmt::If {
+                branches,
+                otherwise,
+            },
+        ] = &folded.rooms[0].on_enter[..]
+        else {
+            panic!("expected an `if`");
+        };
+        assert_eq!((branches.len(), otherwise.len()), (10_000, 1));
+        assert_eq!(errors(items, &chain("$x %= $k - 3;")).len(), 10_001);
+    }
+}

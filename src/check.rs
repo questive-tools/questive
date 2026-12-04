@@ -1347,6 +1347,7 @@ mod tests {
                         }),
                         rhs: Box::new(int("2", Span::new(38, 39))),
                         op_span: Span::new(36, 37),
+                        span: Span::new(29, 39),
                     },
                 },
             ]
@@ -1390,6 +1391,12 @@ mod tests {
             [Stmt::Assign { var: Var::Room(0), op: None, value: Expr::Binary { op: BinaryOp::Rem, lhs, .. }, .. }]
                 if matches!(**lhs, Expr::Binary { op: BinaryOp::Add, .. })
         ));
+        // Spans include parentheses inside the expression.
+        let [Stmt::Assign { value, .. }] = &branches[0].body[..] else {
+            unreachable!()
+        };
+        let span = value.span();
+        assert_eq!(&text[span.start..span.end], "($visits + 1) % 3");
         assert!(branches[1].body.is_empty());
         assert!(matches!(otherwise[..], [Stmt::Quit { .. }]));
     }
