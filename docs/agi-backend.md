@@ -230,7 +230,7 @@ Room transitions were checked the same way, on both interpreters:
 
 In the last game, before rooms without a picture drew the black picture, 2.936 left an image of `ego` behind in each room, where it stood when it left, as `NewRoom` does not erase objects. ScummVM did not.
 
-Standing still was checked in chapter 4 on both interpreters, comparing screenshots 0.6 seconds apart. When stopped with an arrow key, facing right or left, against the shoreline's block line, and against the bottom edge, which has no exit, the two screenshots were identical, with `ego` in its standing pose. While it walked, and after an arrow key started it again, they differed. Walking into the cove still worked.
+Standing still was checked in chapter 4 on both interpreters, comparing screenshots 0.6 seconds apart. When stopped with an arrow key, facing right or left, against the shoreline's block line, and against the bottom edge, which has no exit, the two screenshots were identical, with `ego` in its standing pose. While it walked, and after an arrow key started it again, they differed. Walking into the cove still worked. On the NuXT described in [Physical hardware](#physical-hardware), compiled from commit `6c7cafb`, `ego` also stood still in its standing pose when it stopped, and walked again when an arrow key was pressed.
 
 Test games, not part of the repository, with plain green and magenta pictures, checked these cases on both interpreters:
 
