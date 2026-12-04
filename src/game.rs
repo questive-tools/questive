@@ -70,6 +70,8 @@ pub struct Exit {
     /// Index into `rooms` of the room it leads to, which may be the same
     /// room.
     pub room: usize,
+    /// The exit's property name, where problems with it are reported.
+    pub span: Span,
 }
 
 /// A compass direction, naming an edge of a room: on AGI, north is the

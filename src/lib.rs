@@ -60,13 +60,9 @@ pub fn compile_source(
     let Some(game) = game else {
         return (None, report);
     };
-    match agi::compile_v2(&game) {
-        Ok(files) => (Some(files), report),
-        Err(diagnostics) => {
-            report.diagnostics.extend(diagnostics);
-            (None, report)
-        }
-    }
+    let (files, diagnostics) = agi::compile_v2(&game);
+    report.diagnostics.extend(diagnostics);
+    (files, report)
 }
 
 /// Reads resource files relative to the directory containing the source file

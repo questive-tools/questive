@@ -260,7 +260,7 @@ room cove {
 - Walking off an edge that has an exit is a transition to the named room: the room's picture is shown, `ego` is drawn, and the room's `on enter` handler runs, on every entry. An exit to the room itself is a real transition, a new visit to the room, as [Room bindings](#room-bindings) requires. At an edge without an exit, `ego` stops.
 - `ego` arrives at the opposite edge of the new room, keeping its position along the edge: leaving east two-thirds of the way down the screen arrives at the west edge, two-thirds of the way down. There is no syntax for arrival positions. If the arrival point is somewhere `ego` cannot stand, the target moves it to the nearest place it can.
 - `ego`'s `x` and `y` give its position only when the game starts, never on a transition.
-- Only the player's walking triggers an exit. There is no statement to move `ego` to another room yet.
+- Only the player's walking triggers an exit. There is no statement to move `ego` to another room yet, so for now an exit can only be taken if `ego` has a view. Exits are still valid without one, as they describe the world, and may be taken by other means later; `qvc` warns that the player cannot walk through them.
 
 Still open: exits that do not follow an edge, such as doors; exits that depend on the game's state; explicit arrival positions; and a statement to change rooms. The AGI details are in [agi-backend.md](agi-backend.md#moving-between-rooms).
 

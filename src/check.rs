@@ -115,6 +115,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
     for (index, room) in room_decls.iter().enumerate() {
         room_index.entry(room.name.name.as_str()).or_insert(index);
     }
+    let mut first_exit: Option<Span> = None;
     let rooms: Vec<Room> = room_decls
         .iter()
         .map(|room| {
@@ -153,10 +154,14 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                     continue;
                 };
                 match resolve(&property.value, name, Kind::Room, &names) {
-                    Ok(target) => exits.push(Exit {
-                        direction,
-                        room: room_index[target],
-                    }),
+                    Ok(target) => {
+                        first_exit.get_or_insert(property.name.span);
+                        exits.push(Exit {
+                            direction,
+                            room: room_index[target],
+                            span: property.name.span,
+                        });
+                    }
                     Err(diagnostic) => diagnostics.push(diagnostic.with_note(format!(
                         "`{name}` names the room `ego` goes to when it walks off the room's \
                          {} edge",
@@ -205,6 +210,20 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
             }
         })
         .collect();
+
+    // Exits are valid without a view for `ego`, but for now the player can
+    // only take them by walking `ego`, which needs one. Warn once.
+    if let (Some(span), None, Some(_)) = (first_exit, ego.view, ego.start) {
+        diagnostics.push(
+            Diagnostic::warning("`ego` has no view, so the player cannot walk it through exits")
+                .with_span(span)
+                .with_note(
+                    "exits are taken when the player walks `ego` off an edge of the room, \
+                     which needs `ego` to have a `view` and a starting position",
+                )
+                .with_note("this applies to every exit in the game"),
+        );
+    }
 
     // Warn about unused resources, in declaration order.
     let (mut next_picture, mut next_view) = (0, 0);
@@ -817,43 +836,63 @@ mod tests {
 
     #[test]
     fn room_exits() {
-        let game = check_text(
+        // Without a view for ego, with a warning (see below).
+        let (game, _) = check_files(
             "object ego { location = beach; }\n\
              room beach { east = cove; south = beach; }\n\
              room cove { west = beach; north = cove; }",
-        )
-        .unwrap();
+            &[],
+        );
+        let game = game.unwrap();
+        let exits = |room: &Room| -> Vec<(Direction, usize)> {
+            room.exits
+                .iter()
+                .map(|exit| (exit.direction, exit.room))
+                .collect()
+        };
         // In declaration order; an exit may lead back to the same room, and
         // may name a room declared later.
         assert_eq!(
-            game.rooms[0].exits,
-            [
-                Exit {
-                    direction: Direction::East,
-                    room: 1
-                },
-                Exit {
-                    direction: Direction::South,
-                    room: 0
-                },
-            ]
+            exits(&game.rooms[0]),
+            [(Direction::East, 1), (Direction::South, 0)]
         );
         assert_eq!(
-            game.rooms[1].exits,
-            [
-                Exit {
-                    direction: Direction::West,
-                    room: 0
-                },
-                Exit {
-                    direction: Direction::North,
-                    room: 1
-                },
-            ]
+            exits(&game.rooms[1]),
+            [(Direction::West, 0), (Direction::North, 1)]
         );
+        // Each is located at its property's name.
+        assert_eq!(game.rooms[0].exits[0].span, Span::new(46, 50));
         // Exits are optional.
         let game = check_text("object ego { location = r; } room r {}").unwrap();
         assert!(game.rooms[0].exits.is_empty());
+    }
+
+    #[test]
+    fn exits_without_a_view_for_ego_are_warned_about_once() {
+        let source = "object ego { location = r; }\n\
+                      room r { west = s; east = s; }\n\
+                      room s { west = r; }";
+        let (game, diagnostics) = check_files(source, &[]);
+        // The exits are still part of the game.
+        assert_eq!(game.unwrap().rooms[0].exits.len(), 2);
+        assert_eq!(diagnostics.len(), 1);
+        let warning = &diagnostics[0];
+        assert!(!warning.is_error());
+        assert_eq!(
+            warning.message,
+            "`ego` has no view, so the player cannot walk it through exits"
+        );
+        // At the first exit.
+        let at = source.find("west").unwrap();
+        assert_eq!(warning.span, Some(Span::new(at, at + 4)));
+        // With a view, there is nothing to warn about.
+        let (_, diagnostics) = check_files(
+            "object ego { location = r; view = v; x = 80; y = 140; }\n\
+             view v { file = \"v.agv\"; }\n\
+             room r { east = r; }",
+            &[("v.agv", b"v")],
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
     }
 
     #[test]

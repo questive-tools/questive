@@ -109,6 +109,47 @@ pub struct Resources {
     pub views: Vec<Vec<u8>>,
 }
 
+/// Warnings about features of `game` that its views keep from working on
+/// AGI, with `views` as for [`lower`].
+///
+/// The interpreter shows loop 0 of `ego`'s view whenever `ego` walks right.
+/// If its cels differ in width, `ego` cannot reach the right edge: when a
+/// wider cel would cross it, `SetCel` in Sierra's `VIEW.C` moves `ego` back
+/// and stops it moving that cycle, so `MoveObjs` never finds it at the
+/// edge, and an `east` exit cannot be taken.
+pub fn warnings(game: &Game, views: &[Option<view::Checked>]) -> Vec<Diagnostic> {
+    let Some((narrowest, widest)) = game
+        .ego_view
+        .and_then(|index| views[index])
+        .map(|view| view.loop_0_widths)
+    else {
+        return Vec::new();
+    };
+    let east = game
+        .rooms
+        .iter()
+        .flat_map(|room| &room.exits)
+        .find(|exit| exit.direction == Direction::East);
+    match east {
+        Some(exit) if narrowest != widest => vec![
+            Diagnostic::warning("`ego` cannot walk off the right edge of the screen on AGI")
+                .with_span(exit.span)
+                .with_label("so this exit cannot be taken")
+                .with_note(format!(
+                    "the cels of loop 0 of `ego`'s view, which the interpreter shows as `ego` \
+                     walks right, are from {narrowest} to {widest} pixels wide"
+                ))
+                .with_note(
+                    "when a wider cel would cross the right edge, the interpreter moves `ego` \
+                     back instead, so it never reaches the edge",
+                )
+                .with_note("give every cel of loop 0 the same width")
+                .with_note("this applies to every `east` exit in the game"),
+        ],
+        _ => Vec::new(),
+    }
+}
+
 /// Lowers a game to encoded resources. Pictures and views are validated
 /// separately, and may be invalid: `views` holds what was found checking
 /// each of `game.views`, or `None` for an invalid one, whose error has been
@@ -467,6 +508,14 @@ mod tests {
         Stmt::Print {
             text: text.to_string(),
             span: Span::new(start, start + text.len() + 2),
+        }
+    }
+
+    fn exit(direction: Direction, room: usize) -> Exit {
+        Exit {
+            direction,
+            room,
+            span: Span::new(0, 0),
         }
     }
 
@@ -897,27 +946,9 @@ mod tests {
     #[test]
     fn exits_go_to_their_rooms() {
         let mut beach = room("beach", vec![]);
-        beach.exits = vec![
-            Exit {
-                direction: Direction::East,
-                room: 1,
-            },
-            Exit {
-                direction: Direction::North,
-                room: 0,
-            },
-        ];
+        beach.exits = vec![exit(Direction::East, 1), exit(Direction::North, 0)];
         let mut cove = room("cove", vec![]);
-        cove.exits = vec![
-            Exit {
-                direction: Direction::West,
-                room: 0,
-            },
-            Exit {
-                direction: Direction::South,
-                room: 1,
-            },
-        ];
+        cove.exits = vec![exit(Direction::West, 0), exit(Direction::South, 1)];
         let game = Game {
             rooms: vec![beach, cove],
             pictures: Vec::new(),

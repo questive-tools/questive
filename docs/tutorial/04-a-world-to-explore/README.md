@@ -59,6 +59,8 @@ The directions are the edges of the screen: `east` is the right edge and `west` 
 
 `ego` arrives at the opposite edge of the new room, at the same height: leave the beach by the east edge low on the sand, and you come into the cove by its west edge, just as low. `x` and `y` say where `ego` stands only when the game starts.
 
+The player takes an exit by walking `ego` through it, so exits need `ego` to have a view. Without one they are still allowed, but `qvc` warns that the player cannot walk through them.
+
 Every time `ego` enters a room, the room's picture is shown, `ego` is drawn over it, and the room's `on enter` handler runs, so walking back to the beach describes it again.
 
 ## The cove
