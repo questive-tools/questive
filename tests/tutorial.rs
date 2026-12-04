@@ -237,6 +237,41 @@ fn ego_view_and_picture_are_packaged_unchanged() {
     assert_eq!(fs::read(out_dir.join("VIEWDIR")).unwrap().len(), 3);
 }
 
+/// The error shown in chapter 4's "Mistakes" section is what `qvc` reports.
+#[test]
+fn room_exit_mistake_matches_qvc() {
+    mistake_matches_qvc(
+        "04-a-world-to-explore",
+        "island.qv",
+        "    east = cove;",
+        "    east = cove_picture;",
+    );
+}
+
+/// Chapter 4's pictures were verified on Sierra's interpreter and ScummVM,
+/// so they must be packaged unchanged, in declaration order, and with no
+/// black picture, as both rooms have one.
+#[test]
+fn room_pictures_are_packaged_unchanged() {
+    let chapter = tutorial_dir().join("04-a-world-to-explore");
+    let out_dir = scratch("room-pictures");
+    let out = qvc(&chapter, &["island.qv", "-o", out_dir.to_str().unwrap()]);
+    assert!(out.status.success());
+    let beach = fs::read(chapter.join("art/beach.agp")).unwrap();
+    let cove = fs::read(chapter.join("art/cove.agp")).unwrap();
+    let mut pictures = beach;
+    pictures.extend([0x12, 0x34, 0]);
+    pictures.extend(u16::try_from(cove.len()).unwrap().to_le_bytes());
+    pictures.extend(&cove);
+    let volume = fs::read(out_dir.join("VOL.0")).unwrap();
+    let start = volume
+        .windows(pictures.len())
+        .position(|window| window == pictures.as_slice());
+    assert!(start.is_some());
+    assert_eq!(fs::read(out_dir.join("PICDIR")).unwrap().len(), 6);
+    assert_eq!(fs::read(out_dir.join("LOGDIR")).unwrap().len(), 9);
+}
+
 /// The tutorial's generated art matches the scripts that generate it.
 #[test]
 fn generated_art_is_up_to_date() {

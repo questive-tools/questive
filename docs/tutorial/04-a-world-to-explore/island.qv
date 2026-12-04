@@ -1,0 +1,38 @@
+// Chapter 4 of the tutorial: a second room, the cove east of the beach.
+
+object ego {
+    location = beach;
+    view = ego_view;
+    x = 80;
+    y = 140;
+}
+
+picture beach_picture {
+    file = "art/beach.agp";
+}
+
+picture cove_picture {
+    file = "art/cove.agp";
+}
+
+view ego_view {
+    file = "art/ego.agv";
+}
+
+room beach {
+    picture = beach_picture;
+    east = cove;
+
+    on enter {
+        print("You are on a sandy beach on Gull Island. Above you, the old lighthouse stands on its headland.");
+    }
+}
+
+room cove {
+    picture = cove_picture;
+    west = beach;
+
+    on enter {
+        print("You are in a sheltered cove below the headland. Steps climb the cliff, and a rock pool lies in the sand.");
+    }
+}

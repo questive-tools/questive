@@ -45,7 +45,7 @@ Compared with chapter 2, the game declares a view, gives `ego` that view and a s
 
 What the numbers mean belongs to the target. On AGI, the picture is 160 pixels wide and 168 high, `x` is the column of `ego`'s left edge, and `y` is the row of its feet. So `ego` starts on the sand between the boat and the rock. `qvc` checks that `ego` starts where the interpreter will really draw it: entirely on the screen, and below the horizon at row 36, above which the interpreter does not let `ego` stand.
 
-The position applies only when the game starts. A later chapter adds a second room and says where `ego` appears when it walks into one.
+The position applies only when the game starts. [Chapter 4](../04-a-world-to-explore/README.md) adds a second room and says where `ego` appears when it walks into one.
 
 `quit();` is gone. Chapter 2 had to end the game itself, because there was no other way out; now every game can be left with Alt+Z (see [Play it](#play-it)), so the beach stays on screen for you to explore.
 
