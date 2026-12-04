@@ -18,7 +18,8 @@
 //!     quit(0);                   // asks the player first
 //! }
 //! call.v(v0);                    // run the current room's logic
-//! return();
+//! ...                            // if ego has a view: show it standing
+//! return();                      // while it is not moving (see below)
 //! ```
 //!
 //! A room logic runs its `on enter` handler when the interpreter's new room
@@ -82,6 +83,19 @@ const STARTED_FLAG: u8 = 200;
 const PLACE_EGO_FLAG: u8 = 201;
 /// Holds the number of the picture being drawn.
 const PICTURE_VAR: u8 = 200;
+/// The direction `ego` is moving in, set by the interpreter from the
+/// arrow keys: 0 when it is not moving.
+const EGO_DIR_VAR: u8 = 6;
+/// `ego`'s position this cycle, and its position and direction last cycle.
+const EGO_X_VAR: u8 = 201;
+const EGO_Y_VAR: u8 = 202;
+const LAST_X_VAR: u8 = 203;
+const LAST_Y_VAR: u8 = 204;
+const LAST_DIR_VAR: u8 = 205;
+/// Set while `ego` is standing still.
+const STILL_FLAG: u8 = 202;
+/// The cel of each loop that shows `ego` standing.
+const STANDING_CEL: u8 = 0;
 /// The animated object showing `ego`.
 const EGO: u8 = 0;
 /// Set when the player presses Alt+Z.
@@ -109,14 +123,57 @@ pub struct Resources {
     pub views: Vec<Vec<u8>>,
 }
 
+/// Shows `ego` standing, rather than walking on the spot, while it is not
+/// moving.
+///
+/// The interpreter cycles an object's cels every cycle, whether or not it
+/// moves, so Sierra's games stop the cycling themselves (Space Quest II's
+/// logic 0 does the same tests). `ego` is still if it has no direction, or
+/// if neither its position nor its direction has changed since the last
+/// cycle, as when it walks into a block line or an edge without an exit.
+/// Comparing the direction too lets `ego` start walking again: in the cycle
+/// a key is pressed, its direction changes before it has moved. Then cel
+/// 0 of its loop is shown, which is the standing pose.
+///
+/// This runs after the room's logic, which has given `ego` its view: in the
+/// first cycle in a room, `set.cel` would fail before that.
+fn standing() -> Vec<Instr> {
+    let still = Instr::Set(STILL_FLAG);
+    vec![
+        Instr::GetPosn(EGO, EGO_X_VAR, EGO_Y_VAR),
+        Instr::Reset(STILL_FLAG),
+        Instr::If(Cond::EqualN(EGO_DIR_VAR, 0), vec![still.clone()]),
+        Instr::If(
+            Cond::All(vec![
+                Cond::EqualV(EGO_X_VAR, LAST_X_VAR),
+                Cond::EqualV(EGO_Y_VAR, LAST_Y_VAR),
+                Cond::EqualV(EGO_DIR_VAR, LAST_DIR_VAR),
+            ]),
+            vec![still],
+        ),
+        Instr::If(
+            Cond::IsSet(STILL_FLAG),
+            vec![Instr::StopCycling(EGO), Instr::SetCel(EGO, STANDING_CEL)],
+        ),
+        Instr::If(
+            Cond::Not(Box::new(Cond::IsSet(STILL_FLAG))),
+            vec![Instr::StartCycling(EGO)],
+        ),
+        Instr::AssignV(LAST_X_VAR, EGO_X_VAR),
+        Instr::AssignV(LAST_Y_VAR, EGO_Y_VAR),
+        Instr::AssignV(LAST_DIR_VAR, EGO_DIR_VAR),
+    ]
+}
+
 /// Warnings about features of `game` that its views keep from working on
 /// AGI, with `views` as for [`lower`].
 ///
 /// The interpreter shows loop 0 of `ego`'s view whenever `ego` walks right.
-/// If its cels differ in width, `ego` cannot reach the right edge: when a
-/// wider cel would cross it, `SetCel` in Sierra's `VIEW.C` moves `ego` back
-/// and stops it moving that cycle, so `MoveObjs` never finds it at the
-/// edge, and an `east` exit cannot be taken.
+/// If its cels differ in width, `ego` may never reach the right edge: when
+/// a wider cel would cross it, `SetCel` in Sierra's `VIEW.C` moves `ego`
+/// back and stops it moving that cycle, so `MoveObjs` does not find it at
+/// the edge. Whether [`standing`] then lets it reach the edge depends on
+/// the order of the cels, so an `east` exit may never be taken.
 pub fn warnings(game: &Game, views: &[Option<view::Checked>]) -> Vec<Diagnostic> {
     let Some((narrowest, widest)) = game
         .ego_view
@@ -132,19 +189,22 @@ pub fn warnings(game: &Game, views: &[Option<view::Checked>]) -> Vec<Diagnostic>
         .find(|exit| exit.direction == Direction::East);
     match east {
         Some(exit) if narrowest != widest => vec![
-            Diagnostic::warning("`ego` cannot walk off the right edge of the screen on AGI")
-                .with_span(exit.span)
-                .with_label("so this exit cannot be taken")
-                .with_note(format!(
-                    "the cels of loop 0 of `ego`'s view, which the interpreter shows as `ego` \
+            Diagnostic::warning(
+                "`ego` may be unable to walk off the right edge of the screen on AGI",
+            )
+            .with_span(exit.span)
+            .with_label("so this exit may never be taken")
+            .with_note(format!(
+                "the cels of loop 0 of `ego`'s view, which the interpreter shows as `ego` \
                      walks right, are from {narrowest} to {widest} pixels wide"
-                ))
-                .with_note(
-                    "when a wider cel would cross the right edge, the interpreter moves `ego` \
-                     back instead, so it never reaches the edge",
-                )
-                .with_note("give every cel of loop 0 the same width")
-                .with_note("this applies to every `east` exit in the game"),
+            ))
+            .with_note(
+                "when a wider cel would cross the right edge, the interpreter moves `ego` \
+                     back instead; whether `ego` still reaches the edge depends on the order \
+                     of the cels",
+            )
+            .with_note("give every cel of loop 0 the same width")
+            .with_note("this applies to every `east` exit in the game"),
         ],
         _ => Vec::new(),
     }
@@ -192,12 +252,15 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         new_game.push(Instr::Set(PLACE_EGO_FLAG));
     }
     new_game.push(Instr::NewRoom(start));
-    let main = [
+    let mut main = vec![
         Instr::If(Cond::Not(Box::new(Cond::IsSet(STARTED_FLAG))), new_game),
         Instr::If(Cond::Controller(QUIT_CONTROLLER), vec![Instr::Quit(0)]),
         Instr::CallV(ROOM_VAR),
-        Instr::Return,
     ];
+    if ego.is_some() {
+        main.extend(standing());
+    }
+    main.push(Instr::Return);
     let mut logics = vec![logic::resource(&logic::encode(&main).unwrap(), &[]).unwrap()];
 
     // Only rooms use pictures, so there are at most as many as rooms.
@@ -663,6 +726,22 @@ mod tests {
                 0xFF, 0x0C,
             ]
         );
+        // After the room's logic, ego is shown standing while it is still.
+        assert_eq!(
+            &main[28..],
+            [
+                0x17, 0, // call.v(v0)
+                0x27, 0, 201, 202, // get.posn(o0, v201, v202)
+                0x0D, 202, // reset(f202)
+                0xFF, 0x01, 6, 0, 0xFF, 2, 0, 0x0C, 202, // no direction
+                0xFF, 0x02, 201, 203, 0x02, 202, 204, 0x02, 6, 205, 0xFF, 2, 0, 0x0C,
+                202, // unchanged since last cycle
+                0xFF, 0x07, 202, 0xFF, 5, 0, 0x46, 0, 0x2F, 0, 0, // stop, cel 0
+                0xFF, 0xFD, 0x07, 202, 0xFF, 2, 0, 0x47, 0, // otherwise start
+                0x04, 203, 201, 0x04, 204, 202, 0x04, 205, 6, // remember
+                0x00,
+            ]
+        );
         let ego = [
             0x21, 0, 0x1E, 0, 0x29, 0, 0, //
             0xFF, 0x07, 201, 0xFF, 6, 0, 0x0D, 201, 0x25, 0, 80, 140, //
@@ -923,6 +1002,9 @@ mod tests {
         assert!(resources.pictures.is_empty());
         let (code, _) = decode(&resources.logics[1]);
         assert_eq!(code, [0xFF, 0x07, 5, 0xFF, 0, 0, 0x00]);
+        // Without a view for ego, logic 0 has nothing to animate.
+        let (main, _) = decode(&resources.logics[0]);
+        assert_eq!(&main[main.len() - 3..], [0x17, 0, 0x00]);
         // With ego, the black picture is drawn and shown, so that ego is
         // shown, and is not left behind in the picture buffer from the last
         // room.

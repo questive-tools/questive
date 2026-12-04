@@ -61,6 +61,8 @@ python3 art/ego.py --preview ego.png
 
 Views are usually drawn with an editor such as [WinAGI](https://github.com/AGKorson/WinAGI-GDS) or [Qt AGI Studio](https://github.com/Deledrius/agistudio) and exported as a raw view resource, which WinAGI calls an `.agv` file and AGI Studio `VIEW.NNN`. As with pictures, `qvc` checks the file and packages it unchanged.
 
+Cel 0 of each loop is `ego` standing, with its legs together. The interpreter animates the loop while `ego` walks, and when it stops, the game shows cel 0, so it stands rather than walking on the spot. The AGI view format gives cel 0 no special meaning: treating it as the standing pose is a convention of `qvc`, so a view for `ego` should draw it standing in cel 0 of each loop.
+
 Walking left is walking right seen in a mirror, so the left loop stores no cels of its own: it shares the right loop's cels, marked as mirrored. The interpreter turns a mirrored cel around in place, in the bytes it occupies, each time `ego` changes between the two loops. A turned-around cel can need more bytes than the original, so a mirrored cel must leave room for that. `ego.py` works out how much, and `qvc` checks it, rejecting a view that does not leave enough. AGI editors that support mirroring do this for you.
 
 ## Priority and control lines
@@ -102,7 +104,7 @@ or copy the interpreter files of an AGI 2 game you own into `island` and run `SI
 
 The beach appears with `ego` standing on the sand, and the message window over it. Press Enter to close it.
 
-Press an arrow key, and `ego` walks that way, facing the way it goes, until you press the same key again, press another arrow key, or it reaches something it cannot cross: the shoreline, the boat, the foot of the rock or the edge of the screen. Walk up the beach and then along behind the rock, and only `ego`'s head shows over it. Walk along in front of it, lower down the screen, and `ego` is drawn over the rock.
+Press an arrow key, and `ego` walks that way, facing the way it goes, until you press the same key again, press another arrow key, or it reaches something it cannot cross: the shoreline, the boat, the foot of the rock or the edge of the screen. When it stops, it stands still, still facing the same way. Walk up the beach and then along behind the rock, and only `ego`'s head shows over it. Walk along in front of it, lower down the screen, and `ego` is drawn over the rock.
 
 Press Alt+Z to leave. The interpreter asks first: Enter quits, and Esc takes you back to the beach.
 

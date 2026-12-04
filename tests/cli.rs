@@ -695,13 +695,13 @@ fn east_exits_warn_when_ego_cannot_reach_the_right_edge() {
     assert_eq!(
         stderr(&out),
         "\
-warning: `ego` cannot walk off the right edge of the screen on AGI
+warning: `ego` may be unable to walk off the right edge of the screen on AGI
   --> game.qv:13:5
    |
 13 |     east = beach;
-   |     ^^^^ so this exit cannot be taken
+   |     ^^^^ so this exit may never be taken
   = note: the cels of loop 0 of `ego`'s view, which the interpreter shows as `ego` walks right, are from 1 to 2 pixels wide
-  = note: when a wider cel would cross the right edge, the interpreter moves `ego` back instead, so it never reaches the edge
+  = note: when a wider cel would cross the right edge, the interpreter moves `ego` back instead; whether `ego` still reaches the edge depends on the order of the cels
   = note: give every cel of loop 0 the same width
   = note: this applies to every `east` exit in the game
 "
