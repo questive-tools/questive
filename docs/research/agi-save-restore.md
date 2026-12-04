@@ -25,4 +25,4 @@ The maintainer ran a test floppy on the NuXT described in [agi-backend.md](../ag
 
 ## Save file names
 
-Questive games do not yet set a game ID, so 2.936 names their saves `SG.1`, `SG.2` and so on, and ScummVM files them all under the same target. Two Questive games in one directory would share saves. This is separate work.
+Questive games do not yet set a game ID, so 2.936 names their saves `SG.1`, `SG.2` and so on. Two Questive games saving to the same directory would share saves. A game cannot simply set its own ID, because 2.936 quits when `set.game.id` gives an ID other than the one built into the interpreter. ScummVM keeps saves for each game it has been given separately, so it probably avoids the clash, but this has not been checked. This is tracked in #39.
