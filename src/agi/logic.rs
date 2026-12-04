@@ -19,10 +19,34 @@ pub enum Instr {
     AssignN(u8, u8),
     /// `assignv(vN, vM)`: copies variable M to variable N.
     AssignV(u8, u8),
+    /// `addn(vN, VALUE)`: adds VALUE to variable N, wrapping modulo 256.
+    AddN(u8, u8),
+    /// `addv(vN, vM)`: adds variable M to variable N, wrapping modulo 256.
+    AddV(u8, u8),
+    /// `subn(vN, VALUE)`: subtracts VALUE from variable N, wrapping modulo
+    /// 256.
+    SubN(u8, u8),
+    /// `subv(vN, vM)`: subtracts variable M from variable N, wrapping
+    /// modulo 256.
+    SubV(u8, u8),
+    /// `mul.n(vN, VALUE)`: multiplies variable N by VALUE, wrapping modulo
+    /// 256.
+    MulN(u8, u8),
+    /// `mul.v(vN, vM)`: multiplies variable N by variable M, wrapping
+    /// modulo 256.
+    MulV(u8, u8),
+    /// `div.n(vN, VALUE)`: divides variable N by VALUE, rounding down.
+    /// VALUE must not be 0.
+    DivN(u8, u8),
+    /// `div.v(vN, vM)`: divides variable N by variable M, rounding down.
+    /// Variable M must not be 0.
+    DivV(u8, u8),
     /// `set(fN)`
     Set(u8),
     /// `reset(fN)`
     Reset(u8),
+    /// `toggle(fN)`
+    Toggle(u8),
     /// `new.room(N)`: switches to room N, ending the current cycle.
     NewRoom(u8),
     /// `call.v(vN)`: runs the logic numbered by variable N.
@@ -80,6 +104,14 @@ pub enum Cond {
     EqualN(u8, u8),
     /// `equalv(vN, vM)`
     EqualV(u8, u8),
+    /// `lessn(vN, VALUE)`
+    LessN(u8, u8),
+    /// `lessv(vN, vM)`
+    LessV(u8, u8),
+    /// `greatern(vN, VALUE)`
+    GreaterN(u8, u8),
+    /// `greaterv(vN, vM)`
+    GreaterV(u8, u8),
     /// `isset(fN)`
     IsSet(u8),
     /// `controller(cN)`: whether controller N was set this cycle.
@@ -102,8 +134,17 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
             Instr::Return => out.push(0x00),
             Instr::AssignN(var, value) => out.extend([0x03, *var, *value]),
             Instr::AssignV(var, from) => out.extend([0x04, *var, *from]),
+            Instr::AddN(var, value) => out.extend([0x05, *var, *value]),
+            Instr::AddV(var, other) => out.extend([0x06, *var, *other]),
+            Instr::SubN(var, value) => out.extend([0x07, *var, *value]),
+            Instr::SubV(var, other) => out.extend([0x08, *var, *other]),
+            Instr::MulN(var, value) => out.extend([0xA5, *var, *value]),
+            Instr::MulV(var, other) => out.extend([0xA6, *var, *other]),
+            Instr::DivN(var, value) => out.extend([0xA7, *var, *value]),
+            Instr::DivV(var, other) => out.extend([0xA8, *var, *other]),
             Instr::Set(flag) => out.extend([0x0C, *flag]),
             Instr::Reset(flag) => out.extend([0x0D, *flag]),
+            Instr::Toggle(flag) => out.extend([0x0E, *flag]),
             Instr::NewRoom(room) => out.extend([0x12, *room]),
             Instr::CallV(var) => out.extend([0x17, *var]),
             Instr::LoadPic(var) => out.extend([0x18, *var]),
@@ -142,6 +183,10 @@ fn encode_cond(cond: &Cond, out: &mut Vec<u8>) {
     match cond {
         Cond::EqualN(var, value) => out.extend([0x01, *var, *value]),
         Cond::EqualV(var, other) => out.extend([0x02, *var, *other]),
+        Cond::LessN(var, value) => out.extend([0x03, *var, *value]),
+        Cond::LessV(var, other) => out.extend([0x04, *var, *other]),
+        Cond::GreaterN(var, value) => out.extend([0x05, *var, *value]),
+        Cond::GreaterV(var, other) => out.extend([0x06, *var, *other]),
         Cond::IsSet(flag) => out.extend([0x07, *flag]),
         Cond::Controller(controller) => out.extend([0x0C, *controller]),
         Cond::Not(inner) => {
@@ -274,6 +319,39 @@ mod tests {
                 0x27, 0, 201, 202, 0x04, 203, 201, //
                 0xFF, 0x02, 201, 203, 0x01, 6, 0, 0xFF, 5, 0, 0x46, 0, 0x2F, 0, 0, //
                 0x47, 0,
+            ]
+        );
+    }
+
+    #[test]
+    fn arithmetic_and_comparisons() {
+        let code = [
+            Instr::AddN(40, 1),
+            Instr::AddV(40, 41),
+            Instr::SubN(40, 2),
+            Instr::SubV(40, 41),
+            Instr::MulN(40, 3),
+            Instr::MulV(40, 41),
+            Instr::DivN(40, 4),
+            Instr::DivV(40, 41),
+            Instr::Toggle(40),
+            Instr::If(
+                Cond::All(vec![
+                    Cond::LessN(40, 5),
+                    Cond::LessV(40, 41),
+                    Cond::GreaterN(40, 6),
+                    Cond::GreaterV(40, 41),
+                ]),
+                vec![],
+            ),
+        ];
+        assert_eq!(
+            encode(&code).unwrap(),
+            [
+                0x05, 40, 1, 0x06, 40, 41, 0x07, 40, 2, 0x08, 40, 41, //
+                0xA5, 40, 3, 0xA6, 40, 41, 0xA7, 40, 4, 0xA8, 40, 41, //
+                0x0E, 40, //
+                0xFF, 0x03, 40, 5, 0x04, 40, 41, 0x05, 40, 6, 0x06, 40, 41, 0xFF, 0, 0,
             ]
         );
     }
