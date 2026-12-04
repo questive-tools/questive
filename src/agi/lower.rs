@@ -415,6 +415,7 @@ mod tests {
             name: name.to_string(),
             span: Span::new(0, 0),
             picture: None,
+            exits: Vec::new(),
             on_enter,
         }
     }

@@ -56,8 +56,51 @@ pub struct Room {
     pub span: Span,
     /// Index into `pictures` of the picture shown when the room is entered.
     pub picture: Option<usize>,
+    /// Where `ego` goes when it walks off each edge of the room that has an
+    /// exit, in declaration order.
+    pub exits: Vec<Exit>,
     /// Statements of the `on enter` handler, in order.
     pub on_enter: Vec<Stmt>,
+}
+
+/// An exit from a room over one of its edges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Exit {
+    pub direction: Direction,
+    /// Index into `rooms` of the room it leads to, which may be the same
+    /// room.
+    pub room: usize,
+}
+
+/// A compass direction, naming an edge of a room: on AGI, north is the
+/// horizon, south the bottom of the screen, east the right and west the
+/// left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    // In the order of `ALL`.
+    North,
+    South,
+    East,
+    West,
+}
+
+impl Direction {
+    pub const ALL: [Direction; 4] = [
+        Direction::North,
+        Direction::South,
+        Direction::East,
+        Direction::West,
+    ];
+
+    /// The name of the room property giving the exit in this direction.
+    pub fn name(self) -> &'static str {
+        match self {
+            Direction::North => "north",
+            Direction::South => "south",
+            Direction::East => "east",
+            Direction::West => "west",
+        }
+    }
 }
 
 /// An imported resource: a picture or a view.
