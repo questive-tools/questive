@@ -9,6 +9,7 @@ pub mod agi;
 pub mod ast;
 pub mod check;
 pub mod diagnostic;
+pub mod fold;
 pub mod game;
 pub mod lexer;
 pub mod output;

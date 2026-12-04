@@ -55,6 +55,7 @@
 //! ```
 
 use crate::diagnostic::Diagnostic;
+use crate::fold;
 use crate::game::{Direction, Game, Position, Stmt};
 use crate::source::Span;
 
@@ -210,6 +211,12 @@ pub fn warnings(game: &Game, views: &[Option<view::Checked>]) -> Vec<Diagnostic>
     }
 }
 
+/// AGI's integers: the interpreter's unsigned 8-bit variables.
+const LIMITS: fold::Limits = fold::Limits {
+    max: 255,
+    target: "AGI",
+};
+
 /// Reports the first variable and the first `if` statement, which the AGI
 /// backend does not support yet.
 fn unsupported(game: &Game) -> Vec<Diagnostic> {
@@ -256,6 +263,9 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                 .with_note(format!("AGI supports at most {MAX_LOGIC} rooms")),
         );
         return Err(diagnostics);
+    }
+    if let Err(errors) = fold::fold(game, LIMITS) {
+        diagnostics.extend(errors);
     }
     diagnostics.extend(unsupported(game));
 
