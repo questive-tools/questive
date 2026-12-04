@@ -116,7 +116,9 @@ pub enum Cond {
     IsSet(u8),
     /// `controller(cN)`: whether controller N was set this cycle.
     Controller(u8),
-    /// `!COND`: COND must be a single test, not [`Cond::All`].
+    /// `!COND`: COND must be a single test, not [`Cond::All`] or another
+    /// [`Cond::Not`]. How Sierra's interpreter treats consecutive `!`
+    /// markers has not been established.
     Not(Box<Cond>),
     /// `COND && COND && ...`
     All(Vec<Cond>),
@@ -190,7 +192,10 @@ fn encode_cond(cond: &Cond, out: &mut Vec<u8>) {
         Cond::IsSet(flag) => out.extend([0x07, *flag]),
         Cond::Controller(controller) => out.extend([0x0C, *controller]),
         Cond::Not(inner) => {
-            assert!(!matches!(**inner, Cond::All(_)), "`!` applies to one test");
+            assert!(
+                !matches!(**inner, Cond::All(_) | Cond::Not(_)),
+                "`!` applies to one test"
+            );
             out.push(0xFD);
             encode_cond(inner, out);
         }

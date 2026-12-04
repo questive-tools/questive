@@ -267,6 +267,7 @@ Bindings and expressions were checked with a test game, not part of the reposito
 - `!` and `==` on booleans, and an `else if` chain;
 - a room binding initialized before `on enter`, and a global binding initialized with a division by a variable;
 - `($a + 3) * ($seven - 5) % 4`.
+- runs of two to five `!` on a boolean binding, and `!!` and `!!!` on comparisons. The compiler leaves at most one `!` marker (`0xFD`) on each test, since how Sierra's interpreter treats consecutive markers has not been established; they were not tested.
 
 Both showed only "ALL PASS". The room then divides by a variable holding 0: both showed `Questive runtime error: division by zero.`, and pressing Enter returned to DOS or closed ScummVM, without the message after the division.
 

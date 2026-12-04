@@ -505,6 +505,8 @@ impl<'a> Code<'a> {
             },
             Expr::Not { operand, .. } => match self.test(operand)? {
                 Cond::All(_) => None,
+                // `!!A` is `A`, so a run of `!` leaves at most one.
+                Cond::Not(inner) => Some(*inner),
                 cond => Some(Cond::Not(Box::new(cond))),
             },
             Expr::Binary {
@@ -1046,6 +1048,41 @@ mod tests {
                 Instr::If(not(Cond::IsSet(34)), vec![Instr::AssignN(32, 3)]),
             ]
         );
+    }
+
+    #[test]
+    fn negation_runs() {
+        let body = |cond| vec![Instr::If(cond, vec![Instr::Quit(1)])];
+        let cases = [
+            ("!$b", body(not(Cond::IsSet(32)))),
+            ("!!$b", body(Cond::IsSet(32))),
+            ("!!!$b", body(not(Cond::IsSet(32)))),
+            ("!!!!$b", body(Cond::IsSet(32))),
+            ("!($x >= 3)", body(Cond::LessN(32, 3))),
+            ("!!($x >= 3)", body(not(Cond::LessN(32, 3)))),
+            (
+                "!!$b && !!!($y != $z)",
+                body(Cond::All(vec![Cond::IsSet(32), Cond::EqualV(33, 34)])),
+            ),
+        ];
+        for (cond, expected) in cases {
+            let code = handler(&format!("if {cond} {{ quit(); }}"));
+            assert_eq!(code, expected, "{cond}");
+            // At most one `!` marker (0xFD) in a row.
+            let bytes = crate::agi::logic::encode(&code).unwrap();
+            assert!(!bytes.windows(2).any(|w| w == [0xFD, 0xFD]), "{cond}");
+        }
+        assert_eq!(
+            crate::agi::logic::encode(&handler("if !!!$b { quit(); }")).unwrap(),
+            [0xFF, 0xFD, 0x07, 32, 0xFF, 2, 0, 0x86, 1]
+        );
+        // Each run gives the right value.
+        for b in [false, true] {
+            for (cond, value) in [("!!$b", b), ("!!!$b", !b), ("!!!!!$b", !b)] {
+                let (x, _, _) = evaluate(&format!("if {cond} {{ $x = 1; }}"), [0; 3], [b, false]);
+                assert_eq!(x == 1, value, "{cond} with {b}");
+            }
+        }
     }
 
     #[test]
