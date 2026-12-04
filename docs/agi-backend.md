@@ -218,7 +218,7 @@ Test games, not part of the repository, with plain green and magenta pictures, c
 The tutorial games, compiled from commit `ccbdf8e`, were run on interpreter 2.936 on:
 
 - a NuXT with an NEC V20 at about 10 MHz and 640 KB of RAM;
-- a Trident TVGA9000i VGA card, with the board's own VGA disabled;
+- a Trident TVGA9000i VGA card, with the board's own VGA disabled, and an IBM ThinkVision 6737-P6N monitor;
 - MS-DOS 6.22;
 - the games and the interpreter files on a 1.44 MB floppy image, served by a floppy drive emulator as drive A:, with each game started by `SIERRA` in its directory.
 
