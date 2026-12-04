@@ -24,7 +24,8 @@
 //! primary    = STRING | INT | "true" | "false" | IDENT | VAR | "(" expr ")"
 //! ```
 //!
-//! Keywords are identifiers recognized by position. Binary operators
+//! Keywords are identifiers recognized by position, except `true` and
+//! `false`, which are reserved and never names. Binary operators
 //! associate to the left. Parsing stops at the first syntax error.
 
 use crate::ast::{
@@ -53,6 +54,9 @@ struct Parser<'a> {
 
 /// Declarations from the design that are not implemented yet.
 const UNSUPPORTED_DECLARATIONS: &[&str] = &["area", "class", "import", "verb"];
+
+/// Words that are never names. Other keywords are recognized by position.
+const RESERVED: &[&str] = &["false", "true"];
 
 /// Binary operators by precedence, from lowest to highest.
 const PRECEDENCE: &[&[(TokenKind, BinaryOp)]] = &[
@@ -137,8 +141,17 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// A name. `true` and `false` are reserved, so they are never names.
     fn ident(&mut self, expected: &str) -> Result<Ident, Diagnostic> {
         let token = self.expect(TokenKind::Ident, expected)?;
+        let word = self.text(token);
+        if RESERVED.contains(&word) {
+            return Err(Diagnostic::error(format!(
+                "`{word}` is reserved and cannot be used as a name"
+            ))
+            .with_span(token.span)
+            .with_note("`true` and `false` are the boolean values"));
+        }
         Ok(Ident {
             name: self.text(token).to_string(),
             span: token.span,
@@ -464,20 +477,14 @@ impl<'a> Parser<'a> {
                     span: token.span,
                 })
             }
-            TokenKind::Ident => {
-                let ident = self.ident("a name")?;
-                Ok(match ident.name.as_str() {
-                    "true" => Expr::Bool {
-                        value: true,
-                        span: ident.span,
-                    },
-                    "false" => Expr::Bool {
-                        value: false,
-                        span: ident.span,
-                    },
-                    _ => Expr::Name(ident),
+            TokenKind::Ident if RESERVED.contains(&self.text(token)) => {
+                self.bump();
+                Ok(Expr::Bool {
+                    value: self.text(token) == "true",
+                    span: token.span,
                 })
             }
+            TokenKind::Ident => Ok(Expr::Name(self.ident("a name")?)),
             TokenKind::Var => {
                 self.bump();
                 Ok(Expr::Var(Ident {
@@ -960,6 +967,52 @@ mod tests {
         assert_eq!(
             notes(&handler("else {}")),
             ["`else` must follow the closing `}` of an `if`"]
+        );
+    }
+
+    #[test]
+    fn reserved_words() {
+        let cases = [
+            ("room true {}", "true", 5),
+            ("object false {}", "false", 7),
+            ("picture true {}", "true", 8),
+            ("view false {}", "false", 5),
+            ("room r { true = 1; }", "true", 9),
+            ("object o { false = 1; }", "false", 11),
+            ("room r { on true {} }", "true", 12),
+            ("room r { on enter { false(); } }", "false", 20),
+        ];
+        for (text, word, start) in cases {
+            let error = parse_text(text).unwrap_err();
+            assert_eq!(
+                error.message,
+                format!("`{word}` is reserved and cannot be used as a name"),
+                "{text}"
+            );
+            assert_eq!(
+                error.span,
+                Some(Span::new(start, start + word.len())),
+                "{text}"
+            );
+            assert_eq!(
+                error.notes[0].message,
+                "`true` and `false` are the boolean values"
+            );
+        }
+
+        // With the sigil, they are ordinary variable names.
+        let text = "var $true = false; room r { let $false = true; on enter { $true = $false; } }";
+        let program = parse_text(text).unwrap();
+        let Item::Binding(binding) = &program.items[0] else {
+            panic!("expected a binding");
+        };
+        assert_eq!(binding.name, ident("$true", 4));
+        assert_eq!(
+            binding.value,
+            Expr::Bool {
+                value: false,
+                span: Span::new(12, 17)
+            }
         );
     }
 
