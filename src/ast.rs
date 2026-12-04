@@ -94,23 +94,24 @@ pub struct Assign {
     pub value: Expr,
 }
 
-/// `if CONDITION { ... }`, optionally followed by `else if ...` or
-/// `else { ... }`.
+/// `if CONDITION { ... }`, then any number of `else if CONDITION { ... }`,
+/// then optionally `else { ... }`. The chain is a list, not nested, so a long
+/// chain does not make the tree deep.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct If {
+    /// The `if` branch, then each `else if` branch, in order.
+    pub branches: Vec<Branch>,
+    /// The body of the final `else`, if any.
+    pub otherwise: Option<Vec<Stmt>>,
+}
+
+/// One `if CONDITION { ... }` of an [`If`] chain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Branch {
     /// The `if` keyword.
     pub keyword: Span,
     pub condition: Expr,
-    pub then: Vec<Stmt>,
-    pub otherwise: Option<Else>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Else {
-    /// `else { ... }`
-    Block(Vec<Stmt>),
-    /// `else if ...`
-    If(Box<If>),
+    pub body: Vec<Stmt>,
 }
 
 /// A function call statement: `NAME(ARGUMENT, ...);`

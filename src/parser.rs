@@ -29,7 +29,7 @@
 //! associate to the left. Parsing stops at the first syntax error.
 
 use crate::ast::{
-    Assign, BinaryOp, Binding, Call, Else, Expr, Handler, Ident, If, Item, ObjectDecl, Program,
+    Assign, BinaryOp, Binding, Branch, Call, Expr, Handler, Ident, If, Item, ObjectDecl, Program,
     Property, ResourceDecl, RoomDecl, Stmt,
 };
 use crate::diagnostic::Diagnostic;
@@ -370,25 +370,30 @@ impl<'a> Parser<'a> {
     }
 
     fn if_stmt(&mut self) -> Result<If, Diagnostic> {
-        let keyword = self.bump().span;
-        let condition = self.expr()?;
-        let then = self.block()?;
-        let otherwise = if self.at_keyword("else") {
-            self.bump();
-            if self.at_keyword("if") {
-                Some(Else::If(Box::new(self.if_stmt()?)))
-            } else {
-                Some(Else::Block(self.block()?))
+        let mut branches = Vec::new();
+        loop {
+            let keyword = self.bump().span;
+            let condition = self.expr()?;
+            let body = self.block()?;
+            branches.push(Branch {
+                keyword,
+                condition,
+                body,
+            });
+            if !self.at_keyword("else") {
+                return Ok(If {
+                    branches,
+                    otherwise: None,
+                });
             }
-        } else {
-            None
-        };
-        Ok(If {
-            keyword,
-            condition,
-            then,
-            otherwise,
-        })
+            self.bump();
+            if !self.at_keyword("if") {
+                return Ok(If {
+                    branches,
+                    otherwise: Some(self.block()?),
+                });
+            }
+        }
     }
 
     fn call(&mut self) -> Result<Call, Diagnostic> {
@@ -856,26 +861,49 @@ mod tests {
         };
         assert_eq!(&text[assign.op_span.start..assign.op_span.end], "+=");
 
-        let Stmt::If(first) = &body[6] else {
+        let Stmt::If(chain) = &body[6] else {
             panic!("expected an `if`");
+        };
+        let [first, second] = &chain.branches[..] else {
+            panic!("expected two branches");
         };
         assert_eq!(&text[first.keyword.start..first.keyword.end], "if");
         assert_eq!(show(&first.condition), "($a == 1)");
-        assert_eq!(first.then.len(), 1);
-        let Some(Else::If(second)) = &first.otherwise else {
-            panic!("expected `else if`");
-        };
+        assert_eq!(first.body.len(), 1);
+        assert_eq!(&text[second.keyword.start..second.keyword.end], "if");
         assert_eq!(show(&second.condition), "!$b");
-        assert!(second.then.is_empty());
-        let Some(Else::Block(last)) = &second.otherwise else {
+        assert!(second.body.is_empty());
+        let Some(last) = &chain.otherwise else {
             panic!("expected `else`");
         };
         assert_eq!(call(&last[0]).callee.name, "quit");
         let Stmt::If(plain) = &body[7] else {
             panic!("expected an `if`");
         };
+        assert_eq!(plain.branches.len(), 1);
         assert!(plain.otherwise.is_none());
         assert_eq!(body.len(), 8);
+    }
+
+    #[test]
+    fn long_else_if_chains() {
+        let chain = "if $a == 1 {} else ".repeat(10_000);
+        let text = format!("room r {{ on enter {{ {chain}{{}} }} }}");
+        let program = parse_text(&text).unwrap();
+        let Item::Room(room) = &program.items[0] else {
+            panic!("expected a room");
+        };
+        let Stmt::If(stmt) = &room.handlers[0].body[0] else {
+            panic!("expected an `if`");
+        };
+        assert_eq!(stmt.branches.len(), 10_000);
+        assert!(stmt.otherwise.is_some());
+
+        let text = format!("room r {{ on enter {{ {chain} }} }}");
+        assert_eq!(
+            parse_text(&text).unwrap_err().message,
+            "expected `{`, found `}`"
+        );
     }
 
     #[test]

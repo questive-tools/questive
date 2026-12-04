@@ -620,7 +620,7 @@ fn statement(stmt: &ast::Stmt, diagnostics: &mut Vec<Diagnostic>) -> Option<Stmt
             None
         }
         ast::Stmt::If(stmt) => {
-            diagnostics.push(unsupported("`if` statements", stmt.keyword));
+            diagnostics.push(unsupported("`if` statements", stmt.branches[0].keyword));
             None
         }
     }
