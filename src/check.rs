@@ -1549,6 +1549,75 @@ mod tests {
         );
     }
 
+    #[test]
+    fn parser_limits() {
+        // The parser allows 256 binary operators in an expression, and 64
+        // levels of blocks, parentheses and `!`, including the handler's
+        // block.
+        let handler = |body: &str| {
+            game(
+                "var $n = 1; var $b = true;",
+                &format!("on enter {{ {body} }}"),
+            )
+        };
+        let sum = format!("$n = 1{};", " + $n".repeat(256));
+        // 1 + 2 × 127 = 255 operators.
+        let comparisons = format!("$b = $n < 1{};", " && $n < 1".repeat(127));
+        // 127 + 2 + 127 = 256 operators.
+        let mixed = format!(
+            "$b = 1{} == 1 || $b{};",
+            " * $n".repeat(127),
+            " && !$b".repeat(127)
+        );
+        let nots = format!("if {}$b {{}}", "!".repeat(63));
+        let parens = format!("$n = {}1{};", "(".repeat(63), " + 1)".repeat(63));
+        let ifs = format!("{}quit();{}", "if !$b {".repeat(63), "}".repeat(63));
+        let chain = format!(
+            "{}{{ quit(); }}",
+            "if $n == 1 { $n = 2; } else ".repeat(10_000)
+        );
+        for body in [&sum, &comparisons, &mixed, &nots, &parens, &ifs, &chain] {
+            check_text(&handler(body)).unwrap();
+        }
+
+        // Errors deep inside or far along are reported once each.
+        let errors = |body: &str| messages(&handler(body));
+        assert_eq!(
+            errors(&format!(
+                "$n = 1{} + $b{};",
+                " + $n".repeat(127),
+                " + $n".repeat(127)
+            )),
+            ["expected an integer, found a boolean"]
+        );
+        assert_eq!(
+            errors(&format!("if {}$n {{}}", "!".repeat(63))),
+            ["expected a boolean, found an integer"]
+        );
+        assert_eq!(
+            errors(&format!(
+                "$n = {}true{};",
+                "(".repeat(63),
+                " + 1)".repeat(63)
+            )),
+            ["expected an integer, found a boolean"]
+        );
+        assert_eq!(
+            errors(&format!(
+                "{}$n = true;{}",
+                "if !$b {".repeat(63),
+                "}".repeat(63)
+            )),
+            ["expected an integer, found a boolean"]
+        );
+        let all = errors(&format!(
+            "{}{{ $x = 1; }}",
+            "if $n { $b = 1; } else ".repeat(10_000)
+        ));
+        assert_eq!(all.len(), 20_001);
+        assert_eq!(all[20_000], "cannot find variable `$x`");
+    }
+
     /// A game whose many rooms each declare `$x`.
     fn game_text_with_room_vars(rooms: usize) -> String {
         let mut text = String::from("object ego { location = s; }\n");

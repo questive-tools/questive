@@ -376,106 +376,175 @@ impl<'a> Scope<'a> {
             }
             ast::Expr::Group { inner, .. } => self.typed(inner, context, diagnostics),
             ast::Expr::Not { op_span, operand } => {
-                let (checked, ty) = self.typed(operand, context, diagnostics)?;
-                if ty != Type::Bool {
-                    diagnostics.push(
-                        mismatch(operand.span(), Type::Bool, ty).with_note("`!` takes a boolean"),
-                    );
-                    return None;
-                }
-                Some((
-                    Expr::Not {
-                        operand: Box::new(checked),
-                        span: op_span.to(operand.span()),
-                    },
-                    Type::Bool,
-                ))
+                self.not(*op_span, operand, context, diagnostics)
             }
             ast::Expr::Binary {
                 op,
                 op_span,
                 lhs,
                 rhs,
-            } => {
-                let left = self.typed(lhs, context, diagnostics);
-                let right = self.typed(rhs, context, diagnostics);
-                let (operands, result) = match op {
-                    BinaryOp::Add
-                    | BinaryOp::Sub
-                    | BinaryOp::Mul
-                    | BinaryOp::Div
-                    | BinaryOp::Rem => (Some(Type::Int), Type::Int),
-                    BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
-                        (Some(Type::Int), Type::Bool)
-                    }
-                    BinaryOp::And | BinaryOp::Or => (Some(Type::Bool), Type::Bool),
-                    BinaryOp::Eq | BinaryOp::Ne => (None, Type::Bool),
-                };
-                let mut ok = true;
-                if let Some(want) = operands {
-                    let noun = if want == Type::Int {
-                        "integers"
-                    } else {
-                        "booleans"
-                    };
-                    for (side, checked) in [(lhs, &left), (rhs, &right)] {
-                        if let Some((_, ty)) = checked
-                            && *ty != want
-                        {
-                            diagnostics.push(
-                                mismatch(side.span(), want, *ty)
-                                    .with_note(format!("`{}` takes {noun}", op.symbol())),
-                            );
-                            ok = false;
-                        }
-                    }
-                }
-                let (Some((left, left_ty)), Some((right, right_ty))) = (left, right) else {
-                    return None;
-                };
-                if operands.is_none() && left_ty != right_ty {
-                    diagnostics.push(
-                        Diagnostic::error(format!(
-                            "`{}` cannot compare {} with {}",
-                            op.symbol(),
-                            left_ty.noun(),
-                            right_ty.noun()
-                        ))
-                        .with_span(*op_span)
-                        .with_note("both sides of a comparison must have the same type"),
-                    );
-                    ok = false;
-                }
-                ok.then(|| {
-                    (
-                        Expr::Binary {
-                            op: *op,
-                            lhs: Box::new(left),
-                            rhs: Box::new(right),
-                            op_span: *op_span,
-                        },
-                        result,
-                    )
-                })
-            }
+            } => self.binary(*op, *op_span, lhs, rhs, context, diagnostics),
             ast::Expr::Str { span, .. } => {
-                diagnostics.push(
-                    Diagnostic::error("expected an integer or a boolean, found a string literal")
-                        .with_span(*span)
-                        .with_note("strings can only be printed so far"),
-                );
+                not_a_value(diagnostics, *span, None);
                 None
             }
             ast::Expr::Name(name) => {
-                diagnostics.push(
-                    Diagnostic::error(format!("`{}` is not a value", name.name))
-                        .with_span(name.span)
-                        .with_note("values are integers, `true`, `false` and variables, whose names start with `$`"),
-                );
+                not_a_value(diagnostics, name.span, Some(&name.name));
                 None
             }
         }
     }
+
+    // Expressions are checked recursively, as deeply as the parser allows,
+    // so the recursive functions keep their stack frames small: errors are
+    // built in separate functions.
+
+    fn not(
+        &self,
+        op_span: Span,
+        operand: &ast::Expr,
+        context: Context,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Option<(Expr, Type)> {
+        let (checked, ty) = self.typed(operand, context, diagnostics)?;
+        if ty != Type::Bool {
+            wrong_operand(
+                diagnostics,
+                operand.span(),
+                Type::Bool,
+                ty,
+                "`!` takes a boolean",
+            );
+            return None;
+        }
+        Some((
+            Expr::Not {
+                operand: Box::new(checked),
+                span: op_span.to(operand.span()),
+            },
+            Type::Bool,
+        ))
+    }
+
+    fn binary(
+        &self,
+        op: BinaryOp,
+        op_span: Span,
+        lhs: &ast::Expr,
+        rhs: &ast::Expr,
+        context: Context,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Option<(Expr, Type)> {
+        let left = self.typed(lhs, context, diagnostics);
+        let right = self.typed(rhs, context, diagnostics);
+        let (operands, result) = match op {
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
+                (Some(Type::Int), Type::Int)
+            }
+            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
+                (Some(Type::Int), Type::Bool)
+            }
+            BinaryOp::And | BinaryOp::Or => (Some(Type::Bool), Type::Bool),
+            BinaryOp::Eq | BinaryOp::Ne => (None, Type::Bool),
+        };
+        let mut ok = true;
+        if let Some(want) = operands {
+            for (side, checked) in [(lhs, &left), (rhs, &right)] {
+                if let Some((_, ty)) = checked
+                    && *ty != want
+                {
+                    wrong_operand_of(diagnostics, side.span(), want, *ty, op);
+                    ok = false;
+                }
+            }
+        }
+        let (Some((left, left_ty)), Some((right, right_ty))) = (left, right) else {
+            return None;
+        };
+        if operands.is_none() && left_ty != right_ty {
+            different_types(diagnostics, op, op_span, left_ty, right_ty);
+            ok = false;
+        }
+        ok.then(|| {
+            (
+                Expr::Binary {
+                    op,
+                    lhs: Box::new(left),
+                    rhs: Box::new(right),
+                    op_span,
+                },
+                result,
+            )
+        })
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn wrong_operand(
+    diagnostics: &mut Vec<Diagnostic>,
+    span: Span,
+    want: Type,
+    found: Type,
+    why: &str,
+) {
+    diagnostics.push(mismatch(span, want, found).with_note(why));
+}
+
+#[cold]
+#[inline(never)]
+fn wrong_operand_of(
+    diagnostics: &mut Vec<Diagnostic>,
+    span: Span,
+    want: Type,
+    found: Type,
+    op: BinaryOp,
+) {
+    let noun = if want == Type::Int {
+        "integers"
+    } else {
+        "booleans"
+    };
+    let why = format!("`{}` takes {noun}", op.symbol());
+    wrong_operand(diagnostics, span, want, found, &why);
+}
+
+#[cold]
+#[inline(never)]
+fn different_types(
+    diagnostics: &mut Vec<Diagnostic>,
+    op: BinaryOp,
+    op_span: Span,
+    left: Type,
+    right: Type,
+) {
+    diagnostics.push(
+        Diagnostic::error(format!(
+            "`{}` cannot compare {} with {}",
+            op.symbol(),
+            left.noun(),
+            right.noun()
+        ))
+        .with_span(op_span)
+        .with_note("both sides of a comparison must have the same type"),
+    );
+}
+
+/// Reports a string literal, if `name` is `None`, or a bare name used as a
+/// value.
+#[cold]
+#[inline(never)]
+fn not_a_value(diagnostics: &mut Vec<Diagnostic>, span: Span, name: Option<&str>) {
+    diagnostics.push(match name {
+        None => Diagnostic::error("expected an integer or a boolean, found a string literal")
+            .with_span(span)
+            .with_note("strings can only be printed so far"),
+        Some(name) => Diagnostic::error(format!("`{name}` is not a value"))
+            .with_span(span)
+            .with_note(
+                "values are integers, `true`, `false` and variables, whose names start with `$`",
+            ),
+    });
 }
 
 /// Where an expression is, which decides which bindings it may use.
