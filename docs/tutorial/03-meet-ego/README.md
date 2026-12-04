@@ -61,7 +61,7 @@ python3 art/ego.py --preview ego.png
 
 Views are usually drawn with an editor such as [WinAGI](https://github.com/AGKorson/WinAGI-GDS) or [Qt AGI Studio](https://github.com/Deledrius/agistudio) and exported as a raw view resource, which WinAGI calls an `.agv` file and AGI Studio `VIEW.NNN`. As with pictures, `qvc` checks the file and packages it unchanged.
 
-Cel 0 of each loop is `ego` standing, with its legs together. The interpreter animates the loop while `ego` walks, and shows cel 0 when it stops, so it stands rather than walking on the spot.
+Cel 0 of each loop is `ego` standing, with its legs together. The interpreter animates the loop while `ego` walks, and when it stops, the game shows cel 0, so it stands rather than walking on the spot. The AGI view format gives cel 0 no special meaning: treating it as the standing pose is a convention of `qvc`, so a view for `ego` should draw it standing in cel 0 of each loop.
 
 Walking left is walking right seen in a mirror, so the left loop stores no cels of its own: it shares the right loop's cels, marked as mirrored. The interpreter turns a mirrored cel around in place, in the bytes it occupies, each time `ego` changes between the two loops. A turned-around cel can need more bytes than the original, so a mirrored cel must leave room for that. `ego.py` works out how much, and `qvc` checks it, rejecting a view that does not leave enough. AGI editors that support mirroring do this for you.
 
