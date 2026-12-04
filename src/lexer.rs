@@ -1,8 +1,9 @@
 //! Converts source text into tokens.
 //!
-//! The token set covers identifiers, string literals, integer literals, `//`
-//! line comments and the punctuation used by declarations. Identifiers are
-//! ASCII letters, digits and underscores, not starting with a digit. Integer
+//! The token set covers identifiers, variables, string literals, integer
+//! literals, `//` line comments, punctuation and operators. Identifiers are
+//! ASCII letters, digits and underscores, not starting with a digit. A
+//! variable is `$` immediately followed by an identifier. Integer
 //! literals are decimal digits with no sign, and only `0` itself may start
 //! with `0`; a literal may not run into a following identifier. String
 //! literals are delimited by double quotes, must end on the same line and may
@@ -14,6 +15,8 @@ use crate::source::{SourceFile, Span};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenKind {
     Ident,
+    /// `$` and a name, such as `$score`.
+    Var,
     Str,
     Int,
     LBrace,
@@ -24,6 +27,25 @@ pub enum TokenKind {
     Eq,
     Colon,
     Comma,
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    PlusEq,
+    MinusEq,
+    StarEq,
+    SlashEq,
+    PercentEq,
+    EqEq,
+    Bang,
+    BangEq,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    AndAnd,
+    OrOr,
     Eof,
 }
 
@@ -67,12 +89,74 @@ pub fn lex(file: &SourceFile) -> Result<Vec<Token>, Diagnostic> {
                     chars.next();
                 }
             }
+            '+' | '-' | '*' | '/' | '%' | '=' | '!' | '<' | '>' => {
+                // An operator, or the same operator followed by `=`.
+                let (single, with_eq) = match c {
+                    '+' => (TokenKind::Plus, TokenKind::PlusEq),
+                    '-' => (TokenKind::Minus, TokenKind::MinusEq),
+                    '*' => (TokenKind::Star, TokenKind::StarEq),
+                    '/' => (TokenKind::Slash, TokenKind::SlashEq),
+                    '%' => (TokenKind::Percent, TokenKind::PercentEq),
+                    '=' => (TokenKind::Eq, TokenKind::EqEq),
+                    '!' => (TokenKind::Bang, TokenKind::BangEq),
+                    '<' => (TokenKind::Lt, TokenKind::Le),
+                    _ => (TokenKind::Gt, TokenKind::Ge),
+                };
+                if next_char == Some('=') {
+                    chars.next();
+                    tokens.push(Token {
+                        kind: with_eq,
+                        span: Span::new(start, start + 2),
+                    });
+                } else {
+                    tokens.push(punct(single));
+                }
+            }
+            '&' | '|' => {
+                if next_char != Some(c) {
+                    return Err(Diagnostic::error(format!("unexpected character `{c}`"))
+                        .with_span(Span::new(start, start + 1))
+                        .with_note(format!("did you mean `{c}{c}`?")));
+                }
+                chars.next();
+                tokens.push(Token {
+                    kind: if c == '&' {
+                        TokenKind::AndAnd
+                    } else {
+                        TokenKind::OrOr
+                    },
+                    span: Span::new(start, start + 2),
+                });
+            }
+            '$' => {
+                let mut end = start + 1;
+                if next_char.is_some_and(|c| c.is_ascii_alphabetic() || c == '_') {
+                    while let Some(&(i, c)) = chars.peek() {
+                        if !(c.is_ascii_alphanumeric() || c == '_') {
+                            break;
+                        }
+                        end = i + 1;
+                        chars.next();
+                    }
+                }
+                if end == start + 1 {
+                    return Err(Diagnostic::error("expected a variable name after `$`")
+                        .with_span(Span::new(start, start + 1))
+                        .with_note(
+                            "a variable is `$` followed by a name of ASCII letters, digits \
+                             and underscores, not starting with a digit",
+                        ));
+                }
+                tokens.push(Token {
+                    kind: TokenKind::Var,
+                    span: Span::new(start, end),
+                });
+            }
             '{' => tokens.push(punct(TokenKind::LBrace)),
             '}' => tokens.push(punct(TokenKind::RBrace)),
             '(' => tokens.push(punct(TokenKind::LParen)),
             ')' => tokens.push(punct(TokenKind::RParen)),
             ';' => tokens.push(punct(TokenKind::Semi)),
-            '=' => tokens.push(punct(TokenKind::Eq)),
             ':' => tokens.push(punct(TokenKind::Colon)),
             ',' => tokens.push(punct(TokenKind::Comma)),
             '"' => {
@@ -173,9 +257,7 @@ fn unexpected_character(c: char, start: usize) -> Diagnostic {
     };
     let diagnostic = Diagnostic::error(format!("unexpected character {shown}"))
         .with_span(Span::new(start, start + c.len_utf8()));
-    if c == '$' {
-        diagnostic.with_note("variables are not supported yet")
-    } else if !c.is_ascii() && c.is_alphabetic() {
+    if !c.is_ascii() && c.is_alphabetic() {
         diagnostic.with_note("identifiers may only contain ASCII letters, digits and underscores")
     } else {
         diagnostic
@@ -275,15 +357,52 @@ mod tests {
         assert_eq!(diagnostic.message, "invalid integer literal");
         assert_eq!(diagnostic.span, Some(Span::new(0, 5)));
         assert_eq!(error("0x1F").message, "invalid integer literal");
-        assert_eq!(error("-1").message, "unexpected character `-`");
+        assert_eq!(kinds("-1"), [Minus, Int, Eof]);
     }
 
     #[test]
     fn unexpected_characters() {
-        assert_eq!(error("$x").message, "unexpected character `$`");
         let diagnostic = error("rööm");
         assert_eq!(diagnostic.message, "unexpected character U+00F6");
         assert_eq!(diagnostic.span, Some(Span::new(1, 3)));
-        assert_eq!(error("/x").message, "unexpected character `/`");
+        assert_eq!(error("#").message, "unexpected character `#`");
+        let diagnostic = error("a & b");
+        assert_eq!(diagnostic.message, "unexpected character `&`");
+        assert_eq!(diagnostic.span, Some(Span::new(2, 3)));
+        assert_eq!(diagnostic.notes[0].message, "did you mean `&&`?");
+        assert_eq!(error("a | b").notes[0].message, "did you mean `||`?");
+    }
+
+    #[test]
+    fn variables() {
+        let file = SourceFile::new("t.qv", "$score $_a1+$b");
+        let tokens = lex(&file).unwrap();
+        let texts: Vec<&str> = tokens[..4].iter().map(|t| file.slice(t.span)).collect();
+        assert_eq!(texts, ["$score", "$_a1", "+", "$b"]);
+        assert_eq!(kinds("$a$b"), [Var, Var, Eof]);
+        for text in ["$", "$ x", "$1", "$é"] {
+            let diagnostic = error(text);
+            assert_eq!(
+                diagnostic.message, "expected a variable name after `$`",
+                "{text}"
+            );
+            assert_eq!(diagnostic.span, Some(Span::new(0, 1)));
+        }
+    }
+
+    #[test]
+    fn operators() {
+        assert_eq!(
+            kinds("+ - * / % += -= *= /= %= = == ! != < <= > >= && ||"),
+            [
+                Plus, Minus, Star, Slash, Percent, PlusEq, MinusEq, StarEq, SlashEq, PercentEq, Eq,
+                EqEq, Bang, BangEq, Lt, Le, Gt, Ge, AndAnd, OrOr, Eof
+            ]
+        );
+        // The longest operator wins, and `//` is still a comment.
+        assert_eq!(kinds("a<=b==c//d"), [Ident, Le, Ident, EqEq, Ident, Eof]);
+        assert_eq!(kinds("a/ /b"), [Ident, Slash, Slash, Ident, Eof]);
+        assert_eq!(kinds("!!a"), [Bang, Bang, Ident, Eof]);
+        assert_eq!(kinds("a= =b"), [Ident, Eq, Eq, Ident, Eof]);
     }
 }

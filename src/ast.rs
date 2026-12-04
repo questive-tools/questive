@@ -13,6 +13,8 @@ pub enum Item {
     Room(RoomDecl),
     Picture(ResourceDecl),
     View(ResourceDecl),
+    /// A game-global binding.
+    Binding(Binding),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,12 +36,26 @@ pub struct Property {
     pub value: Expr,
 }
 
-/// `room NAME { PROPERTY = VALUE; ... on EVENT { ... } ... }`
+/// `room NAME { PROPERTY = VALUE; ... BINDING ... on EVENT { ... } ... }`
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomDecl {
     pub name: Ident,
     pub properties: Vec<Property>,
+    /// Bindings declared directly in the room, in order.
+    pub bindings: Vec<Binding>,
     pub handlers: Vec<Handler>,
+}
+
+/// `var $NAME = VALUE;` or `let $NAME = VALUE;`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Binding {
+    /// The `var` or `let` keyword.
+    pub keyword: Span,
+    /// Whether it was declared with `var`.
+    pub mutable: bool,
+    /// The variable's name, including its `$`.
+    pub name: Ident,
+    pub value: Expr,
 }
 
 /// A resource declaration: `picture NAME { PROPERTY = VALUE; ... }` or
@@ -56,7 +72,46 @@ pub struct Handler {
     /// The `on` keyword.
     pub on: Span,
     pub event: Ident,
-    pub body: Vec<Call>,
+    pub body: Vec<Stmt>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stmt {
+    Call(Call),
+    Assign(Assign),
+    If(If),
+}
+
+/// `$NAME OP VALUE;`, where `OP` is `=` or a compound assignment such as
+/// `+=`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Assign {
+    /// The variable, including its `$`.
+    pub target: Ident,
+    /// The operator a compound assignment applies, or `None` for `=`.
+    pub op: Option<BinaryOp>,
+    pub op_span: Span,
+    pub value: Expr,
+}
+
+/// `if CONDITION { ... }`, then any number of `else if CONDITION { ... }`,
+/// then optionally `else { ... }`. The chain is a list, not nested, so a long
+/// chain does not make the tree deep.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct If {
+    /// The `if` branch, then each `else if` branch, in order.
+    pub branches: Vec<Branch>,
+    /// The body of the final `else`, if any.
+    pub otherwise: Option<Vec<Stmt>>,
+}
+
+/// One `if CONDITION { ... }` of an [`If`] chain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Branch {
+    /// The `if` keyword.
+    pub keyword: Span,
+    pub condition: Expr,
+    pub body: Vec<Stmt>,
 }
 
 /// A function call statement: `NAME(ARGUMENT, ...);`
@@ -82,13 +137,79 @@ pub enum Expr {
         span: Span,
     },
     Name(Ident),
+    /// `true` or `false`.
+    Bool {
+        value: bool,
+        span: Span,
+    },
+    /// A variable, including its `$`.
+    Var(Ident),
+    /// `!OPERAND`
+    Not {
+        op_span: Span,
+        operand: Box<Expr>,
+    },
+    Binary {
+        op: BinaryOp,
+        op_span: Span,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+    },
+    /// `( EXPR )`
+    Group {
+        inner: Box<Expr>,
+        span: Span,
+    },
 }
 
 impl Expr {
     pub fn span(&self) -> Span {
         match self {
-            Expr::Str { span, .. } | Expr::Int { span, .. } => *span,
-            Expr::Name(ident) => ident.span,
+            Expr::Str { span, .. }
+            | Expr::Int { span, .. }
+            | Expr::Bool { span, .. }
+            | Expr::Group { span, .. } => *span,
+            Expr::Name(ident) | Expr::Var(ident) => ident.span,
+            Expr::Not { op_span, operand } => op_span.to(operand.span()),
+            Expr::Binary { lhs, rhs, .. } => lhs.span().to(rhs.span()),
+        }
+    }
+}
+
+/// A binary operator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+}
+
+impl BinaryOp {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            BinaryOp::Add => "+",
+            BinaryOp::Sub => "-",
+            BinaryOp::Mul => "*",
+            BinaryOp::Div => "/",
+            BinaryOp::Rem => "%",
+            BinaryOp::Eq => "==",
+            BinaryOp::Ne => "!=",
+            BinaryOp::Lt => "<",
+            BinaryOp::Le => "<=",
+            BinaryOp::Gt => ">",
+            BinaryOp::Ge => ">=",
+            BinaryOp::And => "&&",
+            BinaryOp::Or => "||",
         }
     }
 }

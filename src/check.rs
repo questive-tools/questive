@@ -12,7 +12,9 @@
 use std::collections::HashMap;
 use std::io;
 
-use crate::ast::{Call, Expr, Ident, Item, ObjectDecl, Program, Property, ResourceDecl, RoomDecl};
+use crate::ast::{
+    self, Binding, Call, Expr, Ident, Item, ObjectDecl, Program, Property, ResourceDecl, RoomDecl,
+};
 use crate::diagnostic::Diagnostic;
 use crate::game::{Coordinate, Direction, Exit, Game, Position, Resource, Room, Stmt};
 use crate::source::Span;
@@ -72,6 +74,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
         match item {
             Item::Picture(decl) => pictures.add(decl, Kind::Picture, read, &mut diagnostics),
             Item::View(decl) => views.add(decl, Kind::View, read, &mut diagnostics),
+            Item::Binding(binding) => diagnostics.push(unsupported_binding(binding)),
             Item::Object(_) | Item::Room(_) => {}
         }
     }
@@ -106,7 +109,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
         .iter()
         .filter_map(|item| match item {
             Item::Room(room) => Some(room),
-            Item::Object(_) | Item::Picture(_) | Item::View(_) => None,
+            Item::Object(_) | Item::Picture(_) | Item::View(_) | Item::Binding(_) => None,
         })
         .collect();
     // Rooms by name. A duplicate name keeps the first room, as for
@@ -170,6 +173,8 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 }
             }
 
+            diagnostics.extend(room.bindings.iter().map(unsupported_binding));
+
             let mut first_enter: Option<Span> = None;
             let mut on_enter = Vec::new();
             for handler in &room.handlers {
@@ -198,7 +203,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                     handler
                         .body
                         .iter()
-                        .filter_map(|call| statement(call, &mut diagnostics)),
+                        .filter_map(|stmt| statement(stmt, &mut diagnostics)),
                 );
             }
             Room {
@@ -237,7 +242,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 next_view += 1;
                 (decl, Kind::View, &views.list[next_view - 1])
             }
-            Item::Object(_) | Item::Room(_) => continue,
+            Item::Object(_) | Item::Room(_) | Item::Binding(_) => continue,
         };
         if !resource.used {
             diagnostics.push(
@@ -282,6 +287,7 @@ fn declare<'a>(program: &'a Program, diagnostics: &mut Vec<Diagnostic>) -> Names
             Item::Room(room) => (Kind::Room, &room.name),
             Item::Picture(picture) => (Kind::Picture, &picture.name),
             Item::View(view) => (Kind::View, &view.name),
+            Item::Binding(_) => continue,
         };
         match names.get(name.name.as_str()) {
             Some(&(first_kind, first_span)) => {
@@ -376,6 +382,7 @@ fn resolve<'a>(
         },
         Expr::Str { span, .. } => Err(wrong_kind(*span).with_label("this is a string literal")),
         Expr::Int { span, .. } => Err(wrong_kind(*span).with_label("this is an integer literal")),
+        other => Err(wrong_kind(other.span())),
     }
 }
 
@@ -597,8 +604,30 @@ fn path_problem(path: &str) -> Option<Diagnostic> {
     )
 }
 
+fn unsupported_binding(binding: &Binding) -> Diagnostic {
+    Diagnostic::error("variables are not supported yet").with_span(binding.keyword)
+}
+
+/// Checks a statement and converts it to the game's representation.
+fn statement(stmt: &ast::Stmt, diagnostics: &mut Vec<Diagnostic>) -> Option<Stmt> {
+    let unsupported = |what: &str, span| {
+        Diagnostic::error(format!("{what} are not supported yet")).with_span(span)
+    };
+    match stmt {
+        ast::Stmt::Call(call) => call_statement(call, diagnostics),
+        ast::Stmt::Assign(assign) => {
+            diagnostics.push(unsupported("variables", assign.target.span));
+            None
+        }
+        ast::Stmt::If(stmt) => {
+            diagnostics.push(unsupported("`if` statements", stmt.branches[0].keyword));
+            None
+        }
+    }
+}
+
 /// Checks a call to a built-in function and converts it to a statement.
-fn statement(call: &Call, diagnostics: &mut Vec<Diagnostic>) -> Option<Stmt> {
+fn call_statement(call: &Call, diagnostics: &mut Vec<Diagnostic>) -> Option<Stmt> {
     let name = call.callee.name.as_str();
     let expected = match name {
         "print" => 1,
@@ -1222,6 +1251,26 @@ mod tests {
         assert_eq!(
             messages(&room("print(r);")),
             ["`print` requires a string literal"]
+        );
+    }
+
+    #[test]
+    fn variables_and_conditionals_are_not_supported_yet() {
+        let text = "var $a = 1;\n\
+                    object ego { location = r; }\n\
+                    room r { let $b = 2; on enter { $a += 1; if true { quit(); } print(\"x\"); } }";
+        assert_eq!(
+            messages(text),
+            [
+                "variables are not supported yet",
+                "variables are not supported yet",
+                "variables are not supported yet",
+                "`if` statements are not supported yet",
+            ]
+        );
+        assert_eq!(
+            messages("object ego { location = $r; } room r {}"),
+            ["`location` must name a room"]
         );
     }
 

@@ -1,21 +1,40 @@
 //! Recursive descent parser for the implemented language subset.
 //!
 //! ```text
-//! program  = item* EOF
-//! item     = "object" IDENT "{" property* "}"
-//!          | "room" IDENT "{" ( property | handler )* "}"
-//!          | ( "picture" | "view" ) IDENT "{" property* "}"
-//! property = IDENT "=" expr ";"
-//! handler  = "on" IDENT "{" call* "}"
-//! call     = IDENT "(" [ expr ( "," expr )* ] ")" ";"
-//! expr     = STRING | INT | IDENT
+//! program    = item* EOF
+//! item       = "object" IDENT "{" property* "}"
+//!            | "room" IDENT "{" ( property | binding | handler )* "}"
+//!            | ( "picture" | "view" ) IDENT "{" property* "}"
+//!            | binding
+//! property   = IDENT "=" expr ";"
+//! binding    = ( "var" | "let" ) VAR "=" expr ";"
+//! handler    = "on" IDENT block
+//! block      = "{" stmt* "}"
+//! stmt       = call | assign | if
+//! call       = IDENT "(" [ expr ( "," expr )* ] ")" ";"
+//! assign     = VAR ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expr ";"
+//! if         = "if" expr block [ "else" ( if | block ) ]
+//! expr       = and ( "||" and )*
+//! and        = equality ( "&&" equality )*
+//! equality   = comparison ( ( "==" | "!=" ) comparison )*
+//! comparison = sum ( ( "<" | "<=" | ">" | ">=" ) sum )*
+//! sum        = product ( ( "+" | "-" ) product )*
+//! product    = unary ( ( "*" | "/" | "%" ) unary )*
+//! unary      = "!" unary | primary
+//! primary    = STRING | INT | "true" | "false" | IDENT | VAR | "(" expr ")"
 //! ```
 //!
-//! Keywords are identifiers recognized by position. Parsing stops at the
-//! first syntax error.
+//! Keywords are identifiers recognized by position, except `true` and
+//! `false`, which are reserved and never names. Binary operators
+//! associate to the left. Parsing stops at the first syntax error.
+//!
+//! To keep the parser's recursion and the tree shallow, blocks, parentheses
+//! and `!` nest at most 64 deep, and an expression has at most 256 binary
+//! operators.
 
 use crate::ast::{
-    Call, Expr, Handler, Ident, Item, ObjectDecl, Program, Property, ResourceDecl, RoomDecl,
+    Assign, BinaryOp, Binding, Branch, Call, Expr, Handler, Ident, If, Item, ObjectDecl, Program,
+    Property, ResourceDecl, RoomDecl, Stmt,
 };
 use crate::diagnostic::Diagnostic;
 use crate::lexer::{Token, TokenKind};
@@ -27,6 +46,8 @@ pub fn parse(file: &SourceFile, tokens: &[Token]) -> Result<Program, Diagnostic>
         file,
         tokens,
         pos: 0,
+        nesting: 0,
+        operators: 0,
     }
     .program()
 }
@@ -35,10 +56,70 @@ struct Parser<'a> {
     file: &'a SourceFile,
     tokens: &'a [Token],
     pos: usize,
+    /// How many blocks, parentheses and `!` enclose the current position.
+    nesting: usize,
+    /// How many binary operators the current expression has so far.
+    operators: usize,
 }
 
+/// How deeply blocks, parentheses and `!` may nest. This bounds the
+/// parser's recursion and the depth of the tree.
+const MAX_NESTING: usize = 64;
+
+/// How many binary operators one expression may have. Operators of a chain
+/// such as `1 + 2 + 3` nest in the tree, so this bounds its depth too.
+const MAX_OPERATORS: usize = 256;
+
 /// Declarations from the design that are not implemented yet.
-const UNSUPPORTED_DECLARATIONS: &[&str] = &["area", "class", "import", "let", "var", "verb"];
+const UNSUPPORTED_DECLARATIONS: &[&str] = &["area", "class", "import", "verb"];
+
+/// Words that are never names. Other keywords are recognized by position.
+const RESERVED: &[&str] = &["false", "true"];
+
+/// Binary operators by precedence, from lowest to highest.
+const PRECEDENCE: &[&[(TokenKind, BinaryOp)]] = &[
+    &[(TokenKind::OrOr, BinaryOp::Or)],
+    &[(TokenKind::AndAnd, BinaryOp::And)],
+    &[
+        (TokenKind::EqEq, BinaryOp::Eq),
+        (TokenKind::BangEq, BinaryOp::Ne),
+    ],
+    &[
+        (TokenKind::Lt, BinaryOp::Lt),
+        (TokenKind::Le, BinaryOp::Le),
+        (TokenKind::Gt, BinaryOp::Gt),
+        (TokenKind::Ge, BinaryOp::Ge),
+    ],
+    &[
+        (TokenKind::Plus, BinaryOp::Add),
+        (TokenKind::Minus, BinaryOp::Sub),
+    ],
+    &[
+        (TokenKind::Star, BinaryOp::Mul),
+        (TokenKind::Slash, BinaryOp::Div),
+        (TokenKind::Percent, BinaryOp::Rem),
+    ],
+];
+
+/// The precedence level in [`PRECEDENCE`] and the operator of a binary
+/// operator token.
+fn binary_op(kind: TokenKind) -> Option<(usize, BinaryOp)> {
+    PRECEDENCE.iter().enumerate().find_map(|(level, ops)| {
+        ops.iter()
+            .find(|(token, _)| *token == kind)
+            .map(|&(_, op)| (level, op))
+    })
+}
+
+/// Assignment operators, with the operator a compound assignment applies.
+const ASSIGNMENTS: &[(TokenKind, Option<BinaryOp>)] = &[
+    (TokenKind::Eq, None),
+    (TokenKind::PlusEq, Some(BinaryOp::Add)),
+    (TokenKind::MinusEq, Some(BinaryOp::Sub)),
+    (TokenKind::StarEq, Some(BinaryOp::Mul)),
+    (TokenKind::SlashEq, Some(BinaryOp::Div)),
+    (TokenKind::PercentEq, Some(BinaryOp::Rem)),
+];
 
 impl<'a> Parser<'a> {
     fn peek(&self) -> Token {
@@ -88,8 +169,35 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// A name. `true` and `false` are reserved, so they are never names.
+    /// Enters a block, parentheses or `!` at `span`, which must be followed
+    /// by [`Parser::leave`] once it is parsed.
+    fn enter(&mut self, span: Span) -> Result<(), Diagnostic> {
+        if self.nesting == MAX_NESTING {
+            return Err(Diagnostic::error("nesting is too deep")
+                .with_span(span)
+                .with_note(format!(
+                    "blocks, parentheses and `!` can be nested at most {MAX_NESTING} deep"
+                )));
+        }
+        self.nesting += 1;
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        self.nesting -= 1;
+    }
+
     fn ident(&mut self, expected: &str) -> Result<Ident, Diagnostic> {
         let token = self.expect(TokenKind::Ident, expected)?;
+        let word = self.text(token);
+        if RESERVED.contains(&word) {
+            return Err(Diagnostic::error(format!(
+                "`{word}` is reserved and cannot be used as a name"
+            ))
+            .with_span(token.span)
+            .with_note("`true` and `false` are the boolean values"));
+        }
         Ok(Ident {
             name: self.text(token).to_string(),
             span: token.span,
@@ -117,6 +225,9 @@ impl<'a> Parser<'a> {
                 "view" if token.kind == TokenKind::Ident => {
                     items.push(Item::View(self.resource("view")?));
                 }
+                "var" | "let" if token.kind == TokenKind::Ident => {
+                    items.push(Item::Binding(self.binding()?));
+                }
                 "on" if token.kind == TokenKind::Ident => {
                     return Err(
                         Diagnostic::error("game-level handlers are not supported yet")
@@ -128,7 +239,11 @@ impl<'a> Parser<'a> {
                     return Err(Diagnostic::error(format!("`{word}` is not supported yet"))
                         .with_span(token.span));
                 }
-                _ => return Err(self.unexpected("`object`, `picture`, `room` or `view`")),
+                _ => {
+                    return Err(
+                        self.unexpected("`let`, `object`, `picture`, `room`, `var` or `view`")
+                    );
+                }
             }
         }
     }
@@ -179,6 +294,7 @@ impl<'a> Parser<'a> {
         let name = self.ident("a room name")?;
         self.expect(TokenKind::LBrace, "`{`")?;
         let mut properties = Vec::new();
+        let mut bindings = Vec::new();
         let mut handlers = Vec::new();
         while self.peek().kind != TokenKind::RBrace {
             if self.at_keyword("on") {
@@ -186,8 +302,10 @@ impl<'a> Parser<'a> {
                 let event = self.ident("an event name")?;
                 let body = self.block()?;
                 handlers.push(Handler { on, event, body });
+            } else if self.at_keyword("var") || self.at_keyword("let") {
+                bindings.push(self.binding()?);
             } else {
-                let name = self.ident("`on`, a property name or `}`")?;
+                let name = self.ident("`let`, `on`, `var`, a property name or `}`")?;
                 properties.push(self.property(name)?);
             }
         }
@@ -195,18 +313,135 @@ impl<'a> Parser<'a> {
         Ok(RoomDecl {
             name,
             properties,
+            bindings,
             handlers,
         })
     }
 
-    fn block(&mut self) -> Result<Vec<Call>, Diagnostic> {
-        self.expect(TokenKind::LBrace, "`{`")?;
-        let mut body = Vec::new();
-        while self.peek().kind != TokenKind::RBrace {
-            body.push(self.call()?);
+    /// `var $NAME = VALUE;` or `let $NAME = VALUE;`
+    fn binding(&mut self) -> Result<Binding, Diagnostic> {
+        let keyword = self.bump();
+        let mutable = self.text(keyword) == "var";
+        let token = self.peek();
+        if token.kind != TokenKind::Var {
+            let diagnostic = self.unexpected("a variable name");
+            return Err(if token.kind == TokenKind::Ident {
+                diagnostic.with_note(format!(
+                    "variable names start with `$`, as in `${}`",
+                    self.text(token)
+                ))
+            } else {
+                diagnostic
+            });
         }
         self.bump();
+        let name = Ident {
+            name: self.text(token).to_string(),
+            span: token.span,
+        };
+        if self.peek().kind != TokenKind::Eq {
+            let diagnostic = self.unexpected("`=`");
+            return Err(if self.peek().kind == TokenKind::Semi {
+                diagnostic.with_note("every variable must be given a value when it is declared")
+            } else {
+                diagnostic
+            });
+        }
+        self.bump();
+        let value = self.expr()?;
+        self.expect(TokenKind::Semi, "`;`")?;
+        Ok(Binding {
+            keyword: keyword.span,
+            mutable,
+            name,
+            value,
+        })
+    }
+
+    fn block(&mut self) -> Result<Vec<Stmt>, Diagnostic> {
+        let open = self.expect(TokenKind::LBrace, "`{`")?;
+        self.enter(open.span)?;
+        let mut body = Vec::new();
+        while self.peek().kind != TokenKind::RBrace {
+            body.push(self.stmt()?);
+        }
+        self.bump();
+        self.leave();
         Ok(body)
+    }
+
+    fn stmt(&mut self) -> Result<Stmt, Diagnostic> {
+        let token = self.peek();
+        if token.kind == TokenKind::Var {
+            return Ok(Stmt::Assign(self.assign()?));
+        }
+        if token.kind == TokenKind::Ident {
+            match self.text(token) {
+                "if" => return Ok(Stmt::If(self.if_stmt()?)),
+                "else" => {
+                    return Err(Diagnostic::error("`else` without `if`")
+                        .with_span(token.span)
+                        .with_note("`else` must follow the closing `}` of an `if`"));
+                }
+                "var" | "let" => {
+                    return Err(
+                        Diagnostic::error("variables cannot be declared in handlers yet")
+                            .with_span(token.span)
+                            .with_note("declare variables at the top level or directly in a room"),
+                    );
+                }
+                _ => {}
+            }
+        }
+        Ok(Stmt::Call(self.call()?))
+    }
+
+    fn assign(&mut self) -> Result<Assign, Diagnostic> {
+        let token = self.bump();
+        let target = Ident {
+            name: self.text(token).to_string(),
+            span: token.span,
+        };
+        let op_token = self.peek();
+        let Some(&(_, op)) = ASSIGNMENTS.iter().find(|(kind, _)| *kind == op_token.kind) else {
+            return Err(self.unexpected("`=`, `+=`, `-=`, `*=`, `/=` or `%=`"));
+        };
+        self.bump();
+        let value = self.expr()?;
+        self.expect(TokenKind::Semi, "`;`")?;
+        Ok(Assign {
+            target,
+            op,
+            op_span: op_token.span,
+            value,
+        })
+    }
+
+    fn if_stmt(&mut self) -> Result<If, Diagnostic> {
+        let mut branches = Vec::new();
+        loop {
+            let keyword = self.bump().span;
+            let condition = self.expr()?;
+            let body = self.block()?;
+            branches.push(Branch {
+                keyword,
+                condition,
+                body,
+            });
+            if !self.at_keyword("else") {
+                return Ok(If {
+                    branches,
+                    otherwise: None,
+                });
+            }
+            self.bump();
+            if !self.at_keyword("if") {
+                return Ok(If {
+                    branches,
+                    otherwise: Some(self.block()?),
+                });
+            }
+        }
     }
 
     fn call(&mut self) -> Result<Call, Diagnostic> {
@@ -232,7 +467,64 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// A whole expression. Parenthesized expressions inside it are part of
+    /// it, not separate expressions.
     fn expr(&mut self) -> Result<Expr, Diagnostic> {
+        self.operators = 0;
+        self.binary(0)
+    }
+
+    /// An expression whose binary operators, outside parentheses, have at
+    /// least the precedence at `min` in [`PRECEDENCE`]. The right operand of
+    /// an operator only takes operators of higher precedence, so operators
+    /// of equal precedence associate to the left.
+    fn binary(&mut self, min: usize) -> Result<Expr, Diagnostic> {
+        let mut lhs = self.unary()?;
+        loop {
+            let token = self.peek();
+            let Some((level, op)) = binary_op(token.kind).filter(|&(level, _)| level >= min) else {
+                return Ok(lhs);
+            };
+            self.bump();
+            self.operators += 1;
+            if self.operators > MAX_OPERATORS {
+                return Err(Diagnostic::error("expression is too long")
+                    .with_span(token.span)
+                    .with_note(format!(
+                        "an expression can have at most {MAX_OPERATORS} operators"
+                    )));
+            }
+            let rhs = self.binary(level + 1)?;
+            lhs = Expr::Binary {
+                op,
+                op_span: token.span,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
+        }
+    }
+
+    fn unary(&mut self) -> Result<Expr, Diagnostic> {
+        let token = self.peek();
+        match token.kind {
+            TokenKind::Bang => {
+                self.bump();
+                self.enter(token.span)?;
+                let operand = self.unary()?;
+                self.leave();
+                Ok(Expr::Not {
+                    op_span: token.span,
+                    operand: Box::new(operand),
+                })
+            }
+            TokenKind::Minus => Err(self
+                .unexpected("a value")
+                .with_note("there are no negative numbers or unary minus")),
+            _ => self.primary(),
+        }
+    }
+
+    fn primary(&mut self) -> Result<Expr, Diagnostic> {
         let token = self.peek();
         match token.kind {
             TokenKind::Str => {
@@ -250,7 +542,32 @@ impl<'a> Parser<'a> {
                     span: token.span,
                 })
             }
+            TokenKind::Ident if RESERVED.contains(&self.text(token)) => {
+                self.bump();
+                Ok(Expr::Bool {
+                    value: self.text(token) == "true",
+                    span: token.span,
+                })
+            }
             TokenKind::Ident => Ok(Expr::Name(self.ident("a name")?)),
+            TokenKind::Var => {
+                self.bump();
+                Ok(Expr::Var(Ident {
+                    name: self.text(token).to_string(),
+                    span: token.span,
+                }))
+            }
+            TokenKind::LParen => {
+                self.bump();
+                self.enter(token.span)?;
+                let inner = self.binary(0)?;
+                let close = self.expect(TokenKind::RParen, "`)`")?;
+                self.leave();
+                Ok(Expr::Group {
+                    inner: Box::new(inner),
+                    span: token.span.to(close.span),
+                })
+            }
             _ => Err(self.unexpected("a value")),
         }
     }
@@ -265,6 +582,13 @@ mod tests {
         let file = SourceFile::new("t.qv", text);
         let tokens = lex(&file).unwrap();
         parse(&file, &tokens)
+    }
+
+    fn call(stmt: &Stmt) -> &Call {
+        match stmt {
+            Stmt::Call(call) => call,
+            other => panic!("expected a call, found {other:?}"),
+        }
     }
 
     fn ident(name: &str, start: usize) -> Ident {
@@ -297,18 +621,16 @@ mod tests {
         assert_eq!(handler.event.name, "enter");
         assert_eq!(handler.body.len(), 2);
         assert_eq!(
-            handler.body[0].args,
+            call(&handler.body[0]).args,
             [Expr::Str {
                 value: "Hi".to_string(),
                 span: Span::new(63, 67),
             }]
         );
-        assert_eq!(handler.body[1].callee.name, "quit");
-        assert!(handler.body[1].args.is_empty());
-        assert_eq!(
-            &text[handler.body[0].span.start..handler.body[0].span.end],
-            "print(\"Hi\")"
-        );
+        assert_eq!(call(&handler.body[1]).callee.name, "quit");
+        assert!(call(&handler.body[1]).args.is_empty());
+        let span = call(&handler.body[0]).span;
+        assert_eq!(&text[span.start..span.end], "print(\"Hi\")");
     }
 
     #[test]
@@ -410,7 +732,7 @@ mod tests {
         let Item::Room(room) = &program.items[0] else {
             panic!("expected a room");
         };
-        assert_eq!(room.handlers[0].body[0].args.len(), 3);
+        assert_eq!(call(&room.handlers[0].body[0]).args.len(), 3);
     }
 
     #[test]
@@ -418,11 +740,11 @@ mod tests {
         let cases = [
             (
                 "hello",
-                "expected `object`, `picture`, `room` or `view`, found `hello`",
+                "expected `let`, `object`, `picture`, `room`, `var` or `view`, found `hello`",
             ),
             (
                 "\"x\"",
-                "expected `object`, `picture`, `room` or `view`, found a string literal",
+                "expected `let`, `object`, `picture`, `room`, `var` or `view`, found a string literal",
             ),
             ("object", "expected an object name, found end of file"),
             ("object ego location", "expected `{`, found `location`"),
@@ -439,7 +761,7 @@ mod tests {
             ),
             (
                 "room r { \"p\" }",
-                "expected `on`, a property name or `}`, found a string literal",
+                "expected `let`, `on`, `var`, a property name or `}`, found a string literal",
             ),
             ("picture", "expected a picture name, found end of file"),
             ("picture p file", "expected `{`, found `file`"),
@@ -461,6 +783,455 @@ mod tests {
         for (text, message) in cases {
             assert_eq!(parse_text(text).unwrap_err().message, message, "{text}");
         }
+    }
+
+    /// Shows an expression with every operation parenthesized.
+    fn show(expr: &Expr) -> String {
+        match expr {
+            Expr::Str { value, .. } => format!("{value:?}"),
+            Expr::Int { digits, .. } => digits.clone(),
+            Expr::Bool { value, .. } => value.to_string(),
+            Expr::Name(ident) | Expr::Var(ident) => ident.name.clone(),
+            Expr::Not { operand, .. } => format!("!{}", show(operand)),
+            Expr::Binary { op, lhs, rhs, .. } => {
+                format!("({} {} {})", show(lhs), op.symbol(), show(rhs))
+            }
+            Expr::Group { inner, .. } => format!("[{}]", show(inner)),
+        }
+    }
+
+    /// Parses `text` as the value of a global binding.
+    fn parse_expr(text: &str) -> Expr {
+        let program = parse_text(&format!("var $v = {text};")).unwrap();
+        let Item::Binding(binding) = &program.items[0] else {
+            panic!("expected a binding");
+        };
+        binding.value.clone()
+    }
+
+    #[test]
+    fn bindings() {
+        let text = "let $bonus = 5; room r { var $tries = 1; on enter {} let $b = true; }";
+        let program = parse_text(text).unwrap();
+        assert_eq!(
+            program.items[0],
+            Item::Binding(Binding {
+                keyword: Span::new(0, 3),
+                mutable: false,
+                name: ident("$bonus", 4),
+                value: Expr::Int {
+                    digits: "5".to_string(),
+                    span: Span::new(13, 14),
+                },
+            })
+        );
+        let Item::Room(room) = &program.items[1] else {
+            panic!("expected a room");
+        };
+        assert_eq!(room.bindings.len(), 2);
+        assert!(room.bindings[0].mutable);
+        assert_eq!(room.bindings[0].name, ident("$tries", 29));
+        assert_eq!(room.bindings[0].keyword, Span::new(25, 28));
+        assert!(!room.bindings[1].mutable);
+        assert_eq!(
+            room.bindings[1].value,
+            Expr::Bool {
+                value: true,
+                span: Span::new(62, 66),
+            }
+        );
+        assert_eq!(room.handlers.len(), 1);
+    }
+
+    #[test]
+    fn precedence_and_associativity() {
+        let cases = [
+            ("1 + 2 * 3", "(1 + (2 * 3))"),
+            ("1 * 2 + 3", "((1 * 2) + 3)"),
+            ("1 - 2 - 3", "((1 - 2) - 3)"),
+            ("8 / 4 % 3 * 2", "(((8 / 4) % 3) * 2)"),
+            ("$a + 1 < $b * 2", "(($a + 1) < ($b * 2))"),
+            ("$a < $b == $c >= $d", "(($a < $b) == ($c >= $d))"),
+            ("$a == $b != $c", "(($a == $b) != $c)"),
+            ("$a && $b || $c && $d", "(($a && $b) || ($c && $d))"),
+            ("$a || $b || $c", "(($a || $b) || $c)"),
+            ("!$a && !!$b == false", "(!$a && (!!$b == false))"),
+            ("!($a == 1)", "![($a == 1)]"),
+            ("($a + 1) * 2", "([($a + 1)] * 2)"),
+            ("$a<=$b>$c", "(($a <= $b) > $c)"),
+        ];
+        for (text, shown) in cases {
+            assert_eq!(show(&parse_expr(text)), shown, "{text}");
+        }
+    }
+
+    #[test]
+    fn expression_spans() {
+        let expr = parse_expr("($a + 1) * !$b");
+        // `var $v = ` is 9 bytes.
+        assert_eq!(expr.span(), Span::new(9, 23));
+        let Expr::Binary {
+            op,
+            op_span,
+            lhs,
+            rhs,
+        } = expr
+        else {
+            panic!("expected a binary operation");
+        };
+        assert_eq!(op, BinaryOp::Mul);
+        assert_eq!(op_span, Span::new(18, 19));
+        assert_eq!(lhs.span(), Span::new(9, 17));
+        assert_eq!(rhs.span(), Span::new(20, 23));
+    }
+
+    #[test]
+    fn statements() {
+        let text = "room r { on enter { \
+                        $a = 1; $a += 2; $a -= 3; $a *= 4; $a /= 5; $a %= 6; \
+                        if $a == 1 { print(\"x\"); } else if !$b { } else { quit(); } \
+                        if $c {} \
+                    } }";
+        let program = parse_text(text).unwrap();
+        let Item::Room(room) = &program.items[0] else {
+            panic!("expected a room");
+        };
+        let body = &room.handlers[0].body;
+        let ops: Vec<Option<BinaryOp>> = body[..6]
+            .iter()
+            .map(|stmt| match stmt {
+                Stmt::Assign(assign) => {
+                    assert_eq!(assign.target.name, "$a");
+                    assign.op
+                }
+                other => panic!("expected an assignment, found {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            ops,
+            [
+                None,
+                Some(BinaryOp::Add),
+                Some(BinaryOp::Sub),
+                Some(BinaryOp::Mul),
+                Some(BinaryOp::Div),
+                Some(BinaryOp::Rem),
+            ]
+        );
+        let Stmt::Assign(assign) = &body[1] else {
+            unreachable!()
+        };
+        assert_eq!(&text[assign.op_span.start..assign.op_span.end], "+=");
+
+        let Stmt::If(chain) = &body[6] else {
+            panic!("expected an `if`");
+        };
+        let [first, second] = &chain.branches[..] else {
+            panic!("expected two branches");
+        };
+        assert_eq!(&text[first.keyword.start..first.keyword.end], "if");
+        assert_eq!(show(&first.condition), "($a == 1)");
+        assert_eq!(first.body.len(), 1);
+        assert_eq!(&text[second.keyword.start..second.keyword.end], "if");
+        assert_eq!(show(&second.condition), "!$b");
+        assert!(second.body.is_empty());
+        let Some(last) = &chain.otherwise else {
+            panic!("expected `else`");
+        };
+        assert_eq!(call(&last[0]).callee.name, "quit");
+        let Stmt::If(plain) = &body[7] else {
+            panic!("expected an `if`");
+        };
+        assert_eq!(plain.branches.len(), 1);
+        assert!(plain.otherwise.is_none());
+        assert_eq!(body.len(), 8);
+    }
+
+    #[test]
+    fn long_else_if_chains() {
+        let chain = "if $a == 1 {} else ".repeat(10_000);
+        let text = format!("room r {{ on enter {{ {chain}{{}} }} }}");
+        let program = parse_text(&text).unwrap();
+        let Item::Room(room) = &program.items[0] else {
+            panic!("expected a room");
+        };
+        let Stmt::If(stmt) = &room.handlers[0].body[0] else {
+            panic!("expected an `if`");
+        };
+        assert_eq!(stmt.branches.len(), 10_000);
+        assert!(stmt.otherwise.is_some());
+
+        let text = format!("room r {{ on enter {{ {chain} }} }}");
+        assert_eq!(
+            parse_text(&text).unwrap_err().message,
+            "expected `{`, found `}`"
+        );
+    }
+
+    /// Parses `text` and returns its error's message and the text at its
+    /// span.
+    fn error_at(text: &str) -> (String, &str) {
+        let error = parse_text(text).unwrap_err();
+        let span = error.span.unwrap();
+        (error.message, &text[span.start..span.end])
+    }
+
+    #[test]
+    fn nesting_limit() {
+        let value = |depth: usize| format!("var $a = {}1{};", "(".repeat(depth), ")".repeat(depth));
+        parse_text(&value(MAX_NESTING)).unwrap();
+        let text = value(MAX_NESTING + 1);
+        let error = parse_text(&text).unwrap_err();
+        assert_eq!(error.message, "nesting is too deep");
+        // The first parenthesis too many.
+        assert_eq!(
+            error.span,
+            Some(Span::new(9 + MAX_NESTING, 10 + MAX_NESTING))
+        );
+        assert_eq!(
+            error.notes[0].message,
+            "blocks, parentheses and `!` can be nested at most 64 deep"
+        );
+
+        let nots = |depth: usize| format!("var $a = {}true;", "!".repeat(depth));
+        parse_text(&nots(MAX_NESTING)).unwrap();
+        assert_eq!(
+            error_at(&nots(MAX_NESTING + 1)),
+            ("nesting is too deep".into(), "!")
+        );
+
+        // A handler's body is one block, and each `if` adds another.
+        let ifs = |depth: usize| {
+            format!(
+                "room r {{ on enter {{ {}{} }} }}",
+                "if $a {".repeat(depth),
+                "}".repeat(depth)
+            )
+        };
+        parse_text(&ifs(MAX_NESTING - 1)).unwrap();
+        assert_eq!(
+            error_at(&ifs(MAX_NESTING)),
+            ("nesting is too deep".into(), "{")
+        );
+
+        // Parentheses, `!` and blocks share the limit.
+        let mixed = |depth: usize| {
+            format!(
+                "room r {{ on enter {{ {}if {}{}$a{} {{}}{} }} }}",
+                "if $a {".repeat(20),
+                "!".repeat(20),
+                "(".repeat(depth - 41),
+                ")".repeat(depth - 41),
+                "}".repeat(20)
+            )
+        };
+        parse_text(&mixed(MAX_NESTING)).unwrap();
+        assert_eq!(
+            error_at(&mixed(MAX_NESTING + 1)),
+            ("nesting is too deep".into(), "(")
+        );
+
+        // Unclosed input far deeper than the limit fails at the limit.
+        for text in [
+            format!("var $a = {}", "(".repeat(100_000)),
+            format!("var $a = {}", "!".repeat(100_000)),
+            format!("var $a = {}", "!(".repeat(50_000)),
+            format!("room r {{ on enter {{ {}", "if $a {".repeat(100_000)),
+            format!("room r {{ on enter {{ {}", "if ($a) {".repeat(100_000)),
+        ] {
+            assert_eq!(
+                parse_text(&text).unwrap_err().message,
+                "nesting is too deep"
+            );
+        }
+    }
+
+    #[test]
+    fn operator_limit() {
+        let chain =
+            |op: &str, count: usize| format!("var $a = 1{};", format!(" {op} 1").repeat(count));
+        for op in ["+", "*", "&&", "||", "==", "<"] {
+            parse_text(&chain(op, MAX_OPERATORS)).unwrap();
+            let text = chain(op, MAX_OPERATORS + 1);
+            let error = parse_text(&text).unwrap_err();
+            assert_eq!(error.message, "expression is too long");
+            // The first operator too many.
+            let start = "var $a = 1".len() + MAX_OPERATORS * (op.len() + 3) + 1;
+            assert_eq!(error.span, Some(Span::new(start, start + op.len())), "{op}");
+            assert_eq!(
+                error.notes[0].message,
+                "an expression can have at most 256 operators"
+            );
+        }
+
+        // Operators inside parentheses count towards the whole expression.
+        let half = " + 1".repeat(MAX_OPERATORS / 2 - 1);
+        parse_text(&format!("var $a = (1{half}) * (1{half}) + 1;")).unwrap();
+        assert_eq!(
+            error_at(&format!("var $a = (1{half}) * (1{half}) + 1 + 1;")),
+            ("expression is too long".into(), "+")
+        );
+
+        // Each expression has its own count.
+        let full = " + 1".repeat(MAX_OPERATORS);
+        let text = format!(
+            "var $a = 1{full}; room r {{ x = 1{full}; on enter {{ if 1{full} == 1 {{ f(1{full}, 1{full}); }} }} }}"
+        );
+        assert_eq!(error_at(&text), ("expression is too long".into(), "=="));
+        let text = format!(
+            "var $a = 1{full}; room r {{ x = 1{full}; on enter {{ if 1{full} {{ f(1{full}, 1{full}); $a = 1{full}; }} }} }}"
+        );
+        parse_text(&text).unwrap();
+
+        // Unterminated chains far longer than the limit fail at the limit.
+        for text in [
+            format!("var $a = 1{}", " + 1".repeat(100_000)),
+            format!("var $a = {}", "1 +".repeat(100_000)),
+            format!("var $a = {}", "1 && !".repeat(100_000)),
+        ] {
+            assert_eq!(
+                parse_text(&text).unwrap_err().message,
+                "expression is too long"
+            );
+        }
+    }
+
+    #[test]
+    fn expression_and_statement_errors() {
+        let handler = |body: &str| format!("room r {{ on enter {{ {body} }} }}");
+        let cases = [
+            (
+                handler("$a;"),
+                "expected `=`, `+=`, `-=`, `*=`, `/=` or `%=`, found `;`",
+            ),
+            (
+                handler("$a == 1;"),
+                "expected `=`, `+=`, `-=`, `*=`, `/=` or `%=`, found `==`",
+            ),
+            (handler("$a = 1"), "expected `;`, found `}`"),
+            (handler("$a = ;"), "expected a value, found `;`"),
+            (handler("$a = 1 +;"), "expected a value, found `;`"),
+            (handler("$a = (1;"), "expected `)`, found `;`"),
+            (handler("if { }"), "expected a value, found `{`"),
+            (
+                handler("if $a print(\"x\");"),
+                "expected `{`, found `print`",
+            ),
+            (
+                handler("if $a {} else print(\"x\");"),
+                "expected `{`, found `print`",
+            ),
+            (
+                "room r { on enter { if ($a) {} else {".to_string(),
+                "expected a statement or `}`, found end of file",
+            ),
+            (handler("else {}"), "`else` without `if`"),
+            (
+                handler("var $a = 1;"),
+                "variables cannot be declared in handlers yet",
+            ),
+            (
+                handler("let $a = 1;"),
+                "variables cannot be declared in handlers yet",
+            ),
+            ("var $a = -1;".to_string(), "expected a value, found `-`"),
+            (
+                "var $a = 1 - -1;".to_string(),
+                "expected a value, found `-`",
+            ),
+            (
+                "var a = 1;".to_string(),
+                "expected a variable name, found `a`",
+            ),
+            ("var $a;".to_string(), "expected `=`, found `;`"),
+            ("var $a += 1;".to_string(), "expected `=`, found `+=`"),
+            ("let $a = 1".to_string(), "expected `;`, found end of file"),
+            (
+                "room r { var x = 1; }".to_string(),
+                "expected a variable name, found `x`",
+            ),
+            (
+                "$a = 1;".to_string(),
+                "expected `let`, `object`, `picture`, `room`, `var` or `view`, found `$a`",
+            ),
+        ];
+        for (text, message) in &cases {
+            assert_eq!(parse_text(text).unwrap_err().message, *message, "{text}");
+        }
+        let notes = |text: &str| -> Vec<String> {
+            parse_text(text)
+                .unwrap_err()
+                .notes
+                .into_iter()
+                .map(|note| note.message)
+                .collect()
+        };
+        assert_eq!(
+            notes("var $a = -1;"),
+            ["there are no negative numbers or unary minus"]
+        );
+        assert_eq!(
+            notes("var a = 1;"),
+            ["variable names start with `$`, as in `$a`"]
+        );
+        assert_eq!(
+            notes("var $a;"),
+            ["every variable must be given a value when it is declared"]
+        );
+        assert_eq!(
+            notes(&handler("var $a = 1;")),
+            ["declare variables at the top level or directly in a room"]
+        );
+        assert_eq!(
+            notes(&handler("else {}")),
+            ["`else` must follow the closing `}` of an `if`"]
+        );
+    }
+
+    #[test]
+    fn reserved_words() {
+        let cases = [
+            ("room true {}", "true", 5),
+            ("object false {}", "false", 7),
+            ("picture true {}", "true", 8),
+            ("view false {}", "false", 5),
+            ("room r { true = 1; }", "true", 9),
+            ("object o { false = 1; }", "false", 11),
+            ("room r { on true {} }", "true", 12),
+            ("room r { on enter { false(); } }", "false", 20),
+        ];
+        for (text, word, start) in cases {
+            let error = parse_text(text).unwrap_err();
+            assert_eq!(
+                error.message,
+                format!("`{word}` is reserved and cannot be used as a name"),
+                "{text}"
+            );
+            assert_eq!(
+                error.span,
+                Some(Span::new(start, start + word.len())),
+                "{text}"
+            );
+            assert_eq!(
+                error.notes[0].message,
+                "`true` and `false` are the boolean values"
+            );
+        }
+
+        // With the sigil, they are ordinary variable names.
+        let text = "var $true = false; room r { let $false = true; on enter { $true = $false; } }";
+        let program = parse_text(text).unwrap();
+        let Item::Binding(binding) = &program.items[0] else {
+            panic!("expected a binding");
+        };
+        assert_eq!(binding.name, ident("$true", 4));
+        assert_eq!(
+            binding.value,
+            Expr::Bool {
+                value: false,
+                span: Span::new(12, 17)
+            }
+        );
     }
 
     #[test]
