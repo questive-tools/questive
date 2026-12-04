@@ -23,8 +23,9 @@
 //!
 //! A room logic runs its `on enter` handler when the interpreter's new room
 //! flag (f5) is set, which is during the first cycle in that room. Before
-//! the handler, it draws the room's picture, if it has one, and `ego`, if it
-//! has a view, which `new.room` has removed. `ego` is moved to its starting
+//! the handler, it draws the room's picture, if it has one, or a black
+//! picture in a game where other rooms have one or `ego` has a view, and
+//! `ego`, if it has a view, which `new.room` has removed. `ego` is moved to its starting
 //! position only at the start of the game; the interpreter then moves it
 //! with the arrow keys, animating it, and keeps it out of the places the
 //! picture's control lines block:
@@ -43,14 +44,17 @@
 //!         position(o0, X, Y);
 //!     }
 //!     draw(o0);
-//!     show.pic();                // if the room has a picture or ego a view
+//!     show.pic();                // if a picture was drawn
 //!     ...
+//! }
+//! if (equaln(v2, EDGE)) {        // for each exit: ego walked into its edge
+//!     new.room(ROOM);            // puts ego at the opposite edge
 //! }
 //! return();
 //! ```
 
 use crate::diagnostic::Diagnostic;
-use crate::game::{Game, Position, Stmt};
+use crate::game::{Direction, Game, Position, Stmt};
 use crate::source::Span;
 
 use super::logic::{self, Cond, Instr};
@@ -60,6 +64,10 @@ use super::view;
 const NEW_ROOM_FLAG: u8 = 5;
 /// The current room number, set by `new.room`.
 const ROOM_VAR: u8 = 0;
+/// The edge `ego` has just walked into, during the cycle it does so: 1 for
+/// the top (or the horizon), 2 the right, 3 the bottom and 4 the left, as
+/// in Sierra's `MOVEOBJS.C`; otherwise 0.
+const EGO_EDGE_VAR: u8 = 2;
 /// The interpreter's delay between cycles, in twentieths of a second. It
 /// starts at 0, the fastest speed.
 const SPEED_VAR: u8 = 10;
@@ -80,6 +88,9 @@ const EGO: u8 = 0;
 const QUIT_CONTROLLER: u8 = 1;
 /// Alt+Z: no ASCII code, and the Z key's scan code.
 const QUIT_KEY: (u8, u8) = (0, 0x2C);
+/// A picture that fills the screen with black: `draw.pic` clears the
+/// screen to white, then the whole of it is filled.
+const BLACK_PICTURE: &[u8] = &[0xF0, 0x00, 0xF8, 0, 0, 0xFF];
 /// The width and height of the AGI picture.
 const SCREEN: (u64, u64) = (160, 168);
 /// The interpreter's horizon at the start of a room. It moves an object at
@@ -160,12 +171,31 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             })
         })
         .collect();
+    // `new.room` leaves the picture buffer as it is, with the last room's
+    // picture and `ego` drawn into it: Sierra's `NewRoom` forgets the
+    // background `ego` was drawn over rather than restoring it. So if any
+    // room has a picture, or `ego` is drawn, the rooms without a picture
+    // draw a black one, which clears the buffer. It comes after the
+    // imported pictures. At least one room has no imported picture, so it
+    // has a number.
+    let has_picture = |picture: bool| {
+        game.rooms
+            .iter()
+            .any(|room| room.picture.is_some() == picture)
+    };
+    let black = ((has_picture(true) || ego.is_some()) && has_picture(false)).then(|| {
+        pictures.push(BLACK_PICTURE.to_vec());
+        u8::try_from(pictures.len() - 1).expect("room count checked")
+    });
 
     for room in &game.rooms {
         let mut messages = Messages::default();
         let mut on_enter = Vec::new();
-        if let Some(index) = room.picture {
-            let number = numbers[index].expect("a room's picture is used");
+        let picture = match room.picture {
+            Some(index) => Some(numbers[index].expect("a room's picture is used")),
+            None => black,
+        };
+        if let Some(number) = picture {
             on_enter.extend([
                 Instr::AssignN(PICTURE_VAR, number),
                 Instr::LoadPic(PICTURE_VAR),
@@ -187,9 +217,9 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         }
         // The interpreter puts no object on the screen until `show.pic` has
         // shown the picture buffer (`picVisible` in Sierra's `PICTURE.C` and
-        // `CMOBJSBR.ASM`), so a room without a picture shows the buffer too
-        // if `ego` is drawn. At the start of a game it is empty, and black.
-        if room.picture.is_some() || ego.is_some() {
+        // `CMOBJSBR.ASM`). With `ego` drawn, every room has a picture to
+        // show, if only the black one.
+        if picture.is_some() {
             on_enter.push(Instr::ShowPic);
         }
         for stmt in &room.on_enter {
@@ -212,10 +242,23 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                 Stmt::Quit { .. } => on_enter.push(Instr::Quit(1)),
             }
         }
-        let code = [
-            Instr::If(Cond::IsSet(NEW_ROOM_FLAG), on_enter),
-            Instr::Return,
-        ];
+        let mut code = vec![Instr::If(Cond::IsSet(NEW_ROOM_FLAG), on_enter)];
+        // Walking off an edge with an exit goes to its room. `new.room`
+        // puts `ego` at the opposite edge.
+        for exit in &room.exits {
+            let edge = match exit.direction {
+                Direction::North => 1,
+                Direction::East => 2,
+                Direction::South => 3,
+                Direction::West => 4,
+            };
+            let target = u8::try_from(exit.room + 1).expect("room count checked");
+            code.push(Instr::If(
+                Cond::EqualN(EGO_EDGE_VAR, edge),
+                vec![Instr::NewRoom(target)],
+            ));
+        }
+        code.push(Instr::Return);
         let resource = logic::encode(&code)
             .and_then(|code| logic::resource(&code, &messages.0))
             .map_err(|_| {
@@ -408,7 +451,7 @@ fn escape(text: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::{Coordinate, Resource, Room};
+    use crate::game::{Coordinate, Exit, Resource, Room};
 
     fn room(name: &str, on_enter: Vec<Stmt>) -> Room {
         Room {
@@ -576,12 +619,16 @@ mod tests {
             0xFF, 0x07, 201, 0xFF, 6, 0, 0x0D, 201, 0x25, 0, 80, 140, //
             0x23, 0,
         ];
-        // Without a picture, ego is drawn on its own, and the empty picture
-        // buffer shown, as the interpreter shows no objects until then.
+        // Without a picture, in a game with pictures, ego is drawn on the
+        // black picture, number 1.
         let (code, _) = decode(&logics[1]);
-        assert_eq!(&code[..6], [0xFF, 0x07, 5, 0xFF, 22, 0]);
-        assert_eq!(&code[6..27], ego);
-        assert_eq!(&code[27..], [0x1A, 0x00]);
+        assert_eq!(&code[..6], [0xFF, 0x07, 5, 0xFF, 31, 0]);
+        assert_eq!(
+            &code[6..15],
+            [0x03, 200, 1, 0x18, 200, 0x19, 200, 0x1B, 200]
+        );
+        assert_eq!(&code[15..36], ego);
+        assert_eq!(&code[36..], [0x1A, 0x00]);
         // With one, it is drawn after the picture, which is then shown, and
         // before `on enter` runs.
         let (code, _) = decode(&logics[2]);
@@ -775,10 +822,15 @@ mod tests {
             ego_position: None,
         };
         let resources = lowered(&game).unwrap();
-        // Used pictures are numbered from 0 in declaration order.
+        // Used pictures are numbered from 0 in declaration order, then the
+        // black picture for the room without one.
         assert_eq!(
             resources.pictures,
-            [vec![0xF0, 1, 0xFF], vec![0xF0, 3, 0xFF]]
+            [
+                vec![0xF0, 1, 0xFF],
+                vec![0xF0, 3, 0xFF],
+                BLACK_PICTURE.to_vec()
+            ]
         );
 
         let (code, _) = decode(&resources.logics[1]);
@@ -794,9 +846,107 @@ mod tests {
         );
         let (code, _) = decode(&resources.logics[3]);
         assert_eq!(&code[6..9], &[0x03, 200, 0]);
-        // A room without a picture is unchanged from M1.
+        // A room without a picture shows the black one, so as not to show
+        // the last room's picture.
         let (code, _) = decode(&resources.logics[2]);
+        assert_eq!(
+            code,
+            [
+                0xFF, 0x07, 5, 0xFF, 10, 0, //
+                0x03, 200, 2, 0x18, 200, 0x19, 200, 0x1B, 200, 0x1A, //
+                0x00,
+            ]
+        );
+    }
+
+    #[test]
+    fn games_without_pictures_or_ego_need_no_black_picture() {
+        // As in M1: no picture commands at all.
+        let game = Game {
+            rooms: vec![room("a", vec![]), room("b", vec![])],
+            pictures: Vec::new(),
+            views: Vec::new(),
+            start_room: 0,
+            ego_view: None,
+            ego_position: None,
+        };
+        let resources = lowered(&game).unwrap();
+        assert!(resources.pictures.is_empty());
+        let (code, _) = decode(&resources.logics[1]);
         assert_eq!(code, [0xFF, 0x07, 5, 0xFF, 0, 0, 0x00]);
+        // With ego, the black picture is drawn and shown, so that ego is
+        // shown, and is not left behind in the picture buffer from the last
+        // room.
+        let game = Game {
+            views: vec![view(DOT, true)],
+            ego_view: Some(0),
+            ego_position: at(80, 140),
+            ..game
+        };
+        let resources = lowered(&game).unwrap();
+        assert_eq!(resources.pictures, [BLACK_PICTURE]);
+        let (code, _) = decode(&resources.logics[1]);
+        assert_eq!(&code[..6], [0xFF, 0x07, 5, 0xFF, 31, 0]);
+        assert_eq!(
+            &code[6..15],
+            [0x03, 200, 0, 0x18, 200, 0x19, 200, 0x1B, 200]
+        );
+        assert_eq!(&code[36..], [0x1A, 0x00]);
+    }
+
+    #[test]
+    fn exits_go_to_their_rooms() {
+        let mut beach = room("beach", vec![]);
+        beach.exits = vec![
+            Exit {
+                direction: Direction::East,
+                room: 1,
+            },
+            Exit {
+                direction: Direction::North,
+                room: 0,
+            },
+        ];
+        let mut cove = room("cove", vec![]);
+        cove.exits = vec![
+            Exit {
+                direction: Direction::West,
+                room: 0,
+            },
+            Exit {
+                direction: Direction::South,
+                room: 1,
+            },
+        ];
+        let game = Game {
+            rooms: vec![beach, cove],
+            pictures: Vec::new(),
+            views: Vec::new(),
+            start_room: 0,
+            ego_view: None,
+            ego_position: None,
+        };
+        let logics = lowered(&game).unwrap().logics;
+        // After the entry block, every cycle: if ego has just walked into
+        // an edge with an exit, go to its room (logics are numbered from 1).
+        let (code, _) = decode(&logics[1]);
+        assert_eq!(
+            code,
+            [
+                0xFF, 0x07, 5, 0xFF, 0, 0, //
+                0xFF, 0x01, 2, 2, 0xFF, 2, 0, 0x12, 2, // east: right edge
+                0xFF, 0x01, 2, 1, 0xFF, 2, 0, 0x12, 1, // north: top edge
+                0x00,
+            ]
+        );
+        let (code, _) = decode(&logics[2]);
+        assert_eq!(
+            &code[6..24],
+            [
+                0xFF, 0x01, 2, 4, 0xFF, 2, 0, 0x12, 1, // west: left edge
+                0xFF, 0x01, 2, 3, 0xFF, 2, 0, 0x12, 2, // south: bottom edge
+            ]
+        );
     }
 
     #[test]
