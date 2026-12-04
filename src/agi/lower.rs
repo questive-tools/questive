@@ -169,10 +169,11 @@ fn standing() -> Vec<Instr> {
 /// AGI, with `views` as for [`lower`].
 ///
 /// The interpreter shows loop 0 of `ego`'s view whenever `ego` walks right.
-/// If its cels differ in width, `ego` cannot reach the right edge: when a
-/// wider cel would cross it, `SetCel` in Sierra's `VIEW.C` moves `ego` back
-/// and stops it moving that cycle, so `MoveObjs` never finds it at the
-/// edge, and an `east` exit cannot be taken.
+/// If its cels differ in width, `ego` may never reach the right edge: when
+/// a wider cel would cross it, `SetCel` in Sierra's `VIEW.C` moves `ego`
+/// back and stops it moving that cycle, so `MoveObjs` does not find it at
+/// the edge. Whether [`standing`] then lets it reach the edge depends on
+/// the order of the cels, so an `east` exit may never be taken.
 pub fn warnings(game: &Game, views: &[Option<view::Checked>]) -> Vec<Diagnostic> {
     let Some((narrowest, widest)) = game
         .ego_view
@@ -188,19 +189,22 @@ pub fn warnings(game: &Game, views: &[Option<view::Checked>]) -> Vec<Diagnostic>
         .find(|exit| exit.direction == Direction::East);
     match east {
         Some(exit) if narrowest != widest => vec![
-            Diagnostic::warning("`ego` cannot walk off the right edge of the screen on AGI")
-                .with_span(exit.span)
-                .with_label("so this exit cannot be taken")
-                .with_note(format!(
-                    "the cels of loop 0 of `ego`'s view, which the interpreter shows as `ego` \
+            Diagnostic::warning(
+                "`ego` may be unable to walk off the right edge of the screen on AGI",
+            )
+            .with_span(exit.span)
+            .with_label("so this exit may never be taken")
+            .with_note(format!(
+                "the cels of loop 0 of `ego`'s view, which the interpreter shows as `ego` \
                      walks right, are from {narrowest} to {widest} pixels wide"
-                ))
-                .with_note(
-                    "when a wider cel would cross the right edge, the interpreter moves `ego` \
-                     back instead, so it never reaches the edge",
-                )
-                .with_note("give every cel of loop 0 the same width")
-                .with_note("this applies to every `east` exit in the game"),
+            ))
+            .with_note(
+                "when a wider cel would cross the right edge, the interpreter moves `ego` \
+                     back instead; whether `ego` still reaches the edge depends on the order \
+                     of the cels",
+            )
+            .with_note("give every cel of loop 0 the same width")
+            .with_note("this applies to every `east` exit in the game"),
         ],
         _ => Vec::new(),
     }
