@@ -17,6 +17,8 @@ pub fn xor(data: &mut [u8]) {
 pub enum Instr {
     /// `assignn(vN, VALUE)`
     AssignN(u8, u8),
+    /// `assignv(vN, vM)`: copies variable M to variable N.
+    AssignV(u8, u8),
     /// `set(fN)`
     Set(u8),
     /// `reset(fN)`
@@ -47,6 +49,16 @@ pub enum Instr {
     Position(u8, u8, u8),
     /// `set.view(oN, V)`: shows object N with view V, which must be loaded.
     SetView(u8, u8),
+    /// `get.posn(oN, vX, vY)`: stores object N's position in variables X
+    /// and Y.
+    GetPosn(u8, u8, u8),
+    /// `set.cel(oN, C)`: shows cel C of object N's current loop. The object
+    /// must have a view.
+    SetCel(u8, u8),
+    /// `stop.cycling(oN)`: stops animating object N's cels.
+    StopCycling(u8),
+    /// `start.cycling(oN)`: animates object N's cels again.
+    StartCycling(u8),
     /// `set.key(ASCII, SCAN, cN)`: sets controller N when the key with
     /// these ASCII and scan codes is pressed.
     SetKey(u8, u8, u8),
@@ -66,12 +78,16 @@ pub enum Instr {
 pub enum Cond {
     /// `equaln(vN, VALUE)`
     EqualN(u8, u8),
+    /// `equalv(vN, vM)`
+    EqualV(u8, u8),
     /// `isset(fN)`
     IsSet(u8),
     /// `controller(cN)`: whether controller N was set this cycle.
     Controller(u8),
-    /// `!COND`
+    /// `!COND`: COND must be a single test, not [`Cond::All`].
     Not(Box<Cond>),
+    /// `COND && COND && ...`
+    All(Vec<Cond>),
 }
 
 /// Bytecode too large for a 16-bit length or block offset.
@@ -85,6 +101,7 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
         match instr {
             Instr::Return => out.push(0x00),
             Instr::AssignN(var, value) => out.extend([0x03, *var, *value]),
+            Instr::AssignV(var, from) => out.extend([0x04, *var, *from]),
             Instr::Set(flag) => out.extend([0x0C, *flag]),
             Instr::Reset(flag) => out.extend([0x0D, *flag]),
             Instr::NewRoom(room) => out.extend([0x12, *room]),
@@ -98,6 +115,10 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
             Instr::Draw(object) => out.extend([0x23, *object]),
             Instr::Position(object, x, y) => out.extend([0x25, *object, *x, *y]),
             Instr::SetView(object, view) => out.extend([0x29, *object, *view]),
+            Instr::GetPosn(object, x, y) => out.extend([0x27, *object, *x, *y]),
+            Instr::SetCel(object, cel) => out.extend([0x2F, *object, *cel]),
+            Instr::StopCycling(object) => out.extend([0x46, *object]),
+            Instr::StartCycling(object) => out.extend([0x47, *object]),
             Instr::SetKey(ascii, scan, controller) => {
                 out.extend([0x79, *ascii, *scan, *controller]);
             }
@@ -120,11 +141,18 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
 fn encode_cond(cond: &Cond, out: &mut Vec<u8>) {
     match cond {
         Cond::EqualN(var, value) => out.extend([0x01, *var, *value]),
+        Cond::EqualV(var, other) => out.extend([0x02, *var, *other]),
         Cond::IsSet(flag) => out.extend([0x07, *flag]),
         Cond::Controller(controller) => out.extend([0x0C, *controller]),
         Cond::Not(inner) => {
+            assert!(!matches!(**inner, Cond::All(_)), "`!` applies to one test");
             out.push(0xFD);
             encode_cond(inner, out);
+        }
+        Cond::All(conds) => {
+            for cond in conds {
+                encode_cond(cond, out);
+            }
         }
     }
 }
@@ -226,6 +254,13 @@ mod tests {
                 vec![Instr::Reset(201), Instr::Position(0, 80, 140)],
             ),
             Instr::Draw(0),
+            Instr::GetPosn(0, 201, 202),
+            Instr::AssignV(203, 201),
+            Instr::If(
+                Cond::All(vec![Cond::EqualV(201, 203), Cond::EqualN(6, 0)]),
+                vec![Instr::StopCycling(0), Instr::SetCel(0, 0)],
+            ),
+            Instr::StartCycling(0),
         ];
         assert_eq!(
             encode(&code).unwrap(),
@@ -235,7 +270,10 @@ mod tests {
                 0xFF, 0x01, 2, 4, 0xFF, 2, 0, 0x12, 3, //
                 0x21, 0, 0x1E, 2, 0x29, 0, 2, //
                 0xFF, 0x07, 201, 0xFF, 6, 0, 0x0D, 201, 0x25, 0, 80, 140, //
-                0x23, 0,
+                0x23, 0, //
+                0x27, 0, 201, 202, 0x04, 203, 201, //
+                0xFF, 0x02, 201, 203, 0x01, 6, 0, 0xFF, 5, 0, 0x46, 0, 0x2F, 0, 0, //
+                0x47, 0,
             ]
         );
     }

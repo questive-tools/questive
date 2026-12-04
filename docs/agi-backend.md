@@ -108,7 +108,32 @@ An error points at the `file` string and gives the byte offset of the problem. A
 
 ## Ego
 
-`ego` is animated object 0. If it has a view, every room logic adds it to the animated objects and draws it when the room is entered, because `new.room` removes every object from the screen. The interpreter then does the rest natively: the arrow keys move `ego` (pressing one again stops it), it is animated with the loop for its direction while it moves, and it is drawn in front of or behind parts of the picture according to the picture's priority screen. It cannot walk onto the picture's control lines that block movement (priority 0) or past the horizon. None of this needs logic code. A view meant for walking has a loop for each direction, in the interpreter's order: right, left, down, up.
+`ego` is animated object 0. If it has a view, every room logic adds it to the animated objects and draws it when the room is entered, because `new.room` removes every object from the screen. The interpreter then does the rest natively: the arrow keys move `ego` (pressing one again stops it), it is animated with the loop for its direction while it moves, and it is drawn in front of or behind parts of the picture according to the picture's priority screen. It cannot walk onto the picture's control lines that block movement (priority 0) or past the horizon. A view meant for walking has a loop for each direction, in the interpreter's order: right, left, down, up.
+
+The interpreter goes on cycling an object's cels whether or not it moves, so on its own `ego` walks on the spot when it stops. Sierra's games stop the cycling in their own logic, and so does logic 0 of every game where `ego` has a view, after the room's logic has run:
+
+```text
+get.posn(o0, v201, v202);          // where ego is now
+reset(f202);
+if (equaln(v6, 0)) {               // v6: ego's direction, 0 when stopped
+    set(f202);
+}
+if (equalv(v201, v203) && equalv(v202, v204) && equalv(v6, v205)) {
+    set(f202);                     // not moved or turned since last cycle
+}
+if (isset(f202)) {
+    stop.cycling(o0);
+    set.cel(o0, 0);                // the standing pose
+}
+if (!isset(f202)) {
+    start.cycling(o0);
+}
+assignv(v203, v201);               // remember for the next cycle
+assignv(v204, v202);
+assignv(v205, v6);
+```
+
+`ego` is still when the player has stopped it, and when it walks into something without moving, such as a block line or an edge without an exit: its direction is unchanged, but so is its position. Space Quest II's logic 0 makes the same tests. Comparing the direction too means `ego` starts walking again at once: in the cycle a key is pressed, its direction changes before it has moved. While still, `ego` shows cel 0 of the loop for the direction it last faced, so cel 0 of each loop of `ego`'s view is its standing pose. This runs after the room's logic because `set.cel` needs `ego`'s view, which `new.room` removes and the room's logic sets again.
 
 `ego` is moved to its starting position, `x` and `y`, only at the start of a game: flag 201 is set for the first room's entry and reset once `ego` has been placed. On later entries, `new.room` places it (see [Moving between rooms](#moving-between-rooms)).
 
@@ -204,6 +229,8 @@ Room transitions were checked the same way, on both interpreters:
 - A game with two rooms without pictures, linked by `south` and `north`: walking off the bottom arrives just below the horizon, and walking up to the horizon arrives at the bottom.
 
 In the last game, before rooms without a picture drew the black picture, 2.936 left an image of `ego` behind in each room, where it stood when it left, as `NewRoom` does not erase objects. ScummVM did not.
+
+Standing still was checked in chapter 4 on both interpreters, comparing screenshots 0.6 seconds apart. When stopped with an arrow key, facing right or left, against the shoreline's block line, and against the bottom edge, which has no exit, the two screenshots were identical, with `ego` in its standing pose. While it walked, and after an arrow key started it again, they differed. Walking into the cove still worked.
 
 Test games, not part of the repository, with plain green and magenta pictures, checked these cases on both interpreters:
 
