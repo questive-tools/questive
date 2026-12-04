@@ -67,7 +67,36 @@ Extended native character mapping (including CP437), interpreter/display-context
 
 Accepted for M2 (#23), for `ego`'s starting position: an integer literal is a sequence of decimal digits, such as `0`, `80` or `140`. It has no sign, so negative numbers cannot be written yet. Only `0` itself may start with `0`: a leading zero, as in `080`, is an error, keeping that form open for other number bases. A literal may not run straight into a name, so `12abc` is an error.
 
-The language does not yet have an integer type, arithmetic or a range of its own. A literal is kept exactly as written, however large, until it is used; its meaning and range are set by that use, and a target may restrict it further, as the AGI target does for coordinates. A value outside the range is a source-located error, never replaced by another value.
+A literal is kept exactly as written, however large, until it is used; its meaning and range are set by that use and by the target, as for `ego`'s coordinates on AGI. A value outside the range is a source-located error, never replaced by another value. M4 gives integers a type and arithmetic (see [Values and expressions](#values-and-expressions)).
+
+### Values and expressions
+
+Accepted for M4 (#37):
+
+- **Types.** There are two types, integers and booleans, and they are distinct. `true` and `false` are the boolean literals. There are no type annotations yet: a binding's type is fixed by its initializer. There are no implicit conversions and no truthiness: an integer where a boolean is required, or a boolean where an integer is required, is a source-located error.
+- **Integers.** The language does not prescribe a representation or a bit width; the target does. On AGI, integers are the interpreter's unsigned 8-bit values, 0 to 255. A later SCI target is expected to use 16-bit values, with the same source syntax. Literals stay exact until the target checks them, and any value the compiler can work out, such as `200 + 100` or a literal divisor of zero, is checked too: if it is outside the target's range, or divides by zero, it is a source-located error. There are no negative literals and no unary minus.
+- **Operators.** Arithmetic: `+`, `-`, `*`, `/` and `%`. Comparison: `==`, `!=`, `<`, `<=`, `>` and `>=`. Logic: `!`, `&&` and `||`. Parentheses group. Precedence and associativity are conventional, from highest to lowest: `!`; `*`, `/` and `%`; `+` and `-`; `<`, `<=`, `>` and `>=`; `==` and `!=`; `&&`; `||`. Binary operators associate to the left. `&&` and `||` evaluate left to right and stop as soon as the result is known.
+- **Typing rules.** Arithmetic and ordering take integers. `==` and `!=` take two values of the same type. `!`, `&&`, `||` and conditions take booleans. An assignment's value must have the binding's type.
+- **Overflow.** When run-time arithmetic leaves the target's range, the result is defined by the target, which must document it. AGI wraps modulo 256: `255 + 1` is 0 and `0 - 1` is 255.
+- **Division by zero.** For `/` and `%`, and so for `/=` and `%=`, a zero divisor is an error, whatever the target's integer representation or overflow behaviour. A divisor known to be zero, in an expression that is evaluated, is a source-located compile-time error. A divisor known not to be zero needs no check. Otherwise, the generated code tests the divisor before dividing; if it is zero, the game shows `Questive runtime error: division by zero.` and quits cleanly through the interpreter's normal quit, never by letting the CPU's divide-error interrupt crash the interpreter. `/` and `%` may share the message and the code that handles it. Checks and constant folding keep the evaluation order: in `if $divisor != 0 && $score / $divisor > 5 { ... }`, the division is not evaluated when `$divisor` is zero. There is no syntax for handling the error.
+
+Functions, their parameters and return types are not part of this decision.
+
+### Conditionals
+
+Accepted for M4 (#37): `if` takes a boolean condition without parentheses, and braces around each branch are required. `else if` and `else` are optional:
+
+```text
+if $visits == 1 {
+    print("You are on a sandy beach on Gull Island.");
+} else if $visits < 5 {
+    print("The beach again.");
+} else {
+    print("Your favourite beach.");
+}
+```
+
+Parentheses in a condition are ordinary grouping, so `if ($visits == 1) { ... }` is also valid.
 
 ## Bindings and lexical scope
 
@@ -87,7 +116,15 @@ $score += $bonus;
 
 Bindings are lexically scoped, following Perl and Rust in spirit. Nested scopes may shadow outer bindings. Redeclaring a binding in the same scope is an error, regardless of whether either declaration uses `let` or `var`. Assigning to an immutable binding or using an undeclared variable is an error. A binding is not visible before its declaration, even in an earlier handler or fragment of a reopened named scope.
 
-Scope and storage lifetime are distinct. Global bindings live for the game; area bindings live for each entry into their area; room bindings live for each entry into their room; parameters and function or event-handler locals live for their invocation; block locals live for each execution of their block. The backend may reuse storage when lifetimes or liveness do not overlap. AGI's globally allocated variables and flags must not dictate the language's lexical semantics. Recursion and escaping closures need not be supported by the initial AGI backend.
+Accepted for M4 (#37), as a first step:
+
+- Every `var` and `let` declaration has an initializer, which fixes the binding's type.
+- Declarations are game-global, at the top level of a source file, or directly in a room. Handlers and conditional blocks may read and assign the bindings they can see, but cannot declare their own yet; local declarations and shadowing come with M5.
+- An initializer may refer only to bindings declared before it that it can see. A `var` initializer may use earlier `var` and `let` bindings; a `let` initializer may use only earlier `let` bindings. So `let $a = 1; var $b = $a + 1;` and `let $a = 1; let $b = $a + 1;` are valid, and `var $a = 1; let $b = $a + 1;` is an error. This does not make `let` a compile-time constant: run-time values for immutable bindings remain possible later.
+- Assignment uses `=`, and the compound assignments `+=`, `-=`, `*=`, `/=` and `%=`, which have the typing and division rules of their operators.
+- Global bindings are initialized in declaration order when a game starts or restarts. Room bindings are initialized in declaration order on every entry to their room, including self-transitions, before its `on enter` runs (see [Room bindings](#room-bindings)). Restoring a saved game restores the saved values, without initializing anything or running `on enter`.
+
+Scope and storage lifetime are distinct. Global bindings live for the game; area bindings live for each entry into their area; room bindings live for each entry into their room; parameters and function or event-handler locals live for their invocation; block locals live for each execution of their block. The backend may reuse storage when lifetimes or liveness do not overlap. For M4, the AGI backend's allocator is conservative and deterministic. It also allocates the temporary values needed to evaluate expressions, reusing them only where that is safe. It keeps all of these apart from the slots the interpreter reserves, the compiler's own bookkeeping and live bindings, and reports a source-located error when it runs out. AGI's globally allocated variables and flags must not dictate the language's lexical semantics. Recursion and escaping closures need not be supported by the initial AGI backend.
 
 ## Areas and runtime lifetime
 
@@ -292,6 +329,12 @@ A string literal denotes literal text, not an interpreter format string. For exa
 ### Leaving a game
 
 Accepted for M2 (#23): every game gives the player a way to leave it, provided by the target rather than written in the source. On AGI it is Alt+Z, the key Sierra's own games use, and the interpreter asks for confirmation before quitting. This needs no language feature, and it does not change `quit()`, which still ends the game without asking. A game-defined way to leave, such as a menu or a parsed `quit` command, comes with the features it needs. The AGI details are in [agi-backend.md](agi-backend.md#leaving-a-game).
+
+### Saving, restoring and restarting
+
+Accepted for M4 (#37), like leaving a game: saving, restoring and restarting are provided by the target, with no language syntax and no game-specific interface. On AGI they use the interpreter's standard interfaces: F5 saves and F7 restores with the usual dialogs, F9 restarts after the interpreter asks for confirmation, and Alt+Z still quits. The single-slot "simple save" mode of the original interpreter was investigated and is not used, because on 2.936 it still prompts on the first save of a session, prompts for a disk on every save and restore from a floppy, and behaves confusingly when there is no save (see [the investigation](research/agi-save-restore.md)). The keys were checked on the NuXT. Restoring keeps all global and room values and the interpreter's state, restarting initializes a fresh game, and a restart keeps the saves; these are checked on 2.936 and ScummVM once M4's state is implemented.
+
+How authors might control saving and restoring later, state that persists across a restore, and save policies are separate design topics, not part of M4.
 
 ### Percent signs on AGI 2
 
