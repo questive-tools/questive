@@ -1,8 +1,9 @@
-//! Constant folding: works out every value the compiler can know and checks
-//! it against the target's integer range.
+//! Constant folding: works out every compile-time-known value, as defined in
+//! `docs/DESIGN.md`, and checks it against the target's integer range.
 //!
 //! Known values are integer and boolean literals, `let` bindings with known
-//! initializers, and operators applied to known values. Values are exact
+//! initializers, and operators applied to known values. A `var` binding is
+//! never known, so its run-time arithmetic is left to the target. Values are exact
 //! while they are worked out: a known value outside the target's range, at
 //! any step, is a source-located error rather than being wrapped. A known
 //! zero divisor is an error too.
@@ -111,10 +112,15 @@ impl Folder {
         } else {
             self.limits.known(&value)
         };
+        // Built field by field, so that the original initializer is not
+        // copied only to be replaced.
         (
             Binding {
+                name: binding.name.clone(),
+                span: binding.span,
+                mutable: binding.mutable,
+                ty: binding.ty,
                 value,
-                ..binding.clone()
             },
             known,
         )
@@ -609,4 +615,5 @@ mod tests {
         );
         assert_eq!(errors(&deep, "").len(), 1);
     }
+
 }
