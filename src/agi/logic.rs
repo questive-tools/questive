@@ -39,7 +39,7 @@ pub enum Instr {
     /// `animate.obj(oN)`: adds object N to the objects the interpreter
     /// animates.
     AnimateObj(u8),
-    /// `draw(oN)`: shows object N, moving it to the nearest place it can
+    /// `draw(oN)`: shows object N, first moving it to a nearby place it can
     /// be if it cannot be where it is.
     Draw(u8),
     /// `position(oN, X, Y)`: moves object N, which must not be drawn, to

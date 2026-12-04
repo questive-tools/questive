@@ -123,7 +123,7 @@ error: `y` is out of range for AGI
 
 The valid range also depends on the view, because `ego`'s whole first cel must fit on the screen: a wider cel needs a smaller `x`, and a cel more than 38 pixels high needs a `y` larger than 37.
 
-The starting position is not checked against the control lines. If `ego` starts on a block line, the interpreter moves it to the nearest place it can stand.
+The starting position is not checked against the control lines. If `ego` starts on a block line, the interpreter moves it to a nearby place where it can stand.
 
 Leaving out `y` altogether, writing `y = -140;` or `y = 0140;`, or giving `ego` a view without `x` and `y`, are errors too.
 
