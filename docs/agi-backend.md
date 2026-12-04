@@ -191,7 +191,7 @@ The window is sized from the text after the first stage, which is why `C=\%x (D)
 
 ## Integers
 
-Integers are the interpreter's unsigned 8-bit values, 0 to 255. Every value the compiler can work out, such as a literal, a `let` binding or `200 + 100`, is checked against that range, at each step, and a known zero divisor is an error (see `src/fold.rs`). Arithmetic done while the game runs wraps modulo 256, as the interpreter's `addn`, `subn` and `mul.n` do: `255 + 1` is 0 and `0 - 1` is 255. `div.n` and `div.v` round down. AGI has no remainder command, so `A % B` is `A - A / B * B`.
+Integers are the interpreter's unsigned 8-bit values, 0 to 255. Every compile-time-known value (see [the design](DESIGN.md#values-and-expressions)), such as a literal, a `let` binding or `200 + 100`, is checked against that range, at each step, and a known zero divisor is an error (see `src/fold.rs`). Arithmetic done while the game runs wraps modulo 256, as the interpreter's `addn`, `subn` and `mul.n` do: `255 + 1` is 0 and `0 - 1` is 255. `div.n` and `div.v` round down. AGI has no remainder command, so `A % B` is `A - A / B * B`.
 
 ## Bindings
 
@@ -201,7 +201,7 @@ Global bindings are initialized in logic 0, in the first cycle of a new game, be
 
 Expressions are worked out in temporary variables and flags, which follow the bindings of the logic they are in and are reused once a statement or a tested condition no longer needs them. A condition made only of comparisons and flag tests joined by `&&` is tested directly; others are evaluated into a flag first, with nested `if`s that skip the right operand of `&&` or `||` when the left one decides the result. An `if` with `else` records in a flag whether a branch has been taken, so that a long `else if` chain stays flat.
 
-Before dividing by a variable, the code tests it for zero. If it is zero, the game prints `Questive runtime error: division by zero.` and quits with `quit(1)`, the same command `quit()` uses, rather than letting the processor's divide error stop the interpreter. A divisor the compiler knows is not zero is not tested.
+Before dividing by a variable, the code tests it for zero. If it is zero, the game prints `Questive runtime error: division by zero.` and quits with `quit(1)`, the same command `quit()` uses, rather than letting the processor's divide error stop the interpreter. A compile-time-known divisor is never zero, so it is not tested.
 
 ## Limits
 

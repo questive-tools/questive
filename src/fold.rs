@@ -1,8 +1,9 @@
-//! Constant folding: works out every value the compiler can know and checks
-//! it against the target's integer range.
+//! Constant folding: works out every compile-time-known value, as defined in
+//! `docs/DESIGN.md`, and checks it against the target's integer range.
 //!
 //! Known values are integer and boolean literals, `let` bindings with known
-//! initializers, and operators applied to known values. Values are exact
+//! initializers, and operators applied to known values. A `var` binding is
+//! never known, so its run-time arithmetic is left to the target. Values are exact
 //! while they are worked out: a known value outside the target's range, at
 //! any step, is a source-located error rather than being wrapped. A known
 //! zero divisor is an error too.
@@ -111,10 +112,15 @@ impl Folder {
         } else {
             self.limits.known(&value)
         };
+        // Built field by field, so that the original initializer is not
+        // copied only to be replaced.
         (
             Binding {
+                name: binding.name.clone(),
+                span: binding.span,
+                mutable: binding.mutable,
+                ty: binding.ty,
                 value,
-                ..binding.clone()
             },
             known,
         )
@@ -608,5 +614,71 @@ mod tests {
             ")".repeat(64)
         );
         assert_eq!(errors(&deep, "").len(), 1);
+    }
+
+    #[test]
+    fn conditional_limits() {
+        let items = "var $x = 1; var $y = 2; let $k = 3; let $z = $k - 3;";
+        let handler = |body: &str| format!("on enter {{ {body} }}");
+        // A handler's block and 63 `if` blocks are as deep as the parser
+        // allows, with a 256-operator expression of mutable bindings, which
+        // is not folded, at the bottom.
+        let long = format!("$x{}", " + $y * $k".repeat(128));
+        let nested = |innermost: &str| {
+            handler(&format!(
+                "{}{innermost}{}",
+                "if $x < $y {".repeat(63),
+                "}".repeat(63)
+            ))
+        };
+        let (text, result) = folded(items, &nested(&format!("$x = {long};")));
+        let mut stmts = &result.unwrap().rooms[0].on_enter;
+        for _ in 0..63 {
+            let [Stmt::If { branches, .. }] = &stmts[..] else {
+                panic!("expected an `if`");
+            };
+            stmts = &branches[0].body;
+        }
+        let [Stmt::Assign { value, .. }] = &stmts[..] else {
+            panic!("expected an assignment");
+        };
+        // `$k` is replaced by its value; the rest is left to run time.
+        assert_eq!(describe(&text, value), format!("? <- {long}"));
+        let Expr::Binary { rhs, .. } = value else {
+            panic!("expected an operator");
+        };
+        assert!(matches!(**rhs, Expr::Binary { ref rhs, .. } if matches!(**rhs, Expr::Int { .. })));
+
+        // An error at the bottom is reported once.
+        assert_eq!(errors(items, &nested("$x = 300;")).len(), 1);
+        assert_eq!(
+            errors(
+                items,
+                &nested(&format!("$x = $x{} / $z;", " + $y * $k".repeat(127)))
+            )
+            .len(),
+            1
+        );
+
+        // A flat chain of 10,000 branches, valid and with an error in each.
+        let chain = |body: &str| {
+            handler(&format!(
+                "{}{{ {body} }}",
+                format!("if $x == $y {{ {body} }} else ").repeat(10_000)
+            ))
+        };
+        let (_, result) = folded(items, &chain("$x = $x / ($k - 1) + $y;"));
+        let folded = result.unwrap();
+        let [
+            Stmt::If {
+                branches,
+                otherwise,
+            },
+        ] = &folded.rooms[0].on_enter[..]
+        else {
+            panic!("expected an `if`");
+        };
+        assert_eq!((branches.len(), otherwise.len()), (10_000, 1));
+        assert_eq!(errors(items, &chain("$x %= $k - 3;")).len(), 10_001);
     }
 }
