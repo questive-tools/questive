@@ -27,6 +27,12 @@ struct Cli {
     input: PathBuf,
 }
 
+/// The stack for compiling. The compiler's passes recurse over the
+/// program's tree, which the parser keeps shallow enough for this; running
+/// them on their own thread gives them the same stack on every platform,
+/// where the main thread's may be as small as 1 MiB.
+const STACK_SIZE: usize = 32 * 1024 * 1024;
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let name = cli.input.display().to_string();
@@ -38,7 +44,15 @@ fn main() -> ExitCode {
         }
     };
     let mut read = questive::read_relative_to(&cli.input, questive::agi::MAX_RESOURCE_LEN);
-    let (files, report) = questive::compile_source(&name, &bytes, &mut read);
+    let (files, report) = std::thread::scope(|scope| {
+        let compiler = std::thread::Builder::new()
+            .stack_size(STACK_SIZE)
+            .spawn_scoped(scope, || questive::compile_source(&name, &bytes, &mut read))
+            .expect("start the compiler thread");
+        compiler
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    });
     if !report.diagnostics.is_empty() {
         eprint!("{}", report.render());
     }
