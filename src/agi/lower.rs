@@ -12,6 +12,7 @@
 //!     assignn(v10, 2);           // normal speed
 //!     set.key(0, 44, c_quit);    // Alt+Z
 //!     set(f_place_ego);          // if ego has a view
+//!     ...                        // initialize the global bindings
 //!     new.room(START_ROOM);      // ends this cycle
 //! }
 //! if (controller(c_quit)) {
@@ -31,8 +32,11 @@
 //! with the arrow keys, animating it, and keeps it out of the places the
 //! picture's control lines block:
 //!
+//! Bindings, statements and expressions are lowered in `code.rs`.
+//!
 //! ```text
 //! if (isset(f5)) {
+//!     ...                        // initialize the room's bindings
 //!     assignn(v200, PICTURE);    // picture commands take a variable
 //!     load.pic(v200);
 //!     draw.pic(v200);
@@ -56,9 +60,10 @@
 
 use crate::diagnostic::Diagnostic;
 use crate::fold;
-use crate::game::{Direction, Game, Position, Stmt};
+use crate::game::{Direction, Game, Position};
 use crate::source::Span;
 
+use super::code::{self, Code};
 use super::logic::{self, Cond, Instr};
 use super::view;
 
@@ -217,38 +222,6 @@ const LIMITS: fold::Limits = fold::Limits {
     target: "AGI",
 };
 
-/// Reports the first variable and the first `if` statement, which the AGI
-/// backend does not support yet.
-fn unsupported(game: &Game) -> Vec<Diagnostic> {
-    let mut variable = game.globals.first().map(|binding| binding.span);
-    let mut condition = None;
-    for room in &game.rooms {
-        if let Some(binding) = room.bindings.first() {
-            variable.get_or_insert(binding.span);
-        }
-        for stmt in &room.on_enter {
-            match stmt {
-                Stmt::Assign { span, .. } => {
-                    variable.get_or_insert(*span);
-                }
-                Stmt::If { branches, .. } => {
-                    condition.get_or_insert(branches[0].condition.span());
-                }
-                Stmt::Print { .. } | Stmt::Quit { .. } => {}
-            }
-        }
-    }
-    let error = |what: &str, span| {
-        Diagnostic::error(format!("{what} are not supported by the AGI backend yet"))
-            .with_span(span)
-    };
-    variable
-        .map(|span| error("variables", span))
-        .into_iter()
-        .chain(condition.map(|span| error("`if` statements", span)))
-        .collect()
-}
-
 /// Lowers a game to encoded resources. Pictures and views are validated
 /// separately, and may be invalid: `views` holds what was found checking
 /// each of `game.views`, or `None` for an invalid one, whose error has been
@@ -264,10 +237,19 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         );
         return Err(diagnostics);
     }
-    if let Err(errors) = fold::fold(game, LIMITS) {
-        diagnostics.extend(errors);
-    }
-    diagnostics.extend(unsupported(game));
+    // Values are checked before storage is allocated, which needs to know
+    // which `let` bindings have known values.
+    let storage = fold::fold(game, LIMITS).and_then(|folded| {
+        let storage = code::allocate(&folded)?;
+        Ok((folded, storage))
+    });
+    let (folded, storage) = match storage {
+        Ok(result) => result,
+        Err(errors) => {
+            diagnostics.extend(errors);
+            return Err(diagnostics);
+        }
+    };
 
     // `ego`'s view number and starting position, if it is drawn. A starting
     // position is checked even without a view.
@@ -294,6 +276,9 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     if game.ego_view.is_some() {
         new_game.push(Instr::Set(PLACE_EGO_FLAG));
     }
+    let mut main_messages = Messages::default();
+    Code::new(&storage, None, &mut main_messages, &mut diagnostics)
+        .initialize(&folded.globals, &mut new_game);
     new_game.push(Instr::NewRoom(start));
     let mut main = vec![
         Instr::If(Cond::Not(Box::new(Cond::IsSet(STARTED_FLAG))), new_game),
@@ -304,7 +289,17 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         main.extend(standing());
     }
     main.push(Instr::Return);
-    let mut logics = vec![logic::resource(&logic::encode(&main).unwrap(), &[]).unwrap()];
+    // The main logic is small: at most one message, and a few dozen
+    // instructions for each global binding.
+    let main = logic::encode(&main).and_then(|code| logic::resource(&code, &main_messages.0));
+    let mut logics = Vec::new();
+    match main {
+        Ok(main) => logics.push(main),
+        Err(_) => diagnostics.push(
+            Diagnostic::error("the global bindings are too large for an AGI logic")
+                .with_note("they are initialized in the main logic, which is limited to 64 KiB"),
+        ),
+    }
 
     // Only rooms use pictures, so there are at most as many as rooms.
     let mut pictures = Vec::new();
@@ -335,9 +330,11 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         u8::try_from(pictures.len() - 1).expect("room count checked")
     });
 
-    for room in &game.rooms {
+    for (index, (room, folded_room)) in game.rooms.iter().zip(&folded.rooms).enumerate() {
         let mut messages = Messages::default();
         let mut on_enter = Vec::new();
+        Code::new(&storage, Some(index), &mut messages, &mut diagnostics)
+            .initialize(&folded_room.bindings, &mut on_enter);
         let picture = match room.picture {
             Some(index) => Some(numbers[index].expect("a room's picture is used")),
             None => black,
@@ -369,28 +366,8 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         if picture.is_some() {
             on_enter.push(Instr::ShowPic);
         }
-        for stmt in &room.on_enter {
-            match stmt {
-                Stmt::Print { text, span } => {
-                    let errors = check_repertoire(text, *span);
-                    if !errors.is_empty() {
-                        diagnostics.extend(errors);
-                        continue;
-                    }
-                    match messages.number(escape(text)) {
-                        Some(number) => on_enter.push(Instr::Print(number)),
-                        None => diagnostics.push(
-                            Diagnostic::error("too many different messages in one room for AGI")
-                                .with_span(*span)
-                                .with_note("an AGI logic holds at most 255 messages"),
-                        ),
-                    }
-                }
-                Stmt::Quit { .. } => on_enter.push(Instr::Quit(1)),
-                // Reported by `unsupported`.
-                Stmt::Assign { .. } | Stmt::If { .. } => {}
-            }
-        }
+        Code::new(&storage, Some(index), &mut messages, &mut diagnostics)
+            .stmts(&folded_room.on_enter, &mut on_enter);
         let mut code = vec![Instr::If(Cond::IsSet(NEW_ROOM_FLAG), on_enter)];
         // Walking off an edge with an exit goes to its room. `new.room`
         // puts `ego` at the opposite edge.
@@ -514,11 +491,11 @@ fn cel_note(width: u64, height: u64) -> String {
 
 /// A logic's message table, without duplicates.
 #[derive(Default)]
-struct Messages(Vec<Vec<u8>>);
+pub(super) struct Messages(Vec<Vec<u8>>);
 
 impl Messages {
     /// The 1-based number of a message, adding it if it is new.
-    fn number(&mut self, text: Vec<u8>) -> Option<u8> {
+    pub(super) fn number(&mut self, text: Vec<u8>) -> Option<u8> {
         let index = match self.0.iter().position(|m| *m == text) {
             Some(index) => index,
             None => {
@@ -538,7 +515,7 @@ impl Messages {
 /// own `%` substitutions and `\` escapes, so even an escaped `%` can be
 /// replaced by a number or read past the end of the message. See
 /// `docs/agi-backend.md`.
-fn check_repertoire(text: &str, span: Span) -> Vec<Diagnostic> {
+pub(super) fn check_repertoire(text: &str, span: Span) -> Vec<Diagnostic> {
     // String literals have no escapes yet, so text maps directly to source.
     let char_span = |index: usize, c: char| {
         let start = span.start + 1 + index;
@@ -585,7 +562,7 @@ fn check_repertoire(text: &str, span: Span) -> Vec<Diagnostic> {
 /// Encodes message text for AGI `print`, which treats `\` as an escape for
 /// the next character, so each backslash is doubled. Text containing `%` is
 /// rejected by [`check_repertoire`] before encoding.
-fn escape(text: &str) -> Vec<u8> {
+pub(super) fn escape(text: &str) -> Vec<u8> {
     debug_assert!(!text.contains('%'));
     let mut out = Vec::with_capacity(text.len());
     for byte in text.bytes() {
@@ -600,7 +577,7 @@ fn escape(text: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::{Coordinate, Exit, Resource, Room};
+    use crate::game::{Coordinate, Exit, Resource, Room, Stmt};
 
     fn room(name: &str, on_enter: Vec<Stmt>) -> Room {
         Room {
