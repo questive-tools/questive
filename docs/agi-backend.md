@@ -43,7 +43,7 @@ call.v(v0);             // v0 is the current room
 return();
 ```
 
-A room logic runs its `on enter` handler while the interpreter's new-room flag, `f5`, is set, which it is during the first cycle in a room. A room with a `picture` first draws it, and if `ego` has a view, `ego` is drawn too (see [Ego](#ego)). The picture is then shown, so the whole scene is on screen before the handler runs. `show.pic()` is also used in a room without a picture if `ego` has a view, because the interpreter puts no object on the screen until a picture has been shown (`picVisible` in Sierra's `PICTURE.C` and `CMOBJSBR.ASM`). It shows the picture buffer, which is empty and black at the start of a game:
+A room logic runs its `on enter` handler while the interpreter's new-room flag, `f5`, is set, which it is during the first cycle in a room. A room with a `picture` first draws it, and if `ego` has a view, `ego` is drawn too (see [Ego](#ego)). The picture is then shown, so the whole scene is on screen before the handler runs. A room without a picture draws and shows a black picture if `ego` has a view, because the interpreter puts no object on the screen until a picture has been shown (`picVisible` in Sierra's `PICTURE.C` and `CMOBJSBR.ASM`), and to clear the picture buffer (see [Moving between rooms](#moving-between-rooms)):
 
 ```text
 if (isset(f5)) {
@@ -63,10 +63,13 @@ if (isset(f5)) {
     print(m1);          // print("...")
     quit(1);            // quit(): quit without asking
 }
+if (equaln(v2, 2)) {    // every cycle: east = ROOM (see Moving between rooms)
+    new.room(ROOM);
+}
 return();
 ```
 
-A room without a `picture` has no picture-drawing commands, as in M1, and an `ego` without a view has no object commands and no `show.pic()`. What the screen shows on moving from a room with a picture to one without is left to the room transition design.
+A room without a picture draws a black picture that `qvc` adds after the imported pictures, unless no room has a picture and `ego` has no view. Such a game, as in M1, has no picture commands, and an `ego` without a view has no object commands.
 
 `v10` is the interpreter's delay between cycles, in twentieths of a second. It starts at 0, which runs the game as fast as the computer allows, so that `ego` crosses the screen in under a second on a fast machine. Sierra's games start at 2, which their menus call normal speed, and so does every compiled game. Flags 200 and 201 are cleared when the game restarts, so a restart is a new game, as the [design](DESIGN.md#future-game-wide-initialization) requires, and `ego` starts at its starting position again. Each distinct message is stored once per logic.
 
@@ -107,9 +110,9 @@ An error points at the `file` string and gives the byte offset of the problem. A
 
 `ego` is animated object 0. If it has a view, every room logic adds it to the animated objects and draws it when the room is entered, because `new.room` removes every object from the screen. The interpreter then does the rest natively: the arrow keys move `ego` (pressing one again stops it), it is animated with the loop for its direction while it moves, and it is drawn in front of or behind parts of the picture according to the picture's priority screen. It cannot walk onto the picture's control lines that block movement (priority 0) or past the horizon. None of this needs logic code. A view meant for walking has a loop for each direction, in the interpreter's order: right, left, down, up.
 
-`ego` is moved to its starting position, `x` and `y`, only at the start of a game: flag 201 is set for the first room's entry and reset once `ego` has been placed. Where `ego` appears on later entries is left to the room transition design.
+`ego` is moved to its starting position, `x` and `y`, only at the start of a game: flag 201 is set for the first room's entry and reset once `ego` has been placed. On later entries, `new.room` places it (see [Moving between rooms](#moving-between-rooms)).
 
-On AGI, `x` is the column of `ego`'s left edge and `y` the row of its bottom edge, on the 160 × 168 picture. When the interpreter draws an object, it moves it to the nearest acceptable position if it cannot be where it is (`FindPosn` and `GoodPos` in Sierra's `FINDPOSN.C`). So that `ego` appears where the source says, the starting position must be one the interpreter accepts as it stands, checked against cel 0 of loop 0 of `ego`'s view, the cel it is first drawn with:
+On AGI, `x` is the column of `ego`'s left edge and `y` the row of its bottom edge, on the 160 × 168 picture. When the interpreter draws an object that cannot be where it is, it moves it (`FindPosn` and `GoodPos` in Sierra's `FINDPOSN.C`). It steps along a square spiral, one pixel left, one down, two right, two up, three left and so on, and stops at the first acceptable position, which is near the original one but not always the nearest. So that `ego` appears where the source says, the starting position must be one the interpreter accepts as it stands, checked against cel 0 of loop 0 of `ego`'s view, the cel it is first drawn with:
 
 - the cel lies entirely on the picture: `x` is at most 160 minus the cel's width, and `y` is at least the cel's height minus 1 and at most 167;
 - `y` is below the horizon, which is at row 36 when a room starts: `y` is at least 37.
@@ -119,6 +122,16 @@ Either error points at the coordinate's literal and gives its valid range. A lit
 An `ego` without a view may still have a starting position. Nothing is drawn, and what an invisible, positioned `ego` means at run time is left open, but the position must still be on the picture: `x` from 0 to 159 and `y` from 0 to 167. The cel and horizon checks need a view, and are skipped if `ego`'s view is invalid, as that is reported on its own.
 
 `qvc` validates each view once. Lowering uses the first cel's size found while validating it, and does not read an invalid view.
+
+## Moving between rooms
+
+The interpreter sets `v2` during the cycle in which `ego` walks into an edge of the screen: 1 for the top, 2 the right, 3 the bottom and 4 the left (`MoveObjs` in Sierra's `MOVEOBJS.C`). Walking up to the horizon counts as the top edge. `v2` is 0 in every other cycle. After its entry block, a room logic tests `v2` once for each of the room's exits, in declaration order, and calls `new.room` for the exit's room. `north` is the top edge, `east` the right, `south` the bottom and `west` the left. `new.room` ends the cycle, so at most one exit is taken. An exit to the room itself calls `new.room` for that room, so the room is entered again: its picture and `ego` are drawn, and `on enter` runs.
+
+`new.room` itself puts `ego` at the opposite edge of the new room (`NewRoom` in Sierra's `NEWROOM.C`). Leaving by the top puts `ego` at `y` 167, by the right at `x` 0, by the bottom at `y` 37, just below the default horizon, and by the left at `x` 160 minus `ego`'s width. The other coordinate is unchanged. Flag 201 is not set after the start of the game, so the room logic leaves this position alone. If `ego` cannot stand there, for example on a block line, the interpreter moves it along the spiral described in [Ego](#ego) when it is drawn. `qvc` does not check arrival points against the picture. The interpreter considers only the row of `ego`'s feet, so `ego` can arrive inside an area that block lines enclose on every side but the edge, and can then only leave by that edge. At an edge without an exit, the interpreter simply stops `ego`.
+
+The interpreter shows loop 0 of `ego`'s view whenever `ego` walks right. If the cels of that loop differ in width, `ego` never reaches the right edge. When a wider cel would cross it, `SetCel` (Sierra's `VIEW.C`) moves `ego` back inside and sets `REPOS`, so that `MoveObjs` does not move it that cycle and does not record an edge. As the loop cycles back to the wider cel, `ego` keeps being moved back. An `east` exit then cannot be taken, and `qvc` warns at the first one. The other edges are not affected: `x` is the left edge of the cel and `y` its bottom row, so the left, top and bottom edges do not depend on the cel's size, and `set.view`, which keeps `ego`'s loop and cel on entry, would move `ego` back inside the right or top edge in the same way if its cel crossed one.
+
+`new.room` does not clear the picture buffer, which holds the last room's picture with `ego` drawn into it. `NewRoom` forgets the background saved from under each object rather than restoring it (`obj->save = NULL`), so `ego` is left behind in the buffer where it stood. A room without a picture would show both, so `qvc` adds a picture of its own, drawn by every room without an imported one when any room has a picture or `ego` has a view. It fills the screen with black (`F0 00 F8 00 00 FF`: black, then a fill from the top-left corner of the screen, which `draw.pic` has just cleared to white) and leaves the priority screen empty. It is numbered after the imported pictures. A game with a picture in every room does not need it, and nor does a game with no pictures and no view for `ego`, as nothing is ever drawn.
 
 ## Leaving a game
 
@@ -183,6 +196,20 @@ Chapter 3's game (`docs/tutorial/03-meet-ego`), the first with a view, was run o
 - Alt+Z shows "Press ENTER to quit. Press ESC to keep playing." Esc returns to the game, and Enter returns to DOS or closes ScummVM.
 
 A game whose room has no picture and whose `ego` has chapter 3's view was run on both interpreters as well. Before `show.pic()` was added for this case, `ego` was invisible on both. With it, `ego` is drawn on a black background and walks left, right and down without leaving trails.
+
+Room transitions were checked the same way, on both interpreters:
+
+- Chapter 4: walking off the beach's right edge, below the rock, enters the cove, with its picture, its message and `ego` at its left edge at the same height. The pool's block line stops `ego`. Walking off the cove's left edge returns to the beach, at its right edge, with its message again.
+- A game with the beach and a room without a picture, which has exits east to itself and west to the beach: the room without a picture is black rather than showing the beach. Walking off its right edge enters it again at its left edge, with its message, and walking off its left edge returns to the beach.
+- A game with two rooms without pictures, linked by `south` and `north`: walking off the bottom arrives just below the horizon, and walking up to the horizon arrives at the bottom.
+
+In the last game, before rooms without a picture drew the black picture, 2.936 left an image of `ego` behind in each room, where it stood when it left, as `NewRoom` does not erase objects. ScummVM did not.
+
+Test games, not part of the repository, with plain green and magenta pictures, checked these cases on both interpreters:
+
+- Cels of different sizes. With a view whose loop 0 cels are 5, 12 and 8 pixels wide, `ego` walked right up to the right edge and stayed there, moving back and forth, and the `east` exit was never taken, as described in [Moving between rooms](#moving-between-rooms). With loop 0 cels all 8 pixels wide but 12, 22 and 16 high, `east` worked: `ego` arrived at the left edge and walked on, with no transition back. Walking left with cels 12, 5 and 9 pixels wide took the `west` exit and arrived at the right edge, entirely on the screen, and walked on. Walking off the bottom with cels 7 by 16 and 10 by 10 arrived below the horizon.
+- Arrival on block lines. Arriving at the left edge on a block line running down from row 100 to 140 at column 3, `ego` was placed just right of the line. Arriving below the horizon on a block line along row 37 placed `ego` with its feet just below the line. Both walked on normally. Arriving at the right edge inside a box of block lines open to that edge, `ego` was placed inside it, could not walk out through its sides, and left through the open edge.
+- Edges without exits. In chapter 4, walking `ego` into the beach's bottom and left edges and its bottom-left corner, which have no exits, repeatedly and from different positions, did nothing. Walking off the right edge then entered the cove once: its message appeared once, and nothing more happened after it was closed.
 
 `cargo test` checks that chapter 3's picture and view are packaged unchanged. Physical DOS hardware has not been tested yet.
 

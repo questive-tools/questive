@@ -237,7 +237,32 @@ The M1 compiler accepts `object ego` without a superclass, because classes are n
 
 Accepted for M2 (#23): `ego`'s `x` and `y` properties give its position when the game starts. Each is an [integer literal](#integer-literals), and they are set together: giving one without the other is a source-located error. An `ego` with a `view` must have a starting position, so there is no hidden default; an `ego` without a view may have one or not.
 
-The position applies only at the start of a game. Where `ego` appears on later entries to a room is part of the room transition design. The coordinates are the target's, as is the range of valid values: on AGI, `x` is the column of ego's left edge and `y` the row of its bottom edge, on the 160 × 168 picture. The AGI target's checks are described in [agi-backend.md](agi-backend.md#ego).
+The position applies only at the start of a game. On later entries to a room, `ego` arrives as described in [Moving between rooms](#moving-between-rooms). The coordinates are the target's, as is the range of valid values: on AGI, `x` is the column of ego's left edge and `y` the row of its bottom edge, on the 160 × 168 picture. The AGI target's checks are described in [agi-backend.md](agi-backend.md#ego).
+
+### Moving between rooms
+
+Accepted for M2 (#23): the player moves `ego` from room to room by walking it off the edges of the screen.
+
+```text
+room beach {
+    picture = beach_picture;
+    east = cove;
+}
+
+room cove {
+    picture = cove_picture;
+    west = beach;
+}
+```
+
+- A room's `north`, `south`, `east` and `west` properties each name the room that `ego` goes to when it walks off that edge of the room. Each is optional, and may name the room itself or a room declared later. A value that is not a room, or a property set twice, is a source-located error.
+- The directions name the edges of the room as the player sees it: `east` and `west` are its right and left edges, `south` the edge nearest the player, at the bottom of the screen, and `north` the far edge. On AGI, `north` is the horizon, above which `ego` cannot walk.
+- Walking off an edge that has an exit is a transition to the named room: the room's picture is shown, `ego` is drawn, and the room's `on enter` handler runs, on every entry. An exit to the room itself is a real transition, a new visit to the room, as [Room bindings](#room-bindings) requires. At an edge without an exit, `ego` stops.
+- `ego` arrives at the opposite edge of the new room, keeping its position along the edge: leaving east two-thirds of the way down the screen arrives at the west edge, two-thirds of the way down. There is no syntax for arrival positions. If the arrival point is somewhere `ego` cannot stand, the target moves it to a nearby place where it can, which need not be the nearest. `qvc` does not check arrival points against the destination's picture: an author keeps the edges with exits clear.
+- `ego`'s `x` and `y` give its position only when the game starts, never on a transition.
+- Only the player's walking triggers an exit. There is no statement to move `ego` to another room yet, so for now an exit can only be taken if `ego` has a view. Exits are still valid without one, as they describe the world, and may be taken by other means later; `qvc` warns that the player cannot walk through them.
+
+Still open: exits that do not follow an edge, such as doors; exits that depend on the game's state; explicit arrival positions; and a statement to change rooms. The AGI details are in [agi-backend.md](agi-backend.md#moving-between-rooms).
 
 ## Future game-wide initialization
 
@@ -383,7 +408,7 @@ object ego {
 **References.**
 
 - A room's `picture` property names the picture shown when the room is entered. `ego`'s `view` property names the view used to display it. In M2, `view` is supported only on `ego`; other objects with a graphical representation come later.
-- Both properties are optional. A room without `picture` draws no background, and an `ego` without `view` has no animated graphical representation. Existing M1 programs therefore compile and run unchanged, and the tutorial can introduce a room background before it introduces an animated `ego`. What the screen shows on moving from a room with a picture to one without is settled with the room transition design.
+- Both properties are optional. A room without `picture` draws no background, and an `ego` without `view` has no animated graphical representation. Existing M1 programs therefore compile and run unchanged, and the tutorial can introduce a room background before it introduces an animated `ego`. A room without a picture shows an empty black screen whenever it is entered, including after a room with a picture (see [Moving between rooms](#moving-between-rooms)).
 - A reference must name a declaration of the right kind. A name that is undeclared, or names a room, object or the other resource kind, is a source-located error. As for rooms, a reference may come before the declaration it names.
 - A picture or view that nothing references is a warning. It is still read and validated, but not packaged.
 

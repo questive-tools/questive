@@ -81,6 +81,10 @@ pub struct Checked {
     /// The width and height of cel 0 of loop 0: the cel an object is first
     /// drawn with.
     pub first_cel: (u8, u8),
+    /// The narrowest and widest cels of loop 0, which the interpreter shows
+    /// whenever an object walks right, since only loop 0 is ever selected
+    /// for that.
+    pub loop_0_widths: (u8, u8),
 }
 
 /// Checks that a view file is a valid AGI view that fits in a resource,
@@ -89,6 +93,7 @@ pub fn check(view: &Resource) -> Result<Checked, Diagnostic> {
     super::check_import(view, "view", validate, other_format)?;
     Ok(Checked {
         first_cel: first_cel_size(&view.data),
+        loop_0_widths: loop_0_widths(&view.data),
     })
 }
 
@@ -166,6 +171,16 @@ fn first_cel_size(data: &[u8]) -> (u8, u8) {
     let first_loop = word(HEADER_LEN);
     let cel = first_loop + word(first_loop + 1);
     (data[cel], data[cel + 1])
+}
+
+/// The narrowest and widest cels of loop 0 of a valid view.
+fn loop_0_widths(data: &[u8]) -> (u8, u8) {
+    let word = |at: usize| usize::from(u16::from_le_bytes([data[at], data[at + 1]]));
+    let first_loop = word(HEADER_LEN);
+    let widths = (0..usize::from(data[first_loop]))
+        .map(|cel| data[first_loop + word(first_loop + 1 + 2 * cel)]);
+    let narrowest = widths.clone().min().expect("a valid loop has cels");
+    (narrowest, widths.max().expect("a valid loop has cels"))
 }
 
 /// Validates a raw AGI view, simulating mirrored cels within `limits`.
@@ -1188,8 +1203,26 @@ mod tests {
     fn diagnostics() {
         assert_eq!(
             check(&resource(&MINIMAL)),
-            Ok(Checked { first_cel: (1, 1) })
+            Ok(Checked {
+                first_cel: (1, 1),
+                loop_0_widths: (1, 1)
+            })
         );
+        // The widths are of loop 0's cels only.
+        let data = build(
+            &[
+                Loop::Cels(&[
+                    cel(2, 1, &[0x42, 0]),
+                    cel(5, 2, &[0x45, 0, 0x45, 0]),
+                    cel(1, 1, &[0x41, 0]),
+                ]),
+                Loop::Cels(&[cel(9, 1, &[0x49, 0])]),
+            ],
+            None,
+        );
+        let checked = check(&resource(&data)).unwrap();
+        assert_eq!(checked.first_cel, (2, 1));
+        assert_eq!(checked.loop_0_widths, (1, 5));
         assert_eq!(
             notes(&MINIMAL[..14]),
             ["at byte offset 14 (0xE): cel 0 of loop 0 runs past the end of the file"]

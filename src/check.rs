@@ -12,9 +12,9 @@
 use std::collections::HashMap;
 use std::io;
 
-use crate::ast::{Call, Expr, Ident, Item, ObjectDecl, Program, Property, ResourceDecl};
+use crate::ast::{Call, Expr, Ident, Item, ObjectDecl, Program, Property, ResourceDecl, RoomDecl};
 use crate::diagnostic::Diagnostic;
-use crate::game::{Coordinate, Game, Position, Resource, Room, Stmt};
+use crate::game::{Coordinate, Direction, Exit, Game, Position, Resource, Room, Stmt};
 use crate::source::Span;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -101,36 +101,72 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
         }
     };
 
-    let rooms: Vec<Room> = program
+    let room_decls: Vec<&RoomDecl> = program
         .items
         .iter()
         .filter_map(|item| match item {
             Item::Room(room) => Some(room),
             Item::Object(_) | Item::Picture(_) | Item::View(_) => None,
         })
+        .collect();
+    // Rooms by name. A duplicate name keeps the first room, as for
+    // resources; the duplicate has already been reported.
+    let mut room_index: HashMap<&str, usize> = HashMap::new();
+    for (index, room) in room_decls.iter().enumerate() {
+        room_index.entry(room.name.name.as_str()).or_insert(index);
+    }
+    let mut first_exit: Option<Span> = None;
+    let rooms: Vec<Room> = room_decls
+        .iter()
         .map(|room| {
             let mut picture = None;
             let mut picture_set: Option<&Property> = None;
+            let mut exits = Vec::new();
+            let mut exits_set: [Option<&Property>; 4] = [None; 4];
             for property in &room.properties {
-                if property.name.name != "picture" {
-                    diagnostics.push(
-                        Diagnostic::error(format!(
-                            "property `{}` is not supported yet",
-                            property.name.name
-                        ))
-                        .with_span(property.name.span)
-                        .with_note("only `picture` is supported on rooms so far"),
-                    );
-                    continue;
-                }
-                if let Some(first) = picture_set {
+                let name = property.name.name.as_str();
+                let direction = Direction::ALL.into_iter().find(|d| d.name() == name);
+                let slot = match direction {
+                    Some(direction) => &mut exits_set[direction as usize],
+                    None if name == "picture" => &mut picture_set,
+                    None => {
+                        diagnostics.push(
+                            Diagnostic::error(format!("property `{name}` is not supported yet"))
+                                .with_span(property.name.span)
+                                .with_note(
+                                    "only `picture`, `north`, `south`, `east` and `west` are \
+                                     supported on rooms so far",
+                                ),
+                        );
+                        continue;
+                    }
+                };
+                if let Some(first) = *slot {
                     diagnostics.push(repeated(property, first));
                     continue;
                 }
-                picture_set = Some(property);
-                match resolve(&property.value, "picture", Kind::Picture, &names) {
-                    Ok(name) => picture = Some(pictures.use_name(name)),
-                    Err(diagnostic) => diagnostics.push(diagnostic),
+                *slot = Some(property);
+                let Some(direction) = direction else {
+                    match resolve(&property.value, "picture", Kind::Picture, &names) {
+                        Ok(name) => picture = Some(pictures.use_name(name)),
+                        Err(diagnostic) => diagnostics.push(diagnostic),
+                    }
+                    continue;
+                };
+                match resolve(&property.value, name, Kind::Room, &names) {
+                    Ok(target) => {
+                        first_exit.get_or_insert(property.name.span);
+                        exits.push(Exit {
+                            direction,
+                            room: room_index[target],
+                            span: property.name.span,
+                        });
+                    }
+                    Err(diagnostic) => diagnostics.push(diagnostic.with_note(format!(
+                        "`{name}` names the room `ego` goes to when it walks off the room's \
+                         {} edge",
+                        direction.name()
+                    ))),
                 }
             }
 
@@ -169,10 +205,25 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 name: room.name.name.clone(),
                 span: room.name.span,
                 picture,
+                exits,
                 on_enter,
             }
         })
         .collect();
+
+    // Exits are valid without a view for `ego`, but for now the player can
+    // only take them by walking `ego`, which needs one. Warn once.
+    if let (Some(span), None, Some(_)) = (first_exit, ego.view, ego.start) {
+        diagnostics.push(
+            Diagnostic::warning("`ego` has no view, so the player cannot walk it through exits")
+                .with_span(span)
+                .with_note(
+                    "exits are taken when the player walks `ego` off an edge of the room, \
+                     which needs `ego` to have a `view` and a starting position",
+                )
+                .with_note("this applies to every exit in the game"),
+        );
+    }
 
     // Warn about unused resources, in declaration order.
     let (mut next_picture, mut next_view) = (0, 0);
@@ -781,6 +832,100 @@ mod tests {
         let game = check_text("object ego { location = r; } room r {}").unwrap();
         assert_eq!(game.ego_view, None);
         assert!(game.views.is_empty());
+    }
+
+    #[test]
+    fn room_exits() {
+        // Without a view for ego, with a warning (see below).
+        let (game, _) = check_files(
+            "object ego { location = beach; }\n\
+             room beach { east = cove; south = beach; }\n\
+             room cove { west = beach; north = cove; }",
+            &[],
+        );
+        let game = game.unwrap();
+        let exits = |room: &Room| -> Vec<(Direction, usize)> {
+            room.exits
+                .iter()
+                .map(|exit| (exit.direction, exit.room))
+                .collect()
+        };
+        // In declaration order; an exit may lead back to the same room, and
+        // may name a room declared later.
+        assert_eq!(
+            exits(&game.rooms[0]),
+            [(Direction::East, 1), (Direction::South, 0)]
+        );
+        assert_eq!(
+            exits(&game.rooms[1]),
+            [(Direction::West, 0), (Direction::North, 1)]
+        );
+        // Each is located at its property's name.
+        assert_eq!(game.rooms[0].exits[0].span, Span::new(46, 50));
+        // Exits are optional.
+        let game = check_text("object ego { location = r; } room r {}").unwrap();
+        assert!(game.rooms[0].exits.is_empty());
+    }
+
+    #[test]
+    fn exits_without_a_view_for_ego_are_warned_about_once() {
+        let source = "object ego { location = r; }\n\
+                      room r { west = s; east = s; }\n\
+                      room s { west = r; }";
+        let (game, diagnostics) = check_files(source, &[]);
+        // The exits are still part of the game.
+        assert_eq!(game.unwrap().rooms[0].exits.len(), 2);
+        assert_eq!(diagnostics.len(), 1);
+        let warning = &diagnostics[0];
+        assert!(!warning.is_error());
+        assert_eq!(
+            warning.message,
+            "`ego` has no view, so the player cannot walk it through exits"
+        );
+        // At the first exit.
+        let at = source.find("west").unwrap();
+        assert_eq!(warning.span, Some(Span::new(at, at + 4)));
+        // With a view, there is nothing to warn about.
+        let (_, diagnostics) = check_files(
+            "object ego { location = r; view = v; x = 80; y = 140; }\n\
+             view v { file = \"v.agv\"; }\n\
+             room r { east = r; }",
+            &[("v.agv", b"v")],
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn room_exit_errors() {
+        let room = |properties: &str| {
+            format!(
+                "object ego {{ location = r; }} room r {{ {properties} }}\n\
+                 picture p {{ file = \"p.agp\"; }}"
+            )
+        };
+        let errors = check_text(&room("picture = p; east = p;")).unwrap_err();
+        assert_eq!(errors[0].message, "`east` must name a room");
+        assert_eq!(errors[0].label.as_deref(), Some("`p` is a picture"));
+        assert_eq!(
+            errors[0].notes.last().unwrap().message,
+            "`east` names the room `ego` goes to when it walks off the room's east edge"
+        );
+        let errors = check_text(&room("picture = p; west = cove;")).unwrap_err();
+        assert_eq!(errors[0].message, "cannot find room `cove`");
+        assert_eq!(
+            messages(&room("picture = p; north = \"r\";")),
+            ["`north` must name a room"]
+        );
+        assert_eq!(
+            messages(&room("picture = p; south = r; south = r;")),
+            ["`south` is set more than once"]
+        );
+        let errors = check_text(&room("picture = p; up = r;")).unwrap_err();
+        assert_eq!(errors[0].message, "property `up` is not supported yet");
+        assert_eq!(
+            errors[0].notes[0].message,
+            "only `picture`, `north`, `south`, `east` and `west` are supported on rooms so far"
+        );
     }
 
     #[test]

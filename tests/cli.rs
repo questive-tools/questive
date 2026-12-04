@@ -673,6 +673,57 @@ error: `x` is out of range for AGI
 }
 
 #[test]
+fn east_exits_warn_when_ego_cannot_reach_the_right_edge() {
+    // Loop 0 has a 1 × 1 cel and a 2 × 1 cel.
+    let view = [
+        1, 1, 1, 0, 0, 7, 0, //
+        2, 5, 0, 10, 0, //
+        1, 1, 0, 0x41, 0, //
+        2, 1, 0, 0x42, 0,
+    ];
+    let text = EGO_VIEW.replace("room beach {}", "room beach {\n    east = beach;\n}");
+    let path = view_game("east_exit_widths", &text, &view);
+    let out_dir = path.parent().unwrap().join("out");
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(path.parent().unwrap())
+        .args(["game.qv", "-o", out_dir.to_str().unwrap()])
+        .output()
+        .expect("run qvc");
+    // A warning: the game is still compiled.
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(out_dir.join("VOL.0").is_file());
+    assert_eq!(
+        stderr(&out),
+        "\
+warning: `ego` cannot walk off the right edge of the screen on AGI
+  --> game.qv:13:5
+   |
+13 |     east = beach;
+   |     ^^^^ so this exit cannot be taken
+  = note: the cels of loop 0 of `ego`'s view, which the interpreter shows as `ego` walks right, are from 1 to 2 pixels wide
+  = note: when a wider cel would cross the right edge, the interpreter moves `ego` back instead, so it never reaches the edge
+  = note: give every cel of loop 0 the same width
+  = note: this applies to every `east` exit in the game
+"
+    );
+
+    // Cels of one width, or no `east` exit, are fine.
+    for (test, text, view) in [
+        ("east_exit_one_width", text.as_str(), DOT),
+        (
+            "west_exit_widths",
+            &text.replace("east = beach", "west = beach"),
+            &view[..],
+        ),
+    ] {
+        let path = view_game(test, text, view);
+        let out = qvc(&["--check", path.to_str().unwrap()]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert!(out.stderr.is_empty(), "{}", stderr(&out));
+    }
+}
+
+#[test]
 fn unused_views_are_checked_with_a_warning() {
     let text = EGO_VIEW.replace("    view = ego_view;\n", "");
     let path = view_game("unused_view", &text, DOT);

@@ -39,7 +39,7 @@ pub enum Instr {
     /// `animate.obj(oN)`: adds object N to the objects the interpreter
     /// animates.
     AnimateObj(u8),
-    /// `draw(oN)`: shows object N, moving it to the nearest place it can
+    /// `draw(oN)`: shows object N, first moving it to a nearby place it can
     /// be if it cannot be where it is.
     Draw(u8),
     /// `position(oN, X, Y)`: moves object N, which must not be drawn, to
@@ -64,6 +64,8 @@ pub enum Instr {
 /// An `if` condition.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cond {
+    /// `equaln(vN, VALUE)`
+    EqualN(u8, u8),
     /// `isset(fN)`
     IsSet(u8),
     /// `controller(cN)`: whether controller N was set this cycle.
@@ -117,6 +119,7 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
 
 fn encode_cond(cond: &Cond, out: &mut Vec<u8>) {
     match cond {
+        Cond::EqualN(var, value) => out.extend([0x01, *var, *value]),
         Cond::IsSet(flag) => out.extend([0x07, *flag]),
         Cond::Controller(controller) => out.extend([0x0C, *controller]),
         Cond::Not(inner) => {
@@ -214,6 +217,7 @@ mod tests {
         let code = [
             Instr::SetKey(0, 0x2C, 1),
             Instr::If(Cond::Controller(1), vec![Instr::Quit(0)]),
+            Instr::If(Cond::EqualN(2, 4), vec![Instr::NewRoom(3)]),
             Instr::AnimateObj(0),
             Instr::LoadView(2),
             Instr::SetView(0, 2),
@@ -228,6 +232,7 @@ mod tests {
             [
                 0x79, 0, 0x2C, 1, //
                 0xFF, 0x0C, 1, 0xFF, 2, 0, 0x86, 0, //
+                0xFF, 0x01, 2, 4, 0xFF, 2, 0, 0x12, 3, //
                 0x21, 0, 0x1E, 2, 0x29, 0, 2, //
                 0xFF, 0x07, 201, 0xFF, 6, 0, 0x0D, 201, 0x25, 0, 80, 140, //
                 0x23, 0,

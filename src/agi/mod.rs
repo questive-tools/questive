@@ -94,8 +94,9 @@ impl OutputFile {
     }
 }
 
-/// Compiles a game to AGI 2 files.
-pub fn compile_v2(game: &Game) -> Result<Vec<OutputFile>, Vec<Diagnostic>> {
+/// Compiles a game to AGI 2 files. The files are `None` if any diagnostic
+/// is an error; warnings do not prevent them.
+pub fn compile_v2(game: &Game) -> (Option<Vec<OutputFile>>, Vec<Diagnostic>) {
     // Unused resources are validated too, though they are not packaged.
     let mut diagnostics: Vec<Diagnostic> = game
         .pictures
@@ -114,17 +115,25 @@ pub fn compile_v2(game: &Game) -> Result<Vec<OutputFile>, Vec<Diagnostic>> {
         })
         .collect();
     let resources = match lower::lower(game, &views) {
-        Ok(resources) if diagnostics.is_empty() => resources,
-        Ok(_) => return Err(diagnostics),
+        Ok(resources) if diagnostics.is_empty() => Some(resources),
+        Ok(_) => None,
         Err(errors) => {
             diagnostics.extend(errors);
-            return Err(diagnostics);
+            None
         }
     };
-    v2::files(&resources).map_err(|v2::TooLarge| {
-        vec![
-            Diagnostic::error("the game is too large for one AGI volume file")
-                .with_note("splitting game data across volumes is not supported yet"),
-        ]
-    })
+    diagnostics.extend(lower::warnings(game, &views));
+    let Some(resources) = resources else {
+        return (None, diagnostics);
+    };
+    match v2::files(&resources) {
+        Ok(files) => (Some(files), diagnostics),
+        Err(v2::TooLarge) => {
+            diagnostics.push(
+                Diagnostic::error("the game is too large for one AGI volume file")
+                    .with_note("splitting game data across volumes is not supported yet"),
+            );
+            (None, diagnostics)
+        }
+    }
 }
