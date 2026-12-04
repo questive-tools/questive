@@ -258,6 +258,18 @@ Test games, not part of the repository, with plain green and magenta pictures, c
 
 `cargo test` checks that chapter 3's picture and view are packaged unchanged.
 
+Bindings and expressions were checked with a test game, not part of the repository, on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0. Its room tests, one by one, and prints a message for any that fails:
+
+- wrapping: `255 + 1` is 0, `0 - 1` is 255 and `16 * 16` is 0, worked out at run time with `+=`, `-=` and `*=`;
+- `200 / 7` and `200 % 7`, by a variable;
+- each comparison, with the known value on either side;
+- `&&` and `||` that skip a division by a variable holding 0;
+- `!` and `==` on booleans, and an `else if` chain;
+- a room binding initialized before `on enter`, and a global binding initialized with a division by a variable;
+- `($a + 3) * ($seven - 5) % 4`.
+
+Both showed only "ALL PASS". The room then divides by a variable holding 0: both showed `Questive runtime error: division by zero.`, and pressing Enter returned to DOS or closed ScummVM, without the message after the division.
+
 ### Physical hardware
 
 The tutorial games, compiled from commit `ccbdf8e`, were run on interpreter 2.936 on:
