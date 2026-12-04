@@ -472,6 +472,7 @@ impl<'a> Scope<'a> {
                     lhs: Box::new(left),
                     rhs: Box::new(right),
                     op_span,
+                    span: lhs.span().to(rhs.span()),
                 },
                 result,
             )

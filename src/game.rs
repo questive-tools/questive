@@ -234,19 +234,22 @@ pub enum Expr {
         rhs: Box<Expr>,
         /// The operator.
         op_span: Span,
+        /// From the start of `lhs` to the end of `rhs`, including any
+        /// parentheses around them.
+        span: Span,
     },
 }
 
 impl Expr {
-    /// The source text the expression comes from, without any enclosing
-    /// parentheses.
+    /// The source text the expression comes from, without any parentheses
+    /// around the whole expression.
     pub fn span(&self) -> Span {
         match self {
             Expr::Int { span, .. }
             | Expr::Bool { span, .. }
             | Expr::Var { span, .. }
-            | Expr::Not { span, .. } => *span,
-            Expr::Binary { lhs, rhs, .. } => lhs.span().to(rhs.span()),
+            | Expr::Not { span, .. }
+            | Expr::Binary { span, .. } => *span,
         }
     }
 }
