@@ -189,7 +189,7 @@ The window is sized from the text after the first stage, which is why `C=\%x (D)
 
 ## Integers
 
-Integers are the interpreter's unsigned 8-bit values, 0 to 255. Every value the compiler can work out, such as a literal, a `let` binding or `200 + 100`, is checked against that range, at each step, and a known zero divisor is an error (see `src/fold.rs`). Arithmetic done while the game runs wraps modulo 256, as the interpreter's `addn`, `subn` and `mul.n` do: `255 + 1` is 0 and `0 - 1` is 255. Variables and `if` statements are not lowered yet, so for now these checks are the only part of them the backend implements.
+Integers are the interpreter's unsigned 8-bit values, 0 to 255. Every compile-time-known value (see [the design](DESIGN.md#values-and-expressions)), such as a literal, a `let` binding or `200 + 100`, is checked against that range, at each step, and a known zero divisor is an error (see `src/fold.rs`). Arithmetic done while the game runs wraps modulo 256, as the interpreter's `addn`, `subn` and `mul.n` do: `255 + 1` is 0 and `0 - 1` is 255. Variables and `if` statements are not lowered yet, so for now these checks are the only part of them the backend implements.
 
 ## Limits
 
