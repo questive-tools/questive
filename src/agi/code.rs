@@ -370,39 +370,68 @@ impl<'a> Code<'a> {
         otherwise: &[Stmt],
         out: &mut Vec<Instr>,
     ) -> Option<()> {
-        // A branch whose condition is known false is never taken, and the
-        // branches after one known true never are.
+        // A branch whose condition is known false is never taken, and
+        // neither are the branches after one known true, nor the `else`.
+        // They generate no code, but their messages are still checked.
         let mut live = Vec::new();
-        let mut otherwise = Some(otherwise);
+        let mut live_otherwise = Some(otherwise);
+        let mut dead: Vec<&[Stmt]> = Vec::new();
+        let mut decided = false;
         for branch in branches {
             match branch.condition {
-                Expr::Bool { value: false, .. } => {}
+                _ if decided => dead.push(&branch.body),
+                Expr::Bool { value: false, .. } => dead.push(&branch.body),
                 Expr::Bool { value: true, .. } => {
-                    otherwise = Some(&branch.body);
-                    break;
+                    decided = true;
+                    live_otherwise = Some(&branch.body);
                 }
                 _ => live.push(branch),
             }
         }
-        let otherwise = otherwise.filter(|body| !body.is_empty());
+        if decided {
+            dead.push(otherwise);
+        }
+        for body in dead {
+            self.check_messages(body);
+        }
+        let otherwise = live_otherwise.filter(|body| !body.is_empty());
+        // If generating a condition fails, the branches from there on are
+        // not lowered, but their messages are still checked.
+        let rest = |code: &mut Self, from: usize| {
+            for branch in &live[from..] {
+                code.check_messages(&branch.body);
+            }
+            code.check_messages(otherwise.unwrap_or_default());
+        };
         match (&live[..], otherwise) {
             ([], None) => {}
             ([], Some(body)) => self.stmts(body, out),
             ([branch], None) => {
-                let cond = self.cond(&branch.condition, out)?;
+                let pools = self.pools;
+                let Some(cond) = self.cond(&branch.condition, out) else {
+                    rest(self, 0);
+                    return None;
+                };
+                // The temporaries for the condition are free once it has
+                // been tested.
+                self.pools = pools;
                 let mut body = Vec::new();
                 self.stmts(&branch.body, &mut body);
                 out.push(Instr::If(cond, body));
             }
             _ => {
-                let done = self.temp_flag(live[0].condition.span())?;
+                let Some(done) = self.temp_flag(live[0].condition.span()) else {
+                    rest(self, 0);
+                    return None;
+                };
                 out.push(Instr::Reset(done));
                 for (index, branch) in live.iter().enumerate() {
                     let mut code = Vec::new();
                     let pools = self.pools;
-                    let cond = self.cond(&branch.condition, &mut code)?;
-                    // The temporaries for the condition are free once it
-                    // has been tested.
+                    let Some(cond) = self.cond(&branch.condition, &mut code) else {
+                        rest(self, index);
+                        return None;
+                    };
                     self.pools = pools;
                     let mut body = vec![Instr::Set(done)];
                     self.stmts(&branch.body, &mut body);
@@ -421,6 +450,28 @@ impl<'a> Code<'a> {
             }
         }
         Some(())
+    }
+
+    /// Checks that the messages of statements that generate no code could
+    /// be displayed, as for statements that do, without numbering them.
+    fn check_messages(&mut self, stmts: &[Stmt]) {
+        for stmt in stmts {
+            match stmt {
+                Stmt::Print { text, span } => {
+                    self.diagnostics.extend(check_repertoire(text, *span));
+                }
+                Stmt::If {
+                    branches,
+                    otherwise,
+                } => {
+                    for branch in branches {
+                        self.check_messages(&branch.body);
+                    }
+                    self.check_messages(otherwise);
+                }
+                Stmt::Quit { .. } | Stmt::Assign { .. } => {}
+            }
+        }
     }
 
     /// Generates the code to evaluate a boolean expression, and returns the
@@ -995,6 +1046,72 @@ mod tests {
                 Instr::If(not(Cond::IsSet(34)), vec![Instr::AssignN(32, 3)]),
             ]
         );
+    }
+
+    #[test]
+    fn unreachable_messages_are_checked() {
+        let errors = |body: &str| -> Vec<String> {
+            lower(
+                "var $x = 0; var $b = false;",
+                &format!("on enter {{ {body} }}"),
+            )
+            .unwrap_err()
+            .into_iter()
+            .map(|d| d.message)
+            .collect()
+        };
+        let percent = "`%` cannot be used in an AGI 2 message";
+        let accent = "character U+00E9 cannot be used in a message";
+        assert_eq!(errors("if false { print(\"100%\"); }"), [percent]);
+        assert_eq!(
+            errors("if true {} else { print(\"caf\u{e9}\"); }"),
+            [accent]
+        );
+        assert_eq!(
+            errors(
+                "if $x == 1 {} else if true { quit(); } else if $b { print(\"50%\"); } \
+                 else { print(\"\u{e9}\"); }"
+            ),
+            [percent, accent]
+        );
+        assert_eq!(
+            errors("if false { if $b { print(\"%\"); } else { print(\"\u{e9}\"); } }"),
+            [percent, accent]
+        );
+        // A live message is reported once.
+        assert_eq!(errors("if $b { print(\"%\"); }"), [percent]);
+        assert_eq!(
+            errors("if $b { print(\"%\"); } else { print(\"%\"); }"),
+            [percent, percent]
+        );
+        // Unreachable messages take no message numbers.
+        assert_eq!(
+            handler("if false { print(\"a\"); } print(\"b\");"),
+            [Instr::Print(1)]
+        );
+    }
+
+    #[test]
+    fn single_branch_conditions_release_their_temporaries() {
+        // Every flag but two is a binding. Each `||` condition needs one
+        // temporary flag, which is free again once it has been tested, so
+        // ten nested conditions fit in the two left.
+        let mut items: String = (0..219).map(|i| format!("var $f{i} = false;")).collect();
+        items += "var $x = 0;";
+        let body = format!(
+            "on enter {{ {}$x = 1;{} }}",
+            "if $f0 || $f1 {".repeat(10),
+            "}".repeat(10)
+        );
+        let (_, room) = lower(&items, &body).unwrap();
+        let mut code = &room;
+        for _ in 0..10 {
+            let [.., Instr::If(Cond::IsSet(temp), body)] = &code[..] else {
+                panic!("expected a condition: {code:?}");
+            };
+            assert_eq!(*temp, 254);
+            code = body;
+        }
     }
 
     /// Runs code in a model of the interpreter, from the given variables
