@@ -2,12 +2,13 @@
 
 Each chapter is a small, complete game that you can compile and play, introducing a few language features at a time. The tutorial teaches by example; [the design document](../DESIGN.md) describes the language in more detail.
 
-Chapter 1 is a standalone Hello World. From chapter 2 on, the chapters build one adventure, set on Gull Island and its lighthouse: each chapter extends the previous chapter's game, and keeps a complete copy of it, with its pictures, that compiles on its own.
+Chapter 1 is a standalone Hello World. From chapter 2 on, the chapters build one adventure, set on Gull Island and its lighthouse: each chapter extends the previous chapter's game, and keeps a complete copy of it, with its pictures and views, that compiles on its own.
 
 | Chapter | Features | Targets |
 |---|---|---|
 | [1. Hello, World!](01-hello-world/README.md) | `ego` and its starting `location`, rooms, `on enter`, `print`, `quit`, comments | AGI 2 |
 | [2. A Room of Your Own](02-a-room-of-your-own/README.md) | `picture` declarations, a room's `picture`, resource files and paths | AGI 2 |
+| [3. Meet Ego](03-meet-ego/README.md) | `view` declarations, `ego`'s `view` and starting `x` and `y`, integers, walking, priority and control lines, Alt+Z | AGI 2 |
 
 ## Before you start
 

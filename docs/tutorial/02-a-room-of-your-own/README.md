@@ -39,7 +39,7 @@ Pictures share their names with rooms and objects, so a picture cannot have the 
 
 `picture = beach_picture;` gives the room its background. The picture is drawn when the player enters the room, before `on enter` runs, so the message appears over it. Properties and handlers can be written in any order inside a room. A room without a `picture`, like chapter 1's, has a black background.
 
-The game still ends with `quit();`. There is no way yet to leave a game from inside it, and later chapters add one.
+The game still ends with `quit();`. [Chapter 3](../03-meet-ego/README.md) keeps the game running, and shows how the player leaves it.
 
 ## The picture
 

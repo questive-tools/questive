@@ -8,7 +8,7 @@
 //! property = IDENT "=" expr ";"
 //! handler  = "on" IDENT "{" call* "}"
 //! call     = IDENT "(" [ expr ( "," expr )* ] ")" ";"
-//! expr     = STRING | IDENT
+//! expr     = STRING | INT | IDENT
 //! ```
 //!
 //! Keywords are identifiers recognized by position. Parsing stops at the
@@ -65,6 +65,7 @@ impl<'a> Parser<'a> {
     fn describe(&self, token: Token) -> String {
         match token.kind {
             TokenKind::Str => "a string literal".to_string(),
+            TokenKind::Int => "an integer literal".to_string(),
             TokenKind::Eof => "end of file".to_string(),
             _ => format!("`{}`", self.text(token)),
         }
@@ -242,8 +243,15 @@ impl<'a> Parser<'a> {
                     span: token.span,
                 })
             }
+            TokenKind::Int => {
+                self.bump();
+                Ok(Expr::Int {
+                    digits: self.text(token).to_string(),
+                    span: token.span,
+                })
+            }
             TokenKind::Ident => Ok(Expr::Name(self.ident("a name")?)),
-            _ => Err(self.unexpected("a string literal or a name")),
+            _ => Err(self.unexpected("a value")),
         }
     }
 }
@@ -372,6 +380,31 @@ mod tests {
     }
 
     #[test]
+    fn integer_values() {
+        let program = parse_text(
+            "object ego { x = 80; y = 18446744073709551615; z = 18446744073709551616; }",
+        )
+        .unwrap();
+        let Item::Object(ego) = &program.items[0] else {
+            panic!("expected an object");
+        };
+        assert_eq!(
+            ego.properties[0].value,
+            Expr::Int {
+                digits: "80".to_string(),
+                span: Span::new(17, 19),
+            }
+        );
+        // Literals are kept exactly, however large: u64::MAX and one more.
+        let digits = |i: usize| match &ego.properties[i].value {
+            Expr::Int { digits, .. } => digits.clone(),
+            other => panic!("expected an integer, found {other:?}"),
+        };
+        assert_eq!(digits(1), "18446744073709551615");
+        assert_eq!(digits(2), "18446744073709551616");
+    }
+
+    #[test]
     fn multiple_arguments() {
         let program = parse_text("room r { on enter { f(a, \"b\", c); } }").unwrap();
         let Item::Room(room) = &program.items[0] else {
@@ -397,12 +430,13 @@ mod tests {
                 "object ego { location hello; }",
                 "expected `=`, found `hello`",
             ),
-            (
-                "object ego { location = ; }",
-                "expected a string literal or a name, found `;`",
-            ),
+            ("object ego { location = ; }", "expected a value, found `;`"),
             ("object ego { location = a }", "expected `;`, found `}`"),
             ("room r { picture p; }", "expected `=`, found `p`"),
+            (
+                "object ego { 1 = 2; }",
+                "expected a property name or `}`, found an integer literal",
+            ),
             (
                 "room r { \"p\" }",
                 "expected `on`, a property name or `}`, found a string literal",

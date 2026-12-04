@@ -557,6 +557,8 @@ const EGO_VIEW: &str = "\
 object ego {
     location = beach;
     view = ego_view;
+    x = 80;
+    y = 140;
 }
 
 view ego_view {
@@ -613,11 +615,59 @@ fn invalid_views_are_reported_at_their_path() {
         stderr(&out),
         "\
 error: `art/ego.agv` is not a valid AGI view
- --> game.qv:7:12
+ --> game.qv:9:12
   |
-7 |     file = \"art/ego.agv\";
+9 |     file = \"art/ego.agv\";
   |            ^^^^^^^^^^^^^
   = note: at byte offset 10 (0xA): cel 0 of loop 0 is 161 pixels wide; cels are 1 to 160 pixels wide
+"
+    );
+}
+
+#[test]
+fn ego_position_is_checked_against_its_view() {
+    let text = EGO_VIEW.replace("y = 140;", "y = 20;");
+    let path = view_game("ego_position", &text, DOT);
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(path.parent().unwrap())
+        .args(["--check", "game.qv"])
+        .output()
+        .expect("run qvc");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        "\
+error: `y` is out of range for AGI
+ --> game.qv:5:9
+  |
+5 |     y = 20;
+  |         ^^ must be from 37 to 167
+  = note: on AGI, `y` is the row of `ego`'s bottom edge, and the screen is 168 pixels high
+  = note: `ego` is first drawn with cel 0 of loop 0 of its view, which is 1 by 1 pixels
+  = note: the interpreter moves `ego` below the horizon, which is at row 36 when a room starts
+"
+    );
+}
+
+#[test]
+fn oversized_coordinates_are_out_of_range_without_a_view() {
+    let text = "object ego {\n    location = r;\n    x = 18446744073709551616;\n    y = 0;\n}\n\nroom r {}\n";
+    let path = source("oversized_coordinate", "game.qv", text.as_bytes());
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(path.parent().unwrap())
+        .args(["--check", "game.qv"])
+        .output()
+        .expect("run qvc");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        "\
+error: `x` is out of range for AGI
+ --> game.qv:3:9
+  |
+3 |     x = 18446744073709551616;
+  |         ^^^^^^^^^^^^^^^^^^^^ must be from 0 to 159
+  = note: on AGI, `x` is the column of `ego`'s left edge, and the screen is 160 pixels wide
 "
     );
 }

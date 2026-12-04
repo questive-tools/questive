@@ -19,6 +19,35 @@ pub struct Game {
     pub start_room: usize,
     /// Index into `views` of the view showing `ego`, if it has one.
     pub ego_view: Option<usize>,
+    /// Where `ego` is when the game starts. A game whose `ego` has a view
+    /// always has one.
+    pub ego_position: Option<Position>,
+}
+
+/// A position in the target's coordinates. Its meaning and range are the
+/// target's: on AGI, `x` is the left edge of an object and `y` its bottom
+/// row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Position {
+    pub x: Coordinate,
+    pub y: Coordinate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Coordinate {
+    /// The decimal digits of the integer literal, exactly as written. The
+    /// language sets no range, so the target converts and checks them.
+    pub digits: String,
+    /// The integer literal giving the value.
+    pub span: Span,
+}
+
+impl Coordinate {
+    /// The value, if it fits in a `u64`; a larger value is out of range for
+    /// every target so far.
+    pub fn value(&self) -> Option<u64> {
+        self.digits.parse().ok()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

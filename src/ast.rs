@@ -75,13 +75,19 @@ pub enum Expr {
         value: String,
         span: Span,
     },
+    /// An integer literal, kept as its decimal digits: the language has no
+    /// integer range of its own, so each use converts and checks it.
+    Int {
+        digits: String,
+        span: Span,
+    },
     Name(Ident),
 }
 
 impl Expr {
     pub fn span(&self) -> Span {
         match self {
-            Expr::Str { span, .. } => *span,
+            Expr::Str { span, .. } | Expr::Int { span, .. } => *span,
             Expr::Name(ident) => ident.span,
         }
     }

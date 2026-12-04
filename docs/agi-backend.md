@@ -26,18 +26,24 @@ Logic messages are encrypted with the AGI key (`Avis Durgan`). The output contai
 
 ## Lowering
 
-Each room becomes a logic, numbered from 1 in declaration order. Logic 0 is the main logic, which the interpreter runs every cycle. It starts the game in `ego`'s starting room and then runs the current room's logic:
+Each room becomes a logic, numbered from 1 in declaration order. Logic 0 is the main logic, which the interpreter runs every cycle. It starts the game in `ego`'s starting room, lets the player quit with Alt+Z (see [Leaving a game](#leaving-a-game)), and runs the current room's logic:
 
 ```text
 if (!isset(f200)) {     // the first cycle of a new game
     set(f200);
+    assignn(v10, 2);    // normal speed
+    set.key(0, 44, c1); // Alt+Z sets controller 1
+    set(f201);          // if ego has a view: place it when it is first drawn
     new.room(START);    // ends this cycle
+}
+if (controller(c1)) {
+    quit(0);            // asks the player first
 }
 call.v(v0);             // v0 is the current room
 return();
 ```
 
-A room logic runs its `on enter` handler while the interpreter's new-room flag, `f5`, is set, which it is during the first cycle in a room. A room with a `picture` first draws it and shows it, so it is on screen before the handler runs:
+A room logic runs its `on enter` handler while the interpreter's new-room flag, `f5`, is set, which it is during the first cycle in a room. A room with a `picture` first draws it, and if `ego` has a view, `ego` is drawn too (see [Ego](#ego)). The picture is then shown, so the whole scene is on screen before the handler runs. `show.pic()` is also used in a room without a picture if `ego` has a view, because the interpreter puts no object on the screen until a picture has been shown (`picVisible` in Sierra's `PICTURE.C` and `CMOBJSBR.ASM`). It shows the picture buffer, which is empty and black at the start of a game:
 
 ```text
 if (isset(f5)) {
@@ -45,6 +51,14 @@ if (isset(f5)) {
     load.pic(v200);
     draw.pic(v200);     // clears the picture buffer, then draws
     discard.pic(v200);
+    animate.obj(o0);    // if ego has a view
+    load.view(0);
+    set.view(o0, 0);
+    if (isset(f201)) {  // only at the start of the game
+        reset(f201);
+        position(o0, 80, 140);
+    }
+    draw(o0);
     show.pic();
     print(m1);          // print("...")
     quit(1);            // quit(): quit without asking
@@ -52,9 +66,9 @@ if (isset(f5)) {
 return();
 ```
 
-A room without a `picture` has no picture commands, as in M1. What the screen shows on moving from a room with a picture to one without is left to the room transition design.
+A room without a `picture` has no picture-drawing commands, as in M1, and an `ego` without a view has no object commands and no `show.pic()`. What the screen shows on moving from a room with a picture to one without is left to the room transition design.
 
-Flag 200 is cleared when the game restarts, so a restart is a new game, as the [design](DESIGN.md#future-game-wide-initialization) requires. Each distinct message is stored once per logic.
+`v10` is the interpreter's delay between cycles, in twentieths of a second. It starts at 0, which runs the game as fast as the computer allows, so that `ego` crosses the screen in under a second on a fast machine. Sierra's games start at 2, which their menus call normal speed, and so does every compiled game. Flags 200 and 201 are cleared when the game restarts, so a restart is a new game, as the [design](DESIGN.md#future-game-wide-initialization) requires, and `ego` starts at its starting position again. Each distinct message is stored once per logic.
 
 ## Pictures
 
@@ -71,7 +85,7 @@ An error points at the `file` string and gives the byte offset of the problem. I
 
 ## Views
 
-A view file is a raw, uncompressed AGI view, as described in [Picture and view resources](DESIGN.md#picture-and-view-resources). Only `ego` can have a view so far. Its view is numbered 0 and packaged unchanged; a view that nothing uses is still read and validated, but left out, with a warning. Nothing displays `ego`'s view yet: the logic that does so comes with movement, in the next step of M2 (#23).
+A view file is a raw, uncompressed AGI view, as described in [Picture and view resources](DESIGN.md#picture-and-view-resources). Only `ego` can have a view so far. Its view is numbered 0 and packaged unchanged; a view that nothing uses is still read and validated, but left out, with a warning. How `ego` is shown is described in [Ego](#ego).
 
 Every view is validated strictly, following the [import contract](research/agi-resource-import.md#proposed-import-contract):
 
@@ -88,6 +102,27 @@ Sierra's interpreter flips a mirrored cel in place, rewriting its rows within th
 The simulation tracks only the encoding, although the [import contract](research/agi-resource-import.md#proposed-import-contract) asks for the source loop and orientation to be tracked too. With two loops this loses nothing. Every flip switches the stored loop to the other loop, so after `k` flips the rows are the original flipped `k` times, and the stored loop is the source loop exactly when `k` is even. Which loops a game draws decides only how far the cel gets along this one sequence, never which flip comes next, and reloading the view starts the sequence again. A flip depends only on the rows and on the cel's width, height and transparent colour, which never change, so once an encoding repeats, every later encoding repeats one already checked. Each flip mirrors the pixels of every row, so the source loop always shows the cel as stored and the other loop always shows it mirrored. With a third loop, the stored loop would no longer follow from the number of flips: drawing loops 0, 1, 2 and then 0 again flips the cel three times and shows loop 0 mirrored. These rules are provisional until 2.936 has been tested with mirrored views.
 
 An error points at the `file` string and gives the byte offset of the problem. A file that still has a 5-byte `VOL` header with a matching length, followed by a valid view, is identified, as is an AGI256 view (starting `0F F0`), which needs a modified interpreter.
+
+## Ego
+
+`ego` is animated object 0. If it has a view, every room logic adds it to the animated objects and draws it when the room is entered, because `new.room` removes every object from the screen. The interpreter then does the rest natively: the arrow keys move `ego` (pressing one again stops it), it is animated with the loop for its direction while it moves, and it is drawn in front of or behind parts of the picture according to the picture's priority screen. It cannot walk onto the picture's control lines that block movement (priority 0) or past the horizon. None of this needs logic code. A view meant for walking has a loop for each direction, in the interpreter's order: right, left, down, up.
+
+`ego` is moved to its starting position, `x` and `y`, only at the start of a game: flag 201 is set for the first room's entry and reset once `ego` has been placed. Where `ego` appears on later entries is left to the room transition design.
+
+On AGI, `x` is the column of `ego`'s left edge and `y` the row of its bottom edge, on the 160 × 168 picture. When the interpreter draws an object, it moves it to the nearest acceptable position if it cannot be where it is (`FindPosn` and `GoodPos` in Sierra's `FINDPOSN.C`). So that `ego` appears where the source says, the starting position must be one the interpreter accepts as it stands, checked against cel 0 of loop 0 of `ego`'s view, the cel it is first drawn with:
+
+- the cel lies entirely on the picture: `x` is at most 160 minus the cel's width, and `y` is at least the cel's height minus 1 and at most 167;
+- `y` is below the horizon, which is at row 36 when a room starts: `y` is at least 37.
+
+Either error points at the coordinate's literal and gives its valid range. A literal too large for any integer type is out of range like any other. The picture's control lines are not checked; if `ego` starts on one that blocks it, the interpreter moves it.
+
+An `ego` without a view may still have a starting position. Nothing is drawn, and what an invisible, positioned `ego` means at run time is left open, but the position must still be on the picture: `x` from 0 to 159 and `y` from 0 to 167. The cel and horizon checks need a view, and are skipped if `ego`'s view is invalid, as that is reported on its own.
+
+`qvc` validates each view once. Lowering uses the first cel's size found while validating it, and does not read an invalid view.
+
+## Leaving a game
+
+Every game compiled for AGI can be left by pressing Alt+Z. The interpreter asks for confirmation ("Press ENTER to quit. Press ESC to keep playing." on 2.936), so a stray key press does not end the game. This is the AGI target's standard way out, like Sierra's own games, not a language feature: it needs no source code, and `quit()` still quits without asking. Logic 0 maps the key to a controller once per new game and tests it every cycle; while a message window is waiting for Enter, the key is not seen.
 
 ## Message text
 
@@ -123,6 +158,7 @@ These produce compilation errors:
 - A room whose logic exceeds 64 KiB.
 - Game data larger than one volume file (1 MiB). Splitting data across volumes is not supported yet.
 - An invalid picture or view, or one larger than 65,535 bytes (see [Pictures](#pictures) and [Views](#views)).
+- An `ego` starting position the interpreter would move `ego` from (see [Ego](#ego)).
 
 Whether a message fits in a message window is not checked.
 
@@ -134,5 +170,20 @@ Hello World (`tests/golden/hello`) was run on:
 - **ScummVM 2026.1.0** on the generated data alone, as a fan-made AGI game. The message window shows "Hello, World!", and pressing Enter quits.
 
 Chapter 2's game (`docs/tutorial/02-a-room-of-your-own`), the first with a picture, was run on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0. Both draw the whole beach picture, with the same colours and shapes, and show the message window over it; pressing Enter returns to DOS or closes ScummVM. `cargo test` checks that the picture is packaged unchanged. Physical DOS hardware has not been tested yet.
+
+Every game's logic 0 changed in M2 step 4, to set normal speed and map Alt+Z. Hello World and chapter 2 were run again on both interpreters afterwards and behave as before: the message window appears, and Enter returns to DOS or closes ScummVM.
+
+Chapter 3's game (`docs/tutorial/03-meet-ego`), the first with a view, was run on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, driving the keyboard with `xdotool`. On both:
+
+- `ego` appears at its starting position with the picture, before the message window, and stays there once it is closed.
+- The arrow keys walk `ego` in each direction, at about 10 pixels a second, with the loop for its direction animated. Without the speed setting, on 2.936 it crossed the screen in under a second.
+- The shoreline's block line stops `ego` walking into the sea, and the box around the boat stops it walking into the boat.
+- Behind the rock, only `ego`'s head shows over it; in front of it, `ego` is drawn over the rock.
+- Turning between left and right five times in a row shows the mirrored left loop and the right loop correctly each time, with no damage to either.
+- Alt+Z shows "Press ENTER to quit. Press ESC to keep playing." Esc returns to the game, and Enter returns to DOS or closes ScummVM.
+
+A game whose room has no picture and whose `ego` has chapter 3's view was run on both interpreters as well. Before `show.pic()` was added for this case, `ego` was invisible on both. With it, `ego` is drawn on a black background and walks left, right and down without leaving trails.
+
+`cargo test` checks that chapter 3's picture and view are packaged unchanged. Physical DOS hardware has not been tested yet.
 
 `cargo test` compares the compiled Hello World with the golden files in `tests/golden/hello`. After an intended change to the output, regenerate them with `UPDATE_GOLDEN=1 cargo test`, and run the result on both interpreters again.
