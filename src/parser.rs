@@ -27,6 +27,10 @@
 //! Keywords are identifiers recognized by position, except `true` and
 //! `false`, which are reserved and never names. Binary operators
 //! associate to the left. Parsing stops at the first syntax error.
+//!
+//! To keep the parser's recursion and the tree shallow, blocks, parentheses
+//! and `!` nest at most 64 deep, and an expression has at most 256 binary
+//! operators.
 
 use crate::ast::{
     Assign, BinaryOp, Binding, Branch, Call, Expr, Handler, Ident, If, Item, ObjectDecl, Program,
@@ -42,6 +46,8 @@ pub fn parse(file: &SourceFile, tokens: &[Token]) -> Result<Program, Diagnostic>
         file,
         tokens,
         pos: 0,
+        nesting: 0,
+        operators: 0,
     }
     .program()
 }
@@ -50,7 +56,19 @@ struct Parser<'a> {
     file: &'a SourceFile,
     tokens: &'a [Token],
     pos: usize,
+    /// How many blocks, parentheses and `!` enclose the current position.
+    nesting: usize,
+    /// How many binary operators the current expression has so far.
+    operators: usize,
 }
+
+/// How deeply blocks, parentheses and `!` may nest. This bounds the
+/// parser's recursion and the depth of the tree.
+const MAX_NESTING: usize = 64;
+
+/// How many binary operators one expression may have. Operators of a chain
+/// such as `1 + 2 + 3` nest in the tree, so this bounds its depth too.
+const MAX_OPERATORS: usize = 256;
 
 /// Declarations from the design that are not implemented yet.
 const UNSUPPORTED_DECLARATIONS: &[&str] = &["area", "class", "import", "verb"];
@@ -82,6 +100,16 @@ const PRECEDENCE: &[&[(TokenKind, BinaryOp)]] = &[
         (TokenKind::Percent, BinaryOp::Rem),
     ],
 ];
+
+/// The precedence level in [`PRECEDENCE`] and the operator of a binary
+/// operator token.
+fn binary_op(kind: TokenKind) -> Option<(usize, BinaryOp)> {
+    PRECEDENCE.iter().enumerate().find_map(|(level, ops)| {
+        ops.iter()
+            .find(|(token, _)| *token == kind)
+            .map(|&(_, op)| (level, op))
+    })
+}
 
 /// Assignment operators, with the operator a compound assignment applies.
 const ASSIGNMENTS: &[(TokenKind, Option<BinaryOp>)] = &[
@@ -142,6 +170,24 @@ impl<'a> Parser<'a> {
     }
 
     /// A name. `true` and `false` are reserved, so they are never names.
+    /// Enters a block, parentheses or `!` at `span`, which must be followed
+    /// by [`Parser::leave`] once it is parsed.
+    fn enter(&mut self, span: Span) -> Result<(), Diagnostic> {
+        if self.nesting == MAX_NESTING {
+            return Err(Diagnostic::error("nesting is too deep")
+                .with_span(span)
+                .with_note(format!(
+                    "blocks, parentheses and `!` can be nested at most {MAX_NESTING} deep"
+                )));
+        }
+        self.nesting += 1;
+        Ok(())
+    }
+
+    fn leave(&mut self) {
+        self.nesting -= 1;
+    }
+
     fn ident(&mut self, expected: &str) -> Result<Ident, Diagnostic> {
         let token = self.expect(TokenKind::Ident, expected)?;
         let word = self.text(token);
@@ -313,12 +359,14 @@ impl<'a> Parser<'a> {
     }
 
     fn block(&mut self) -> Result<Vec<Stmt>, Diagnostic> {
-        self.expect(TokenKind::LBrace, "`{`")?;
+        let open = self.expect(TokenKind::LBrace, "`{`")?;
+        self.enter(open.span)?;
         let mut body = Vec::new();
         while self.peek().kind != TokenKind::RBrace {
             body.push(self.stmt()?);
         }
         self.bump();
+        self.leave();
         Ok(body)
     }
 
@@ -419,23 +467,33 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// A whole expression. Parenthesized expressions inside it are part of
+    /// it, not separate expressions.
     fn expr(&mut self) -> Result<Expr, Diagnostic> {
+        self.operators = 0;
         self.binary(0)
     }
 
-    /// An expression whose operators have at least the precedence at
-    /// `level` in [`PRECEDENCE`].
-    fn binary(&mut self, level: usize) -> Result<Expr, Diagnostic> {
-        let Some(ops) = PRECEDENCE.get(level) else {
-            return self.unary();
-        };
-        let mut lhs = self.binary(level + 1)?;
+    /// An expression whose binary operators, outside parentheses, have at
+    /// least the precedence at `min` in [`PRECEDENCE`]. The right operand of
+    /// an operator only takes operators of higher precedence, so operators
+    /// of equal precedence associate to the left.
+    fn binary(&mut self, min: usize) -> Result<Expr, Diagnostic> {
+        let mut lhs = self.unary()?;
         loop {
             let token = self.peek();
-            let Some(&(_, op)) = ops.iter().find(|(kind, _)| *kind == token.kind) else {
+            let Some((level, op)) = binary_op(token.kind).filter(|&(level, _)| level >= min) else {
                 return Ok(lhs);
             };
             self.bump();
+            self.operators += 1;
+            if self.operators > MAX_OPERATORS {
+                return Err(Diagnostic::error("expression is too long")
+                    .with_span(token.span)
+                    .with_note(format!(
+                        "an expression can have at most {MAX_OPERATORS} operators"
+                    )));
+            }
             let rhs = self.binary(level + 1)?;
             lhs = Expr::Binary {
                 op,
@@ -451,7 +509,9 @@ impl<'a> Parser<'a> {
         match token.kind {
             TokenKind::Bang => {
                 self.bump();
+                self.enter(token.span)?;
                 let operand = self.unary()?;
+                self.leave();
                 Ok(Expr::Not {
                     op_span: token.span,
                     operand: Box::new(operand),
@@ -499,8 +559,10 @@ impl<'a> Parser<'a> {
             }
             TokenKind::LParen => {
                 self.bump();
-                let inner = self.expr()?;
+                self.enter(token.span)?;
+                let inner = self.binary(0)?;
                 let close = self.expect(TokenKind::RParen, "`)`")?;
+                self.leave();
                 Ok(Expr::Group {
                     inner: Box::new(inner),
                     span: token.span.to(close.span),
@@ -904,6 +966,134 @@ mod tests {
             parse_text(&text).unwrap_err().message,
             "expected `{`, found `}`"
         );
+    }
+
+    /// Parses `text` and returns its error's message and the text at its
+    /// span.
+    fn error_at(text: &str) -> (String, &str) {
+        let error = parse_text(text).unwrap_err();
+        let span = error.span.unwrap();
+        (error.message, &text[span.start..span.end])
+    }
+
+    #[test]
+    fn nesting_limit() {
+        let value = |depth: usize| format!("var $a = {}1{};", "(".repeat(depth), ")".repeat(depth));
+        parse_text(&value(MAX_NESTING)).unwrap();
+        let text = value(MAX_NESTING + 1);
+        let error = parse_text(&text).unwrap_err();
+        assert_eq!(error.message, "nesting is too deep");
+        // The first parenthesis too many.
+        assert_eq!(
+            error.span,
+            Some(Span::new(9 + MAX_NESTING, 10 + MAX_NESTING))
+        );
+        assert_eq!(
+            error.notes[0].message,
+            "blocks, parentheses and `!` can be nested at most 64 deep"
+        );
+
+        let nots = |depth: usize| format!("var $a = {}true;", "!".repeat(depth));
+        parse_text(&nots(MAX_NESTING)).unwrap();
+        assert_eq!(
+            error_at(&nots(MAX_NESTING + 1)),
+            ("nesting is too deep".into(), "!")
+        );
+
+        // A handler's body is one block, and each `if` adds another.
+        let ifs = |depth: usize| {
+            format!(
+                "room r {{ on enter {{ {}{} }} }}",
+                "if $a {".repeat(depth),
+                "}".repeat(depth)
+            )
+        };
+        parse_text(&ifs(MAX_NESTING - 1)).unwrap();
+        assert_eq!(
+            error_at(&ifs(MAX_NESTING)),
+            ("nesting is too deep".into(), "{")
+        );
+
+        // Parentheses, `!` and blocks share the limit.
+        let mixed = |depth: usize| {
+            format!(
+                "room r {{ on enter {{ {}if {}{}$a{} {{}}{} }} }}",
+                "if $a {".repeat(20),
+                "!".repeat(20),
+                "(".repeat(depth - 41),
+                ")".repeat(depth - 41),
+                "}".repeat(20)
+            )
+        };
+        parse_text(&mixed(MAX_NESTING)).unwrap();
+        assert_eq!(
+            error_at(&mixed(MAX_NESTING + 1)),
+            ("nesting is too deep".into(), "(")
+        );
+
+        // Unclosed input far deeper than the limit fails at the limit.
+        for text in [
+            format!("var $a = {}", "(".repeat(100_000)),
+            format!("var $a = {}", "!".repeat(100_000)),
+            format!("var $a = {}", "!(".repeat(50_000)),
+            format!("room r {{ on enter {{ {}", "if $a {".repeat(100_000)),
+            format!("room r {{ on enter {{ {}", "if ($a) {".repeat(100_000)),
+        ] {
+            assert_eq!(
+                parse_text(&text).unwrap_err().message,
+                "nesting is too deep"
+            );
+        }
+    }
+
+    #[test]
+    fn operator_limit() {
+        let chain =
+            |op: &str, count: usize| format!("var $a = 1{};", format!(" {op} 1").repeat(count));
+        for op in ["+", "*", "&&", "||", "==", "<"] {
+            parse_text(&chain(op, MAX_OPERATORS)).unwrap();
+            let text = chain(op, MAX_OPERATORS + 1);
+            let error = parse_text(&text).unwrap_err();
+            assert_eq!(error.message, "expression is too long");
+            // The first operator too many.
+            let start = "var $a = 1".len() + MAX_OPERATORS * (op.len() + 3) + 1;
+            assert_eq!(error.span, Some(Span::new(start, start + op.len())), "{op}");
+            assert_eq!(
+                error.notes[0].message,
+                "an expression can have at most 256 operators"
+            );
+        }
+
+        // Operators inside parentheses count towards the whole expression.
+        let half = " + 1".repeat(MAX_OPERATORS / 2 - 1);
+        parse_text(&format!("var $a = (1{half}) * (1{half}) + 1;")).unwrap();
+        assert_eq!(
+            error_at(&format!("var $a = (1{half}) * (1{half}) + 1 + 1;")),
+            ("expression is too long".into(), "+")
+        );
+
+        // Each expression has its own count.
+        let full = " + 1".repeat(MAX_OPERATORS);
+        let text = format!(
+            "var $a = 1{full}; room r {{ x = 1{full}; on enter {{ if 1{full} == 1 {{ f(1{full}, 1{full}); }} }} }}"
+        );
+        assert_eq!(error_at(&text), ("expression is too long".into(), "=="));
+        let text = format!(
+            "var $a = 1{full}; room r {{ x = 1{full}; on enter {{ if 1{full} {{ f(1{full}, 1{full}); $a = 1{full}; }} }} }}"
+        );
+        parse_text(&text).unwrap();
+
+        // Unterminated chains far longer than the limit fail at the limit.
+        for text in [
+            format!("var $a = 1{}", " + 1".repeat(100_000)),
+            format!("var $a = {}", "1 +".repeat(100_000)),
+            format!("var $a = {}", "1 && !".repeat(100_000)),
+        ] {
+            assert_eq!(
+                parse_text(&text).unwrap_err().message,
+                "expression is too long"
+            );
+        }
     }
 
     #[test]
