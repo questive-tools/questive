@@ -5,6 +5,7 @@
 //! contents are target-native data that the checker reads but does not
 //! interpret; the target validates them.
 
+pub use crate::ast::BinaryOp;
 use crate::source::Span;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,6 +23,9 @@ pub struct Game {
     /// Where `ego` is when the game starts. A game whose `ego` has a view
     /// always has one.
     pub ego_position: Option<Position>,
+    /// Game-global bindings, in declaration order, which is the order they
+    /// are initialized in when the game starts or restarts.
+    pub globals: Vec<Binding>,
 }
 
 /// A position in the target's coordinates. Its meaning and range are the
@@ -59,6 +63,9 @@ pub struct Room {
     /// Where `ego` goes when it walks off each edge of the room that has an
     /// exit, in declaration order.
     pub exits: Vec<Exit>,
+    /// The room's bindings, in declaration order, which is the order they
+    /// are initialized in on every entry to the room, before `on enter`.
+    pub bindings: Vec<Binding>,
     /// Statements of the `on enter` handler, in order.
     pub on_enter: Vec<Stmt>,
 }
@@ -127,4 +134,119 @@ pub enum Stmt {
     Print { text: String, span: Span },
     /// End the game immediately.
     Quit { span: Span },
+    /// `$NAME = VALUE`, or a compound assignment such as `$NAME += VALUE`,
+    /// which applies `op` to the variable's value and `value`.
+    Assign {
+        var: Var,
+        op: Option<BinaryOp>,
+        value: Expr,
+        /// The variable being assigned.
+        span: Span,
+        /// The assignment operator.
+        op_span: Span,
+    },
+    /// Runs the body of the first branch whose condition is true, or
+    /// `otherwise` if none is.
+    If {
+        branches: Vec<Branch>,
+        otherwise: Vec<Stmt>,
+    },
+}
+
+/// One `if CONDITION { ... }` of an `if` chain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Branch {
+    /// A boolean expression.
+    pub condition: Expr,
+    pub body: Vec<Stmt>,
+}
+
+/// A `var` or `let` binding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Binding {
+    /// The name, including its `$`.
+    pub name: String,
+    pub span: Span,
+    /// `var` rather than `let`.
+    pub mutable: bool,
+    /// The type, which is the initializer's.
+    pub ty: Type,
+    /// The initializer, which only uses bindings declared before this one.
+    pub value: Expr,
+}
+
+/// A binding a statement or expression refers to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Var {
+    /// An index into [`Game::globals`].
+    Global(usize),
+    /// An index into the [`Room::bindings`] of the room containing the
+    /// reference.
+    Room(usize),
+}
+
+/// The type of a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Type {
+    Int,
+    Bool,
+}
+
+impl Type {
+    /// The type's name with an article, as in "an integer".
+    pub fn noun(self) -> &'static str {
+        match self {
+            Type::Int => "an integer",
+            Type::Bool => "a boolean",
+        }
+    }
+}
+
+/// A well-typed expression. Parentheses are gone: the tree gives the
+/// grouping.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Expr {
+    /// An integer literal. The decimal digits are kept exactly as written;
+    /// the target converts and checks them.
+    Int {
+        digits: String,
+        span: Span,
+    },
+    Bool {
+        value: bool,
+        span: Span,
+    },
+    Var {
+        var: Var,
+        span: Span,
+    },
+    /// `!OPERAND`, where the operand is a boolean.
+    Not {
+        operand: Box<Expr>,
+        span: Span,
+    },
+    /// `LHS OP RHS`. The operands of arithmetic and ordering operators are
+    /// integers, those of `&&` and `||` booleans, and those of `==` and
+    /// `!=` have the same type.
+    Binary {
+        op: BinaryOp,
+        lhs: Box<Expr>,
+        rhs: Box<Expr>,
+        /// The operator.
+        op_span: Span,
+    },
+}
+
+impl Expr {
+    /// The source text the expression comes from, without any enclosing
+    /// parentheses.
+    pub fn span(&self) -> Span {
+        match self {
+            Expr::Int { span, .. }
+            | Expr::Bool { span, .. }
+            | Expr::Var { span, .. }
+            | Expr::Not { span, .. } => *span,
+            Expr::Binary { lhs, rhs, .. } => lhs.span().to(rhs.span()),
+        }
+    }
 }

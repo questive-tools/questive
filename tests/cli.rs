@@ -192,6 +192,40 @@ error: character U+00E9 cannot be used in a message
 }
 
 #[test]
+fn variables_are_checked_but_not_compiled_yet() {
+    let text = "\
+var $visits = 0;
+
+object ego { location = beach; }
+
+room beach {
+    on enter {
+        $visits += 1;
+        if $visits == 1 {
+            print(\"Hello.\");
+        }
+    }
+}
+";
+    assert_eq!(
+        check_errors("variables_not_compiled", text.as_bytes()),
+        "\
+error: variables are not supported by the AGI backend yet
+ --> game.qv:1:5
+  |
+1 | var $visits = 0;
+  |     ^^^^^^^
+
+error: `if` statements are not supported by the AGI backend yet
+ --> game.qv:8:12
+  |
+8 |         if $visits == 1 {
+  |            ^^^^^^^^^^^^
+"
+    );
+}
+
+#[test]
 fn missing_file() {
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("does-not-exist.qv");
     let out = qvc(&["--check", path.to_str().unwrap()]);
