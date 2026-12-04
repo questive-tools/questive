@@ -1,21 +1,35 @@
 //! Recursive descent parser for the implemented language subset.
 //!
 //! ```text
-//! program  = item* EOF
-//! item     = "object" IDENT "{" property* "}"
-//!          | "room" IDENT "{" ( property | handler )* "}"
-//!          | ( "picture" | "view" ) IDENT "{" property* "}"
-//! property = IDENT "=" expr ";"
-//! handler  = "on" IDENT "{" call* "}"
-//! call     = IDENT "(" [ expr ( "," expr )* ] ")" ";"
-//! expr     = STRING | INT | IDENT
+//! program    = item* EOF
+//! item       = "object" IDENT "{" property* "}"
+//!            | "room" IDENT "{" ( property | binding | handler )* "}"
+//!            | ( "picture" | "view" ) IDENT "{" property* "}"
+//!            | binding
+//! property   = IDENT "=" expr ";"
+//! binding    = ( "var" | "let" ) VAR "=" expr ";"
+//! handler    = "on" IDENT block
+//! block      = "{" stmt* "}"
+//! stmt       = call | assign | if
+//! call       = IDENT "(" [ expr ( "," expr )* ] ")" ";"
+//! assign     = VAR ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expr ";"
+//! if         = "if" expr block [ "else" ( if | block ) ]
+//! expr       = and ( "||" and )*
+//! and        = equality ( "&&" equality )*
+//! equality   = comparison ( ( "==" | "!=" ) comparison )*
+//! comparison = sum ( ( "<" | "<=" | ">" | ">=" ) sum )*
+//! sum        = product ( ( "+" | "-" ) product )*
+//! product    = unary ( ( "*" | "/" | "%" ) unary )*
+//! unary      = "!" unary | primary
+//! primary    = STRING | INT | "true" | "false" | IDENT | VAR | "(" expr ")"
 //! ```
 //!
-//! Keywords are identifiers recognized by position. Parsing stops at the
-//! first syntax error.
+//! Keywords are identifiers recognized by position. Binary operators
+//! associate to the left. Parsing stops at the first syntax error.
 
 use crate::ast::{
-    Call, Expr, Handler, Ident, Item, ObjectDecl, Program, Property, ResourceDecl, RoomDecl,
+    Assign, BinaryOp, Binding, Call, Else, Expr, Handler, Ident, If, Item, ObjectDecl, Program,
+    Property, ResourceDecl, RoomDecl, Stmt,
 };
 use crate::diagnostic::Diagnostic;
 use crate::lexer::{Token, TokenKind};
@@ -38,7 +52,42 @@ struct Parser<'a> {
 }
 
 /// Declarations from the design that are not implemented yet.
-const UNSUPPORTED_DECLARATIONS: &[&str] = &["area", "class", "import", "let", "var", "verb"];
+const UNSUPPORTED_DECLARATIONS: &[&str] = &["area", "class", "import", "verb"];
+
+/// Binary operators by precedence, from lowest to highest.
+const PRECEDENCE: &[&[(TokenKind, BinaryOp)]] = &[
+    &[(TokenKind::OrOr, BinaryOp::Or)],
+    &[(TokenKind::AndAnd, BinaryOp::And)],
+    &[
+        (TokenKind::EqEq, BinaryOp::Eq),
+        (TokenKind::BangEq, BinaryOp::Ne),
+    ],
+    &[
+        (TokenKind::Lt, BinaryOp::Lt),
+        (TokenKind::Le, BinaryOp::Le),
+        (TokenKind::Gt, BinaryOp::Gt),
+        (TokenKind::Ge, BinaryOp::Ge),
+    ],
+    &[
+        (TokenKind::Plus, BinaryOp::Add),
+        (TokenKind::Minus, BinaryOp::Sub),
+    ],
+    &[
+        (TokenKind::Star, BinaryOp::Mul),
+        (TokenKind::Slash, BinaryOp::Div),
+        (TokenKind::Percent, BinaryOp::Rem),
+    ],
+];
+
+/// Assignment operators, with the operator a compound assignment applies.
+const ASSIGNMENTS: &[(TokenKind, Option<BinaryOp>)] = &[
+    (TokenKind::Eq, None),
+    (TokenKind::PlusEq, Some(BinaryOp::Add)),
+    (TokenKind::MinusEq, Some(BinaryOp::Sub)),
+    (TokenKind::StarEq, Some(BinaryOp::Mul)),
+    (TokenKind::SlashEq, Some(BinaryOp::Div)),
+    (TokenKind::PercentEq, Some(BinaryOp::Rem)),
+];
 
 impl<'a> Parser<'a> {
     fn peek(&self) -> Token {
@@ -117,6 +166,9 @@ impl<'a> Parser<'a> {
                 "view" if token.kind == TokenKind::Ident => {
                     items.push(Item::View(self.resource("view")?));
                 }
+                "var" | "let" if token.kind == TokenKind::Ident => {
+                    items.push(Item::Binding(self.binding()?));
+                }
                 "on" if token.kind == TokenKind::Ident => {
                     return Err(
                         Diagnostic::error("game-level handlers are not supported yet")
@@ -128,7 +180,11 @@ impl<'a> Parser<'a> {
                     return Err(Diagnostic::error(format!("`{word}` is not supported yet"))
                         .with_span(token.span));
                 }
-                _ => return Err(self.unexpected("`object`, `picture`, `room` or `view`")),
+                _ => {
+                    return Err(
+                        self.unexpected("`let`, `object`, `picture`, `room`, `var` or `view`")
+                    );
+                }
             }
         }
     }
@@ -179,6 +235,7 @@ impl<'a> Parser<'a> {
         let name = self.ident("a room name")?;
         self.expect(TokenKind::LBrace, "`{`")?;
         let mut properties = Vec::new();
+        let mut bindings = Vec::new();
         let mut handlers = Vec::new();
         while self.peek().kind != TokenKind::RBrace {
             if self.at_keyword("on") {
@@ -186,8 +243,10 @@ impl<'a> Parser<'a> {
                 let event = self.ident("an event name")?;
                 let body = self.block()?;
                 handlers.push(Handler { on, event, body });
+            } else if self.at_keyword("var") || self.at_keyword("let") {
+                bindings.push(self.binding()?);
             } else {
-                let name = self.ident("`on`, a property name or `}`")?;
+                let name = self.ident("`let`, `on`, `var`, a property name or `}`")?;
                 properties.push(self.property(name)?);
             }
         }
@@ -195,18 +254,128 @@ impl<'a> Parser<'a> {
         Ok(RoomDecl {
             name,
             properties,
+            bindings,
             handlers,
         })
     }
 
-    fn block(&mut self) -> Result<Vec<Call>, Diagnostic> {
+    /// `var $NAME = VALUE;` or `let $NAME = VALUE;`
+    fn binding(&mut self) -> Result<Binding, Diagnostic> {
+        let keyword = self.bump();
+        let mutable = self.text(keyword) == "var";
+        let token = self.peek();
+        if token.kind != TokenKind::Var {
+            let diagnostic = self.unexpected("a variable name");
+            return Err(if token.kind == TokenKind::Ident {
+                diagnostic.with_note(format!(
+                    "variable names start with `$`, as in `${}`",
+                    self.text(token)
+                ))
+            } else {
+                diagnostic
+            });
+        }
+        self.bump();
+        let name = Ident {
+            name: self.text(token).to_string(),
+            span: token.span,
+        };
+        if self.peek().kind != TokenKind::Eq {
+            let diagnostic = self.unexpected("`=`");
+            return Err(if self.peek().kind == TokenKind::Semi {
+                diagnostic.with_note("every variable must be given a value when it is declared")
+            } else {
+                diagnostic
+            });
+        }
+        self.bump();
+        let value = self.expr()?;
+        self.expect(TokenKind::Semi, "`;`")?;
+        Ok(Binding {
+            keyword: keyword.span,
+            mutable,
+            name,
+            value,
+        })
+    }
+
+    fn block(&mut self) -> Result<Vec<Stmt>, Diagnostic> {
         self.expect(TokenKind::LBrace, "`{`")?;
         let mut body = Vec::new();
         while self.peek().kind != TokenKind::RBrace {
-            body.push(self.call()?);
+            body.push(self.stmt()?);
         }
         self.bump();
         Ok(body)
+    }
+
+    fn stmt(&mut self) -> Result<Stmt, Diagnostic> {
+        let token = self.peek();
+        if token.kind == TokenKind::Var {
+            return Ok(Stmt::Assign(self.assign()?));
+        }
+        if token.kind == TokenKind::Ident {
+            match self.text(token) {
+                "if" => return Ok(Stmt::If(self.if_stmt()?)),
+                "else" => {
+                    return Err(Diagnostic::error("`else` without `if`")
+                        .with_span(token.span)
+                        .with_note("`else` must follow the closing `}` of an `if`"));
+                }
+                "var" | "let" => {
+                    return Err(
+                        Diagnostic::error("variables cannot be declared in handlers yet")
+                            .with_span(token.span)
+                            .with_note("declare variables at the top level or directly in a room"),
+                    );
+                }
+                _ => {}
+            }
+        }
+        Ok(Stmt::Call(self.call()?))
+    }
+
+    fn assign(&mut self) -> Result<Assign, Diagnostic> {
+        let token = self.bump();
+        let target = Ident {
+            name: self.text(token).to_string(),
+            span: token.span,
+        };
+        let op_token = self.peek();
+        let Some(&(_, op)) = ASSIGNMENTS.iter().find(|(kind, _)| *kind == op_token.kind) else {
+            return Err(self.unexpected("`=`, `+=`, `-=`, `*=`, `/=` or `%=`"));
+        };
+        self.bump();
+        let value = self.expr()?;
+        self.expect(TokenKind::Semi, "`;`")?;
+        Ok(Assign {
+            target,
+            op,
+            op_span: op_token.span,
+            value,
+        })
+    }
+
+    fn if_stmt(&mut self) -> Result<If, Diagnostic> {
+        let keyword = self.bump().span;
+        let condition = self.expr()?;
+        let then = self.block()?;
+        let otherwise = if self.at_keyword("else") {
+            self.bump();
+            if self.at_keyword("if") {
+                Some(Else::If(Box::new(self.if_stmt()?)))
+            } else {
+                Some(Else::Block(self.block()?))
+            }
+        } else {
+            None
+        };
+        Ok(If {
+            keyword,
+            condition,
+            then,
+            otherwise,
+        })
     }
 
     fn call(&mut self) -> Result<Call, Diagnostic> {
@@ -233,6 +402,51 @@ impl<'a> Parser<'a> {
     }
 
     fn expr(&mut self) -> Result<Expr, Diagnostic> {
+        self.binary(0)
+    }
+
+    /// An expression whose operators have at least the precedence at
+    /// `level` in [`PRECEDENCE`].
+    fn binary(&mut self, level: usize) -> Result<Expr, Diagnostic> {
+        let Some(ops) = PRECEDENCE.get(level) else {
+            return self.unary();
+        };
+        let mut lhs = self.binary(level + 1)?;
+        loop {
+            let token = self.peek();
+            let Some(&(_, op)) = ops.iter().find(|(kind, _)| *kind == token.kind) else {
+                return Ok(lhs);
+            };
+            self.bump();
+            let rhs = self.binary(level + 1)?;
+            lhs = Expr::Binary {
+                op,
+                op_span: token.span,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            };
+        }
+    }
+
+    fn unary(&mut self) -> Result<Expr, Diagnostic> {
+        let token = self.peek();
+        match token.kind {
+            TokenKind::Bang => {
+                self.bump();
+                let operand = self.unary()?;
+                Ok(Expr::Not {
+                    op_span: token.span,
+                    operand: Box::new(operand),
+                })
+            }
+            TokenKind::Minus => Err(self
+                .unexpected("a value")
+                .with_note("there are no negative numbers or unary minus")),
+            _ => self.primary(),
+        }
+    }
+
+    fn primary(&mut self) -> Result<Expr, Diagnostic> {
         let token = self.peek();
         match token.kind {
             TokenKind::Str => {
@@ -250,7 +464,36 @@ impl<'a> Parser<'a> {
                     span: token.span,
                 })
             }
-            TokenKind::Ident => Ok(Expr::Name(self.ident("a name")?)),
+            TokenKind::Ident => {
+                let ident = self.ident("a name")?;
+                Ok(match ident.name.as_str() {
+                    "true" => Expr::Bool {
+                        value: true,
+                        span: ident.span,
+                    },
+                    "false" => Expr::Bool {
+                        value: false,
+                        span: ident.span,
+                    },
+                    _ => Expr::Name(ident),
+                })
+            }
+            TokenKind::Var => {
+                self.bump();
+                Ok(Expr::Var(Ident {
+                    name: self.text(token).to_string(),
+                    span: token.span,
+                }))
+            }
+            TokenKind::LParen => {
+                self.bump();
+                let inner = self.expr()?;
+                let close = self.expect(TokenKind::RParen, "`)`")?;
+                Ok(Expr::Group {
+                    inner: Box::new(inner),
+                    span: token.span.to(close.span),
+                })
+            }
             _ => Err(self.unexpected("a value")),
         }
     }
@@ -265,6 +508,13 @@ mod tests {
         let file = SourceFile::new("t.qv", text);
         let tokens = lex(&file).unwrap();
         parse(&file, &tokens)
+    }
+
+    fn call(stmt: &Stmt) -> &Call {
+        match stmt {
+            Stmt::Call(call) => call,
+            other => panic!("expected a call, found {other:?}"),
+        }
     }
 
     fn ident(name: &str, start: usize) -> Ident {
@@ -297,18 +547,16 @@ mod tests {
         assert_eq!(handler.event.name, "enter");
         assert_eq!(handler.body.len(), 2);
         assert_eq!(
-            handler.body[0].args,
+            call(&handler.body[0]).args,
             [Expr::Str {
                 value: "Hi".to_string(),
                 span: Span::new(63, 67),
             }]
         );
-        assert_eq!(handler.body[1].callee.name, "quit");
-        assert!(handler.body[1].args.is_empty());
-        assert_eq!(
-            &text[handler.body[0].span.start..handler.body[0].span.end],
-            "print(\"Hi\")"
-        );
+        assert_eq!(call(&handler.body[1]).callee.name, "quit");
+        assert!(call(&handler.body[1]).args.is_empty());
+        let span = call(&handler.body[0]).span;
+        assert_eq!(&text[span.start..span.end], "print(\"Hi\")");
     }
 
     #[test]
@@ -410,7 +658,7 @@ mod tests {
         let Item::Room(room) = &program.items[0] else {
             panic!("expected a room");
         };
-        assert_eq!(room.handlers[0].body[0].args.len(), 3);
+        assert_eq!(call(&room.handlers[0].body[0]).args.len(), 3);
     }
 
     #[test]
@@ -418,11 +666,11 @@ mod tests {
         let cases = [
             (
                 "hello",
-                "expected `object`, `picture`, `room` or `view`, found `hello`",
+                "expected `let`, `object`, `picture`, `room`, `var` or `view`, found `hello`",
             ),
             (
                 "\"x\"",
-                "expected `object`, `picture`, `room` or `view`, found a string literal",
+                "expected `let`, `object`, `picture`, `room`, `var` or `view`, found a string literal",
             ),
             ("object", "expected an object name, found end of file"),
             ("object ego location", "expected `{`, found `location`"),
@@ -439,7 +687,7 @@ mod tests {
             ),
             (
                 "room r { \"p\" }",
-                "expected `on`, a property name or `}`, found a string literal",
+                "expected `let`, `on`, `var`, a property name or `}`, found a string literal",
             ),
             ("picture", "expected a picture name, found end of file"),
             ("picture p file", "expected `{`, found `file`"),
@@ -461,6 +709,258 @@ mod tests {
         for (text, message) in cases {
             assert_eq!(parse_text(text).unwrap_err().message, message, "{text}");
         }
+    }
+
+    /// Shows an expression with every operation parenthesized.
+    fn show(expr: &Expr) -> String {
+        match expr {
+            Expr::Str { value, .. } => format!("{value:?}"),
+            Expr::Int { digits, .. } => digits.clone(),
+            Expr::Bool { value, .. } => value.to_string(),
+            Expr::Name(ident) | Expr::Var(ident) => ident.name.clone(),
+            Expr::Not { operand, .. } => format!("!{}", show(operand)),
+            Expr::Binary { op, lhs, rhs, .. } => {
+                format!("({} {} {})", show(lhs), op.symbol(), show(rhs))
+            }
+            Expr::Group { inner, .. } => format!("[{}]", show(inner)),
+        }
+    }
+
+    /// Parses `text` as the value of a global binding.
+    fn parse_expr(text: &str) -> Expr {
+        let program = parse_text(&format!("var $v = {text};")).unwrap();
+        let Item::Binding(binding) = &program.items[0] else {
+            panic!("expected a binding");
+        };
+        binding.value.clone()
+    }
+
+    #[test]
+    fn bindings() {
+        let text = "let $bonus = 5; room r { var $tries = 1; on enter {} let $b = true; }";
+        let program = parse_text(text).unwrap();
+        assert_eq!(
+            program.items[0],
+            Item::Binding(Binding {
+                keyword: Span::new(0, 3),
+                mutable: false,
+                name: ident("$bonus", 4),
+                value: Expr::Int {
+                    digits: "5".to_string(),
+                    span: Span::new(13, 14),
+                },
+            })
+        );
+        let Item::Room(room) = &program.items[1] else {
+            panic!("expected a room");
+        };
+        assert_eq!(room.bindings.len(), 2);
+        assert!(room.bindings[0].mutable);
+        assert_eq!(room.bindings[0].name, ident("$tries", 29));
+        assert_eq!(room.bindings[0].keyword, Span::new(25, 28));
+        assert!(!room.bindings[1].mutable);
+        assert_eq!(
+            room.bindings[1].value,
+            Expr::Bool {
+                value: true,
+                span: Span::new(62, 66),
+            }
+        );
+        assert_eq!(room.handlers.len(), 1);
+    }
+
+    #[test]
+    fn precedence_and_associativity() {
+        let cases = [
+            ("1 + 2 * 3", "(1 + (2 * 3))"),
+            ("1 * 2 + 3", "((1 * 2) + 3)"),
+            ("1 - 2 - 3", "((1 - 2) - 3)"),
+            ("8 / 4 % 3 * 2", "(((8 / 4) % 3) * 2)"),
+            ("$a + 1 < $b * 2", "(($a + 1) < ($b * 2))"),
+            ("$a < $b == $c >= $d", "(($a < $b) == ($c >= $d))"),
+            ("$a == $b != $c", "(($a == $b) != $c)"),
+            ("$a && $b || $c && $d", "(($a && $b) || ($c && $d))"),
+            ("$a || $b || $c", "(($a || $b) || $c)"),
+            ("!$a && !!$b == false", "(!$a && (!!$b == false))"),
+            ("!($a == 1)", "![($a == 1)]"),
+            ("($a + 1) * 2", "([($a + 1)] * 2)"),
+            ("$a<=$b>$c", "(($a <= $b) > $c)"),
+        ];
+        for (text, shown) in cases {
+            assert_eq!(show(&parse_expr(text)), shown, "{text}");
+        }
+    }
+
+    #[test]
+    fn expression_spans() {
+        let expr = parse_expr("($a + 1) * !$b");
+        // `var $v = ` is 9 bytes.
+        assert_eq!(expr.span(), Span::new(9, 23));
+        let Expr::Binary {
+            op,
+            op_span,
+            lhs,
+            rhs,
+        } = expr
+        else {
+            panic!("expected a binary operation");
+        };
+        assert_eq!(op, BinaryOp::Mul);
+        assert_eq!(op_span, Span::new(18, 19));
+        assert_eq!(lhs.span(), Span::new(9, 17));
+        assert_eq!(rhs.span(), Span::new(20, 23));
+    }
+
+    #[test]
+    fn statements() {
+        let text = "room r { on enter { \
+                        $a = 1; $a += 2; $a -= 3; $a *= 4; $a /= 5; $a %= 6; \
+                        if $a == 1 { print(\"x\"); } else if !$b { } else { quit(); } \
+                        if $c {} \
+                    } }";
+        let program = parse_text(text).unwrap();
+        let Item::Room(room) = &program.items[0] else {
+            panic!("expected a room");
+        };
+        let body = &room.handlers[0].body;
+        let ops: Vec<Option<BinaryOp>> = body[..6]
+            .iter()
+            .map(|stmt| match stmt {
+                Stmt::Assign(assign) => {
+                    assert_eq!(assign.target.name, "$a");
+                    assign.op
+                }
+                other => panic!("expected an assignment, found {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            ops,
+            [
+                None,
+                Some(BinaryOp::Add),
+                Some(BinaryOp::Sub),
+                Some(BinaryOp::Mul),
+                Some(BinaryOp::Div),
+                Some(BinaryOp::Rem),
+            ]
+        );
+        let Stmt::Assign(assign) = &body[1] else {
+            unreachable!()
+        };
+        assert_eq!(&text[assign.op_span.start..assign.op_span.end], "+=");
+
+        let Stmt::If(first) = &body[6] else {
+            panic!("expected an `if`");
+        };
+        assert_eq!(&text[first.keyword.start..first.keyword.end], "if");
+        assert_eq!(show(&first.condition), "($a == 1)");
+        assert_eq!(first.then.len(), 1);
+        let Some(Else::If(second)) = &first.otherwise else {
+            panic!("expected `else if`");
+        };
+        assert_eq!(show(&second.condition), "!$b");
+        assert!(second.then.is_empty());
+        let Some(Else::Block(last)) = &second.otherwise else {
+            panic!("expected `else`");
+        };
+        assert_eq!(call(&last[0]).callee.name, "quit");
+        let Stmt::If(plain) = &body[7] else {
+            panic!("expected an `if`");
+        };
+        assert!(plain.otherwise.is_none());
+        assert_eq!(body.len(), 8);
+    }
+
+    #[test]
+    fn expression_and_statement_errors() {
+        let handler = |body: &str| format!("room r {{ on enter {{ {body} }} }}");
+        let cases = [
+            (
+                handler("$a;"),
+                "expected `=`, `+=`, `-=`, `*=`, `/=` or `%=`, found `;`",
+            ),
+            (
+                handler("$a == 1;"),
+                "expected `=`, `+=`, `-=`, `*=`, `/=` or `%=`, found `==`",
+            ),
+            (handler("$a = 1"), "expected `;`, found `}`"),
+            (handler("$a = ;"), "expected a value, found `;`"),
+            (handler("$a = 1 +;"), "expected a value, found `;`"),
+            (handler("$a = (1;"), "expected `)`, found `;`"),
+            (handler("if { }"), "expected a value, found `{`"),
+            (
+                handler("if $a print(\"x\");"),
+                "expected `{`, found `print`",
+            ),
+            (
+                handler("if $a {} else print(\"x\");"),
+                "expected `{`, found `print`",
+            ),
+            (
+                "room r { on enter { if ($a) {} else {".to_string(),
+                "expected a statement or `}`, found end of file",
+            ),
+            (handler("else {}"), "`else` without `if`"),
+            (
+                handler("var $a = 1;"),
+                "variables cannot be declared in handlers yet",
+            ),
+            (
+                handler("let $a = 1;"),
+                "variables cannot be declared in handlers yet",
+            ),
+            ("var $a = -1;".to_string(), "expected a value, found `-`"),
+            (
+                "var $a = 1 - -1;".to_string(),
+                "expected a value, found `-`",
+            ),
+            (
+                "var a = 1;".to_string(),
+                "expected a variable name, found `a`",
+            ),
+            ("var $a;".to_string(), "expected `=`, found `;`"),
+            ("var $a += 1;".to_string(), "expected `=`, found `+=`"),
+            ("let $a = 1".to_string(), "expected `;`, found end of file"),
+            (
+                "room r { var x = 1; }".to_string(),
+                "expected a variable name, found `x`",
+            ),
+            (
+                "$a = 1;".to_string(),
+                "expected `let`, `object`, `picture`, `room`, `var` or `view`, found `$a`",
+            ),
+        ];
+        for (text, message) in &cases {
+            assert_eq!(parse_text(text).unwrap_err().message, *message, "{text}");
+        }
+        let notes = |text: &str| -> Vec<String> {
+            parse_text(text)
+                .unwrap_err()
+                .notes
+                .into_iter()
+                .map(|note| note.message)
+                .collect()
+        };
+        assert_eq!(
+            notes("var $a = -1;"),
+            ["there are no negative numbers or unary minus"]
+        );
+        assert_eq!(
+            notes("var a = 1;"),
+            ["variable names start with `$`, as in `$a`"]
+        );
+        assert_eq!(
+            notes("var $a;"),
+            ["every variable must be given a value when it is declared"]
+        );
+        assert_eq!(
+            notes(&handler("var $a = 1;")),
+            ["declare variables at the top level or directly in a room"]
+        );
+        assert_eq!(
+            notes(&handler("else {}")),
+            ["`else` must follow the closing `}` of an `if`"]
+        );
     }
 
     #[test]
