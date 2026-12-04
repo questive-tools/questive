@@ -77,7 +77,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
     let mut views = Resources::default();
     // Bindings are only added to the game if every one is valid, so their
     // indexes match the scope's.
-    let mut scope = Scope::default();
+    let mut scope = Scope::new(program);
     let mut globals = Vec::new();
     for item in &program.items {
         match item {
@@ -123,7 +123,6 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
         .collect();
     // Rooms by name. A duplicate name keeps the first room, as for
     // resources; the duplicate has already been reported.
-    scope.set_rooms(&room_decls);
     let mut room_index: HashMap<&str, usize> = HashMap::new();
     for (index, room) in room_decls.iter().enumerate() {
         room_index.entry(room.name.name.as_str()).or_insert(index);
@@ -183,7 +182,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 }
             }
 
-            scope.enter_room(&room.name.name);
+            scope.enter_room(room);
             let bindings = room
                 .bindings
                 .iter()
@@ -1461,6 +1460,39 @@ mod tests {
                     "a room variable can only be used in its own room",
                 ],
             ),
+            (
+                game("var $a = $b + 1; var $b = 2;", ""),
+                "cannot find variable `$b`",
+                "$b",
+                vec![
+                    "`$b` is declared later, here",
+                    "a variable can only be used after its declaration",
+                ],
+            ),
+            (
+                game("", "var $a = $b + 1; var $b = 2;"),
+                "cannot find variable `$b`",
+                "$b",
+                vec![
+                    "`$b` is declared later, here",
+                    "a variable can only be used after its declaration",
+                ],
+            ),
+            (
+                game("", "let $a = $b; on enter {}") + " let $b = 2;",
+                "cannot find variable `$b`",
+                "$b",
+                vec![
+                    "`$b` is declared later, here",
+                    "a variable can only be used after its declaration",
+                ],
+            ),
+            (
+                game("", "var $a = $a;"),
+                "cannot find variable `$a`",
+                "$a",
+                vec!["a variable cannot be used in its own initializer"],
+            ),
         ];
         for (text, message, at, notes) in &cases {
             assert_eq!(
@@ -1479,6 +1511,51 @@ mod tests {
             "var $b = $a; let $c = 2; on enter { $b = $c; $a = $b; }",
         ))
         .unwrap();
+    }
+
+    #[test]
+    fn many_bindings() {
+        // Each binding uses the one before it, and each room declares the
+        // same names, so slow lookups would show.
+        const COUNT: usize = 5_000;
+        let mut text = String::from("var $g0 = 0;\n");
+        for i in 1..COUNT {
+            text += &format!("var $g{i} = $g{} + 1;\n", i - 1);
+        }
+        text += "object ego { location = r0; }\n";
+        for room in 0..4 {
+            text += &format!("room r{room} {{ var $r0 = $g{};\n", COUNT - 1);
+            for i in 1..COUNT {
+                text += &format!("var $r{i} = $r{} + $g{i};\n", i - 1);
+            }
+            text += &format!("on enter {{ $r0 = $r{}; }} }}\n", COUNT - 1);
+        }
+        let game = check_text(&text).unwrap();
+        assert_eq!(game.globals.len(), COUNT);
+        assert_eq!(game.rooms[3].bindings.len(), COUNT);
+
+        // Repeated errors are each explained without slowing down.
+        let mut text = game_text_with_room_vars(COUNT);
+        text += "room s { on enter {";
+        for _ in 0..COUNT {
+            text += " $x = 1;";
+        }
+        text += " } }";
+        let errors = check_text(&text).unwrap_err();
+        assert_eq!(errors.len(), COUNT);
+        assert_eq!(
+            errors[0].notes[0].message,
+            "a variable `$x` is declared in room `r0`"
+        );
+    }
+
+    /// A game whose many rooms each declare `$x`.
+    fn game_text_with_room_vars(rooms: usize) -> String {
+        let mut text = String::from("object ego { location = s; }\n");
+        for room in 0..rooms {
+            text += &format!("room r{room} {{ var $x = 1; }}\n");
+        }
+        text
     }
 
     #[test]

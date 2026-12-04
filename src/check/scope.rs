@@ -6,14 +6,15 @@
 //! positions decide visibility, so a binding is not visible in a handler
 //! written before it, or in its own initializer.
 
-use crate::ast::{self, BinaryOp, Ident};
+use std::collections::HashMap;
+
+use crate::ast::{self, BinaryOp, Ident, Item, Program};
 use crate::diagnostic::Diagnostic;
 use crate::game::{Binding, Expr, Type, Var};
 use crate::source::Span;
 
 /// A declared binding, as the checker sees it.
-struct Decl<'a> {
-    name: &'a str,
+struct Decl {
     /// The name, including its `$`.
     span: Span,
     /// The `var` or `let` keyword.
@@ -27,11 +28,10 @@ struct Decl<'a> {
     visible_from: usize,
 }
 
-impl<'a> Decl<'a> {
+impl Decl {
     /// A binding whose initializer has not been checked yet.
-    fn new(binding: &'a ast::Binding) -> Self {
+    fn new(binding: &ast::Binding) -> Self {
         Decl {
-            name: &binding.name.name,
             span: binding.name.span,
             keyword: binding.keyword,
             mutable: binding.mutable,
@@ -41,35 +41,103 @@ impl<'a> Decl<'a> {
     }
 }
 
+/// The bindings of one scope. The list keeps declaration order, which gives
+/// the bindings' indexes; the maps find them by name in constant time.
+#[derive(Default)]
+struct Bindings<'a> {
+    /// The bindings checked so far, in declaration order.
+    list: Vec<Decl>,
+    /// Indexes into `list` by name. A name declared more than once keeps
+    /// its first declaration.
+    index: HashMap<&'a str, usize>,
+    /// Every binding of the scope, checked or not, by name: the first
+    /// declaration's name. This explains uses before a declaration.
+    declared: HashMap<&'a str, Span>,
+}
+
+impl<'a> Bindings<'a> {
+    /// A scope that will declare `bindings`, in order.
+    fn new(bindings: impl IntoIterator<Item = &'a ast::Binding>) -> Self {
+        let mut declared = HashMap::new();
+        for binding in bindings {
+            declared
+                .entry(binding.name.name.as_str())
+                .or_insert(binding.name.span);
+        }
+        Bindings {
+            declared,
+            ..Bindings::default()
+        }
+    }
+
+    /// The index of the binding named `name` that is visible at `at`.
+    fn visible(&self, name: &str, at: usize) -> Option<usize> {
+        self.index
+            .get(name)
+            .copied()
+            .filter(|&index| self.list[index].visible_from <= at)
+    }
+
+    /// Declares `binding`, whose initializer has not been checked yet.
+    /// Returns the first declaration's name if the name is declared again.
+    fn declare(&mut self, binding: &'a ast::Binding) -> Option<Span> {
+        let first = self
+            .index
+            .get(binding.name.name.as_str())
+            .map(|&i| self.list[i].span);
+        self.index
+            .entry(&binding.name.name)
+            .or_insert(self.list.len());
+        self.list.push(Decl::new(binding));
+        first
+    }
+
+    /// Sets the type of the binding declared last.
+    fn set_last_type(&mut self, ty: Option<Type>) {
+        self.list.last_mut().expect("a declared binding").ty = ty;
+    }
+}
+
 /// The bindings declared so far: the game's, and those of the room being
 /// checked, if any.
-#[derive(Default)]
 pub struct Scope<'a> {
-    globals: Vec<Decl<'a>>,
+    globals: Bindings<'a>,
     /// The bindings of the room being checked.
-    room: Vec<Decl<'a>>,
+    room: Bindings<'a>,
     /// The name of the room being checked.
     room_name: Option<&'a str>,
-    /// The bindings of every room, by room name, for notes about a binding
-    /// used outside its room.
-    others: Vec<(&'a str, Vec<(&'a str, Span)>)>,
+    /// For each room binding name, the first two rooms declaring it, and
+    /// where, for notes about a binding used outside its room. Two are
+    /// enough to find one that is not the current room.
+    rooms: HashMap<&'a str, [Option<(&'a str, Span)>; 2]>,
 }
 
 impl<'a> Scope<'a> {
-    /// Records every room's binding names, for notes about bindings used
-    /// outside their room.
-    pub fn set_rooms(&mut self, rooms: &[&'a ast::RoomDecl]) {
-        self.others = rooms
-            .iter()
-            .map(|room| {
-                let names = room
-                    .bindings
-                    .iter()
-                    .map(|binding| (binding.name.name.as_str(), binding.name.span))
-                    .collect();
-                (room.name.name.as_str(), names)
-            })
-            .collect();
+    /// A scope for checking `program`, which has no bindings declared yet.
+    pub fn new(program: &'a Program) -> Self {
+        let globals = program.items.iter().filter_map(|item| match item {
+            Item::Binding(binding) => Some(binding),
+            Item::Object(_) | Item::Room(_) | Item::Picture(_) | Item::View(_) => None,
+        });
+        let mut rooms: HashMap<&str, [Option<(&str, Span)>; 2]> = HashMap::new();
+        for item in &program.items {
+            let Item::Room(room) = item else { continue };
+            for binding in &room.bindings {
+                let found = rooms.entry(&binding.name.name).or_default();
+                let place = Some((room.name.name.as_str(), binding.name.span));
+                match found {
+                    [None, _] => found[0] = place,
+                    [Some((first, _)), None] if *first != room.name.name => found[1] = place,
+                    _ => {}
+                }
+            }
+        }
+        Scope {
+            globals: Bindings::new(globals),
+            room: Bindings::default(),
+            room_name: None,
+            rooms,
+        }
     }
 
     /// Checks a game-global binding and declares it. Global bindings must be
@@ -79,21 +147,21 @@ impl<'a> Scope<'a> {
         binding: &'a ast::Binding,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<Binding> {
-        if let Some(first) = self.globals.iter().find(|d| d.name == binding.name.name) {
-            diagnostics.push(redeclared(&binding.name, first.span));
-        }
         // Declared first, so that a use in its own initializer is explained.
-        self.globals.push(Decl::new(binding));
+        if let Some(first) = self.globals.declare(binding) {
+            diagnostics.push(redeclared(&binding.name, first));
+        }
         let checked = self.initializer(binding, diagnostics);
-        self.globals.last_mut().unwrap().ty = checked.as_ref().map(|(_, ty)| *ty);
+        self.globals
+            .set_last_type(checked.as_ref().map(|(_, ty)| *ty));
         checked.map(|(value, ty)| new_binding(binding, ty, value))
     }
 
-    /// Starts checking the room named `name`, whose bindings are then
-    /// declared with [`Scope::room_binding`].
-    pub fn enter_room(&mut self, name: &'a str) {
-        self.room.clear();
-        self.room_name = Some(name);
+    /// Starts checking `room`, whose bindings are then declared with
+    /// [`Scope::room_binding`].
+    pub fn enter_room(&mut self, room: &'a ast::RoomDecl) {
+        self.room = Bindings::new(&room.bindings);
+        self.room_name = Some(&room.name.name);
     }
 
     /// Checks a binding of the current room and declares it. A room's
@@ -104,26 +172,21 @@ impl<'a> Scope<'a> {
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<Binding> {
         let name = &binding.name;
-        if let Some(first) = self.room.iter().find(|d| d.name == name.name) {
-            diagnostics.push(redeclared(name, first.span));
-        } else if let Some(global) = self
-            .globals
-            .iter()
-            .find(|d| d.name == name.name && d.visible_from <= name.span.start)
-        {
+        if let Some(first) = self.room.declare(binding) {
+            diagnostics.push(redeclared(name, first));
+        } else if let Some(global) = self.globals.visible(&name.name, name.span.start) {
             diagnostics.push(
                 Diagnostic::error("shadowing is not supported yet")
                     .with_span(name.span)
                     .with_note_at(
-                        global.span,
+                        self.globals.list[global].span,
                         format!("the global variable `{}` is declared here", name.name),
                     )
                     .with_note("a room variable cannot have the name of a global variable yet"),
             );
         }
-        self.room.push(Decl::new(binding));
         let checked = self.initializer(binding, diagnostics);
-        self.room.last_mut().unwrap().ty = checked.as_ref().map(|(_, ty)| *ty);
+        self.room.set_last_type(checked.as_ref().map(|(_, ty)| *ty));
         checked.map(|(value, ty)| new_binding(binding, ty, value))
     }
 
@@ -212,16 +275,14 @@ impl<'a> Scope<'a> {
         name: &Ident,
         context: Context,
         diagnostics: &mut Vec<Diagnostic>,
-    ) -> Option<(Var, &Decl<'a>)> {
+    ) -> Option<(Var, &Decl)> {
         let at = name.span.start;
-        let visible = |decl: &&Decl| decl.name == name.name && decl.visible_from <= at;
-        let found = match self.room.iter().position(|d| visible(&d)) {
-            Some(index) => Some((Var::Room(index), &self.room[index])),
+        let found = match self.room.visible(&name.name, at) {
+            Some(index) => Some((Var::Room(index), &self.room.list[index])),
             None => self
                 .globals
-                .iter()
-                .position(|d| visible(&d))
-                .map(|index| (Var::Global(index), &self.globals[index])),
+                .visible(&name.name, at)
+                .map(|index| (Var::Global(index), &self.globals.list[index])),
         };
         let Some((var, decl)) = found else {
             diagnostics.push(self.not_found(name));
@@ -246,27 +307,29 @@ impl<'a> Scope<'a> {
         let error =
             Diagnostic::error(format!("cannot find variable `{}`", name.name)).with_span(name.span);
         let at = name.span.start;
-        let later = self
+        let declared = self
             .room
-            .iter()
-            .chain(&self.globals)
-            .find(|d| d.name == name.name);
-        if let Some(decl) = later {
-            return if decl.span.start < at {
+            .declared
+            .get(name.name.as_str())
+            .or_else(|| self.globals.declared.get(name.name.as_str()));
+        if let Some(&span) = declared {
+            // A binding declared before the use, but not visible there, is
+            // being declared.
+            return if span.start < at {
                 error.with_note("a variable cannot be used in its own initializer")
             } else {
                 error
-                    .with_note_at(
-                        decl.span,
-                        format!("`{}` is declared later, here", name.name),
-                    )
+                    .with_note_at(span, format!("`{}` is declared later, here", name.name))
                     .with_note("a variable can only be used after its declaration")
             };
         }
-        let elsewhere = self.others.iter().find_map(|(room, names)| {
-            let (_, span) = names.iter().find(|(n, _)| *n == name.name)?;
-            (Some(*room) != self.room_name).then_some((room, span))
-        });
+        let elsewhere = self
+            .rooms
+            .get(name.name.as_str())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .find(|(room, _)| Some(*room) != self.room_name);
         match elsewhere {
             Some((room, span)) => error
                 .with_note_at(
