@@ -182,7 +182,7 @@ Hello World (`tests/golden/hello`) was run on:
 - **Interpreter 2.936** from the GOG release of *Space Quest II*, under DOSBox-X 2026.01.02 with only the interpreter files copied next to the generated data. The message window shows "Hello, World!", and pressing Enter returns to DOS.
 - **ScummVM 2026.1.0** on the generated data alone, as a fan-made AGI game. The message window shows "Hello, World!", and pressing Enter quits.
 
-Chapter 2's game (`docs/tutorial/02-a-room-of-your-own`), the first with a picture, was run on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0. Both draw the whole beach picture, with the same colours and shapes, and show the message window over it; pressing Enter returns to DOS or closes ScummVM. `cargo test` checks that the picture is packaged unchanged. Physical DOS hardware has not been tested yet.
+Chapter 2's game (`docs/tutorial/02-a-room-of-your-own`), the first with a picture, was run on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0. Both draw the whole beach picture, with the same colours and shapes, and show the message window over it; pressing Enter returns to DOS or closes ScummVM. `cargo test` checks that the picture is packaged unchanged. It was later run on physical hardware too (see [Physical hardware](#physical-hardware)).
 
 Every game's logic 0 changed in M2 step 4, to set normal speed and map Alt+Z. Hello World and chapter 2 were run again on both interpreters afterwards and behave as before: the message window appears, and Enter returns to DOS or closes ScummVM.
 
@@ -211,6 +211,21 @@ Test games, not part of the repository, with plain green and magenta pictures, c
 - Arrival on block lines. Arriving at the left edge on a block line running down from row 100 to 140 at column 3, `ego` was placed just right of the line. Arriving below the horizon on a block line along row 37 placed `ego` with its feet just below the line. Both walked on normally. Arriving at the right edge inside a box of block lines open to that edge, `ego` was placed inside it, could not walk out through its sides, and left through the open edge.
 - Edges without exits. In chapter 4, walking `ego` into the beach's bottom and left edges and its bottom-left corner, which have no exits, repeatedly and from different positions, did nothing. Walking off the right edge then entered the cove once: its message appeared once, and nothing more happened after it was closed.
 
-`cargo test` checks that chapter 3's picture and view are packaged unchanged. Physical DOS hardware has not been tested yet.
+`cargo test` checks that chapter 3's picture and view are packaged unchanged.
+
+### Physical hardware
+
+The tutorial games, compiled from commit `ccbdf8e`, were run on interpreter 2.936 on:
+
+- a NuXT with an NEC V20 at about 10 MHz and 640 KB of RAM;
+- a Trident TVGA9000i VGA card, with the board's own VGA disabled;
+- MS-DOS 6.22;
+- the games and the interpreter files on a 1.44 MB floppy image, served by a floppy drive emulator as drive A:, with each game started by `SIERRA` in its directory.
+
+Chapters 1 to 4, and a test game with the beach and a room without a picture, all behaved as they did under DOSBox-X, with the interpreter choosing its EGA graphics as usual for VGA. `ego` walked at about the speed of *Space Quest II* at normal speed.
+
+Chapter 4 and the test game were also run with two switches that make 2.936 use CGA graphics: `SIERRA -r`, which gave four-colour CGA graphics, and `SIERRA -c`, which gave black and white on this VGA card and monitor, probably the CGA composite mode. Both games worked in both modes. Sierra's source does not show how the switches are parsed, so their names here describe only what they did. Under DOSBox-X's emulated VGA, `-c` instead showed coloured vertical stripes.
+
+No 286 or other machine has been tested yet.
 
 `cargo test` compares the compiled Hello World with the golden files in `tests/golden/hello`. After an intended change to the output, regenerate them with `UPDATE_GOLDEN=1 cargo test`, and run the result on both interpreters again.
