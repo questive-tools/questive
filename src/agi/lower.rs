@@ -210,6 +210,38 @@ pub fn warnings(game: &Game, views: &[Option<view::Checked>]) -> Vec<Diagnostic>
     }
 }
 
+/// Reports the first variable and the first `if` statement, which the AGI
+/// backend does not support yet.
+fn unsupported(game: &Game) -> Vec<Diagnostic> {
+    let mut variable = game.globals.first().map(|binding| binding.span);
+    let mut condition = None;
+    for room in &game.rooms {
+        if let Some(binding) = room.bindings.first() {
+            variable.get_or_insert(binding.span);
+        }
+        for stmt in &room.on_enter {
+            match stmt {
+                Stmt::Assign { span, .. } => {
+                    variable.get_or_insert(*span);
+                }
+                Stmt::If { branches, .. } => {
+                    condition.get_or_insert(branches[0].condition.span());
+                }
+                Stmt::Print { .. } | Stmt::Quit { .. } => {}
+            }
+        }
+    }
+    let error = |what: &str, span| {
+        Diagnostic::error(format!("{what} are not supported by the AGI backend yet"))
+            .with_span(span)
+    };
+    variable
+        .map(|span| error("variables", span))
+        .into_iter()
+        .chain(condition.map(|span| error("`if` statements", span)))
+        .collect()
+}
+
 /// Lowers a game to encoded resources. Pictures and views are validated
 /// separately, and may be invalid: `views` holds what was found checking
 /// each of `game.views`, or `None` for an invalid one, whose error has been
@@ -225,6 +257,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         );
         return Err(diagnostics);
     }
+    diagnostics.extend(unsupported(game));
 
     // `ego`'s view number and starting position, if it is drawn. A starting
     // position is checked even without a view.
@@ -344,6 +377,8 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                     }
                 }
                 Stmt::Quit { .. } => on_enter.push(Instr::Quit(1)),
+                // Reported by `unsupported`.
+                Stmt::Assign { .. } | Stmt::If { .. } => {}
             }
         }
         let mut code = vec![Instr::If(Cond::IsSet(NEW_ROOM_FLAG), on_enter)];
@@ -563,6 +598,7 @@ mod tests {
             span: Span::new(0, 0),
             picture: None,
             exits: Vec::new(),
+            bindings: Vec::new(),
             on_enter,
         }
     }
@@ -657,6 +693,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_position: None,
+            globals: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         assert_eq!(logics.len(), 2);
@@ -700,6 +737,7 @@ mod tests {
             start_room: 0,
             ego_view: Some(1),
             ego_position: at(0, 37),
+            globals: Vec::new(),
         };
         assert_eq!(lowered(&game).unwrap().views, [DOT]);
     }
@@ -715,6 +753,7 @@ mod tests {
             start_room: 1,
             ego_view: Some(0),
             ego_position: at(80, 140),
+            globals: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         let (main, _) = decode(&logics[0]);
@@ -784,6 +823,7 @@ mod tests {
             start_room: 0,
             ego_view: Some(0),
             ego_position: at(x, y),
+            globals: Vec::new(),
         };
         errors_and_labels(&game)
     }
@@ -858,6 +898,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_position: at(x, y),
+            globals: Vec::new(),
         };
         // Without a view, only the screen's bounds apply: no horizon.
         assert!(errors_and_labels(&game("0", "0")).is_empty());
@@ -915,6 +956,7 @@ mod tests {
             start_room: 0,
             ego_view: Some(0),
             ego_position: at(10, 36),
+            globals: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -948,6 +990,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_position: None,
+            globals: Vec::new(),
         };
         let resources = lowered(&game).unwrap();
         // Used pictures are numbered from 0 in declaration order, then the
@@ -997,6 +1040,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_position: None,
+            globals: Vec::new(),
         };
         let resources = lowered(&game).unwrap();
         assert!(resources.pictures.is_empty());
@@ -1012,6 +1056,7 @@ mod tests {
             views: vec![view(DOT, true)],
             ego_view: Some(0),
             ego_position: at(80, 140),
+            globals: Vec::new(),
             ..game
         };
         let resources = lowered(&game).unwrap();
@@ -1038,6 +1083,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_position: None,
+            globals: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         // After the entry block, every cycle: if ego has just walked into
@@ -1071,6 +1117,7 @@ mod tests {
             start_room: 2,
             ego_view: None,
             ego_position: None,
+            globals: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         assert_eq!(logics.len(), 4);
@@ -1087,6 +1134,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_position: None,
+            globals: Vec::new(),
         };
         let (code, messages) = decode(&lowered(&game).unwrap().logics[1]);
         assert_eq!(messages, [b"a", b"b"]);
@@ -1109,6 +1157,7 @@ mod tests {
                 start_room: 0,
                 ego_view: None,
                 ego_position: None,
+                globals: Vec::new(),
             };
             let errors = lowered(&game).unwrap_err();
             assert_eq!(errors.len(), 1, "{text}");
@@ -1123,6 +1172,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_position: None,
+            globals: Vec::new(),
         };
         assert_eq!(lowered(&game).unwrap_err().len(), 2);
     }
@@ -1137,6 +1187,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_position: None,
+            globals: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -1158,6 +1209,7 @@ mod tests {
                 start_room: 0,
                 ego_view: None,
                 ego_position: None,
+                globals: Vec::new(),
             };
             assert!(lowered(&game).is_err(), "{text:?}");
         }
@@ -1173,6 +1225,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_position: None,
+            globals: Vec::new(),
         };
         assert!(lowered(&game).is_ok());
     }
@@ -1187,6 +1240,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_position: None,
+            globals: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
         assert_eq!(
@@ -1204,6 +1258,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_position: None,
+            globals: Vec::new(),
         };
         assert_eq!(
             lowered(&game).unwrap_err()[0].message,

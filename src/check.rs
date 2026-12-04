@@ -9,15 +9,20 @@
 //! a missing file is reported at its path like other semantic errors. Their
 //! contents are left to the target to validate.
 
+mod scope;
+
 use std::collections::HashMap;
 use std::io;
 
 use crate::ast::{
-    self, Binding, Call, Expr, Ident, Item, ObjectDecl, Program, Property, ResourceDecl, RoomDecl,
+    self, Call, Expr, Ident, Item, ObjectDecl, Program, Property, ResourceDecl, RoomDecl,
 };
 use crate::diagnostic::Diagnostic;
-use crate::game::{Coordinate, Direction, Exit, Game, Position, Resource, Room, Stmt};
+use crate::game::{
+    Branch, Coordinate, Direction, Exit, Game, Position, Resource, Room, Stmt, Type,
+};
 use crate::source::Span;
+use scope::Scope;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -70,11 +75,15 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
     // index; the duplicate itself has already been reported.
     let mut pictures = Resources::default();
     let mut views = Resources::default();
+    // Bindings are only added to the game if every one is valid, so their
+    // indexes match the scope's.
+    let mut scope = Scope::new(program);
+    let mut globals = Vec::new();
     for item in &program.items {
         match item {
             Item::Picture(decl) => pictures.add(decl, Kind::Picture, read, &mut diagnostics),
             Item::View(decl) => views.add(decl, Kind::View, read, &mut diagnostics),
-            Item::Binding(binding) => diagnostics.push(unsupported_binding(binding)),
+            Item::Binding(binding) => globals.extend(scope.global(binding, &mut diagnostics)),
             Item::Object(_) | Item::Room(_) => {}
         }
     }
@@ -173,7 +182,12 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 }
             }
 
-            diagnostics.extend(room.bindings.iter().map(unsupported_binding));
+            scope.enter_room(room);
+            let bindings = room
+                .bindings
+                .iter()
+                .filter_map(|binding| scope.room_binding(binding, &mut diagnostics))
+                .collect();
 
             let mut first_enter: Option<Span> = None;
             let mut on_enter = Vec::new();
@@ -203,7 +217,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                     handler
                         .body
                         .iter()
-                        .filter_map(|stmt| statement(stmt, &mut diagnostics)),
+                        .filter_map(|stmt| statement(stmt, &scope, &mut diagnostics)),
                 );
             }
             Room {
@@ -211,6 +225,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 span: room.name.span,
                 picture,
                 exits,
+                bindings,
                 on_enter,
             }
         })
@@ -273,6 +288,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
             start_room,
             ego_view: ego.view,
             ego_position: ego.position,
+            globals,
         }),
         diagnostics,
     )
@@ -604,24 +620,55 @@ fn path_problem(path: &str) -> Option<Diagnostic> {
     )
 }
 
-fn unsupported_binding(binding: &Binding) -> Diagnostic {
-    Diagnostic::error("variables are not supported yet").with_span(binding.keyword)
-}
-
-/// Checks a statement and converts it to the game's representation.
-fn statement(stmt: &ast::Stmt, diagnostics: &mut Vec<Diagnostic>) -> Option<Stmt> {
-    let unsupported = |what: &str, span| {
-        Diagnostic::error(format!("{what} are not supported yet")).with_span(span)
-    };
+/// Checks a statement in a handler and converts it to the game's
+/// representation.
+fn statement(stmt: &ast::Stmt, scope: &Scope, diagnostics: &mut Vec<Diagnostic>) -> Option<Stmt> {
     match stmt {
         ast::Stmt::Call(call) => call_statement(call, diagnostics),
         ast::Stmt::Assign(assign) => {
-            diagnostics.push(unsupported("variables", assign.target.span));
-            None
+            let (var, value) = scope.assign(assign, diagnostics)?;
+            Some(Stmt::Assign {
+                var,
+                op: assign.op,
+                value,
+                span: assign.target.span,
+                op_span: assign.op_span,
+            })
         }
-        ast::Stmt::If(stmt) => {
-            diagnostics.push(unsupported("`if` statements", stmt.branches[0].keyword));
-            None
+        ast::Stmt::If(chain) => {
+            let mut ok = true;
+            let mut block = |body: &[ast::Stmt], diagnostics: &mut Vec<Diagnostic>| {
+                let mut checked = Vec::new();
+                for stmt in body {
+                    match statement(stmt, scope, diagnostics) {
+                        Some(stmt) => checked.push(stmt),
+                        None => ok = false,
+                    }
+                }
+                checked
+            };
+            let mut branches = Vec::new();
+            for branch in &chain.branches {
+                let condition = scope.expect(
+                    &branch.condition,
+                    Type::Bool,
+                    "an `if` condition must be a boolean; to test an integer, compare it, \
+                     as in `$count != 0`",
+                    diagnostics,
+                );
+                let body = block(&branch.body, diagnostics);
+                if let Some(condition) = condition {
+                    branches.push(Branch { condition, body });
+                }
+            }
+            let otherwise = chain
+                .otherwise
+                .as_ref()
+                .map_or_else(Vec::new, |body| block(body, diagnostics));
+            (ok && branches.len() == chain.branches.len()).then_some(Stmt::If {
+                branches,
+                otherwise,
+            })
         }
     }
 }
@@ -1255,18 +1302,537 @@ mod tests {
     }
 
     #[test]
-    fn variables_and_conditionals_are_not_supported_yet() {
-        let text = "var $a = 1;\n\
+    fn bindings_and_statements() {
+        use crate::game::{BinaryOp, Binding, Expr, Var};
+        let text = "let $bonus = 5;\n\
+                    var $score = $bonus * 2;\n\
                     object ego { location = r; }\n\
-                    room r { let $b = 2; on enter { $a += 1; if true { quit(); } print(\"x\"); } }";
+                    room r {\n\
+                        var $visits = 0;\n\
+                        var $first = $visits == 0 && true;\n\
+                        on enter {\n\
+                            $score += $bonus;\n\
+                            if !$first { $visits = ($visits + 1) % 3; } else if $score > 9 {} else { quit(); }\n\
+                        }\n\
+                    }";
+        let game = check_text(text).unwrap();
+        let at = |needle: &str| {
+            let start = text.find(needle).unwrap();
+            Span::new(start, start + needle.len())
+        };
+        let int = |digits: &str, span| Expr::Int {
+            digits: digits.to_string(),
+            span,
+        };
         assert_eq!(
-            messages(text),
+            game.globals,
             [
-                "variables are not supported yet",
-                "variables are not supported yet",
-                "variables are not supported yet",
-                "`if` statements are not supported yet",
+                Binding {
+                    name: "$bonus".to_string(),
+                    span: at("$bonus"),
+                    mutable: false,
+                    ty: Type::Int,
+                    value: int("5", at("5")),
+                },
+                Binding {
+                    name: "$score".to_string(),
+                    span: at("$score"),
+                    mutable: true,
+                    ty: Type::Int,
+                    value: Expr::Binary {
+                        op: BinaryOp::Mul,
+                        lhs: Box::new(Expr::Var {
+                            var: Var::Global(0),
+                            span: Span::new(29, 35),
+                        }),
+                        rhs: Box::new(int("2", Span::new(38, 39))),
+                        op_span: Span::new(36, 37),
+                    },
+                },
             ]
+        );
+        let room = &game.rooms[0];
+        let names: Vec<_> = room
+            .bindings
+            .iter()
+            .map(|b| (b.name.as_str(), b.mutable, b.ty))
+            .collect();
+        assert_eq!(
+            names,
+            [("$visits", true, Type::Int), ("$first", true, Type::Bool)]
+        );
+        let [
+            Stmt::Assign { var, op, value, .. },
+            Stmt::If {
+                branches,
+                otherwise,
+            },
+        ] = room.on_enter.as_slice()
+        else {
+            panic!("unexpected statements: {:?}", room.on_enter);
+        };
+        assert_eq!((*var, *op), (Var::Global(1), Some(BinaryOp::Add)));
+        assert!(matches!(
+            value,
+            Expr::Var {
+                var: Var::Global(0),
+                ..
+            }
+        ));
+        assert_eq!(branches.len(), 2);
+        assert!(matches!(
+            &branches[0].condition,
+            Expr::Not { operand, .. } if matches!(**operand, Expr::Var { var: Var::Room(1), .. })
+        ));
+        // Parentheses are gone.
+        assert!(matches!(
+            &branches[0].body[..],
+            [Stmt::Assign { var: Var::Room(0), op: None, value: Expr::Binary { op: BinaryOp::Rem, lhs, .. }, .. }]
+                if matches!(**lhs, Expr::Binary { op: BinaryOp::Add, .. })
+        ));
+        assert!(branches[1].body.is_empty());
+        assert!(matches!(otherwise[..], [Stmt::Quit { .. }]));
+    }
+
+    /// Checks `text`, which must fail, and describes each error: its
+    /// message, the text at its span, and its notes.
+    fn explain(text: &str) -> Vec<(String, &str, Vec<String>)> {
+        check_text(text)
+            .unwrap_err()
+            .into_iter()
+            .filter(Diagnostic::is_error)
+            .map(|d| {
+                let span = d.span.expect("a span");
+                let notes = d.notes.into_iter().map(|n| n.message).collect();
+                (d.message, &text[span.start..span.end], notes)
+            })
+            .collect()
+    }
+
+    /// A game with `items` at the top level and `room` inside its room.
+    fn game(items: &str, room: &str) -> String {
+        format!("{items} object ego {{ location = r; }} room r {{ {room} }}")
+    }
+
+    #[test]
+    fn variables_must_be_declared_and_visible() {
+        let cases = [
+            (
+                game("", "on enter { $a = 1; }"),
+                "cannot find variable `$a`",
+                "$a",
+                vec![],
+            ),
+            (
+                game("", "on enter { $a = 1; } var $a = 0;"),
+                "cannot find variable `$a`",
+                "$a",
+                vec![
+                    "`$a` is declared later, here",
+                    "a variable can only be used after its declaration",
+                ],
+            ),
+            (
+                "object ego { location = r; } room r { on enter { $a = 1; } } var $a = 0;"
+                    .to_string(),
+                "cannot find variable `$a`",
+                "$a",
+                vec![
+                    "`$a` is declared later, here",
+                    "a variable can only be used after its declaration",
+                ],
+            ),
+            (
+                game("var $a = $a + 1;", ""),
+                "cannot find variable `$a`",
+                "$a",
+                vec!["a variable cannot be used in its own initializer"],
+            ),
+            (
+                format!(
+                    "{} room s {{ var $a = 1; }}",
+                    game("", "on enter { $a = 1; }")
+                ),
+                "cannot find variable `$a`",
+                "$a",
+                vec![
+                    "a variable `$a` is declared in room `s`",
+                    "a room variable can only be used in its own room",
+                ],
+            ),
+            (
+                game("var $a = $b + 1; var $b = 2;", ""),
+                "cannot find variable `$b`",
+                "$b",
+                vec![
+                    "`$b` is declared later, here",
+                    "a variable can only be used after its declaration",
+                ],
+            ),
+            (
+                game("", "var $a = $b + 1; var $b = 2;"),
+                "cannot find variable `$b`",
+                "$b",
+                vec![
+                    "`$b` is declared later, here",
+                    "a variable can only be used after its declaration",
+                ],
+            ),
+            (
+                game("", "let $a = $b; on enter {}") + " let $b = 2;",
+                "cannot find variable `$b`",
+                "$b",
+                vec![
+                    "`$b` is declared later, here",
+                    "a variable can only be used after its declaration",
+                ],
+            ),
+            (
+                game("", "var $a = $a;"),
+                "cannot find variable `$a`",
+                "$a",
+                vec!["a variable cannot be used in its own initializer"],
+            ),
+        ];
+        for (text, message, at, notes) in &cases {
+            assert_eq!(
+                explain(text),
+                [(
+                    message.to_string(),
+                    *at,
+                    notes.iter().map(|n| n.to_string()).collect()
+                )],
+                "{text}"
+            );
+        }
+        // Room bindings are visible to later room bindings and handlers.
+        check_text(&game(
+            "var $a = 1;",
+            "var $b = $a; let $c = 2; on enter { $b = $c; $a = $b; }",
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn many_bindings() {
+        // Each binding uses the one before it, and each room declares the
+        // same names, so slow lookups would show.
+        const COUNT: usize = 5_000;
+        let mut text = String::from("var $g0 = 0;\n");
+        for i in 1..COUNT {
+            text += &format!("var $g{i} = $g{} + 1;\n", i - 1);
+        }
+        text += "object ego { location = r0; }\n";
+        for room in 0..4 {
+            text += &format!("room r{room} {{ var $r0 = $g{};\n", COUNT - 1);
+            for i in 1..COUNT {
+                text += &format!("var $r{i} = $r{} + $g{i};\n", i - 1);
+            }
+            text += &format!("on enter {{ $r0 = $r{}; }} }}\n", COUNT - 1);
+        }
+        let game = check_text(&text).unwrap();
+        assert_eq!(game.globals.len(), COUNT);
+        assert_eq!(game.rooms[3].bindings.len(), COUNT);
+
+        // Repeated errors are each explained without slowing down.
+        let mut text = game_text_with_room_vars(COUNT);
+        text += "room s { on enter {";
+        for _ in 0..COUNT {
+            text += " $x = 1;";
+        }
+        text += " } }";
+        let errors = check_text(&text).unwrap_err();
+        assert_eq!(errors.len(), COUNT);
+        assert_eq!(
+            errors[0].notes[0].message,
+            "a variable `$x` is declared in room `r0`"
+        );
+    }
+
+    #[test]
+    fn parser_limits() {
+        // The parser allows 256 binary operators in an expression, and 64
+        // levels of blocks, parentheses and `!`, including the handler's
+        // block.
+        let handler = |body: &str| {
+            game(
+                "var $n = 1; var $b = true;",
+                &format!("on enter {{ {body} }}"),
+            )
+        };
+        let sum = format!("$n = 1{};", " + $n".repeat(256));
+        // 1 + 2 × 127 = 255 operators.
+        let comparisons = format!("$b = $n < 1{};", " && $n < 1".repeat(127));
+        // 127 + 2 + 127 = 256 operators.
+        let mixed = format!(
+            "$b = 1{} == 1 || $b{};",
+            " * $n".repeat(127),
+            " && !$b".repeat(127)
+        );
+        let nots = format!("if {}$b {{}}", "!".repeat(63));
+        let parens = format!("$n = {}1{};", "(".repeat(63), " + 1)".repeat(63));
+        let ifs = format!("{}quit();{}", "if !$b {".repeat(63), "}".repeat(63));
+        let chain = format!(
+            "{}{{ quit(); }}",
+            "if $n == 1 { $n = 2; } else ".repeat(10_000)
+        );
+        for body in [&sum, &comparisons, &mixed, &nots, &parens, &ifs, &chain] {
+            check_text(&handler(body)).unwrap();
+        }
+
+        // Errors deep inside or far along are reported once each.
+        let errors = |body: &str| messages(&handler(body));
+        assert_eq!(
+            errors(&format!(
+                "$n = 1{} + $b{};",
+                " + $n".repeat(127),
+                " + $n".repeat(127)
+            )),
+            ["expected an integer, found a boolean"]
+        );
+        assert_eq!(
+            errors(&format!("if {}$n {{}}", "!".repeat(63))),
+            ["expected a boolean, found an integer"]
+        );
+        assert_eq!(
+            errors(&format!(
+                "$n = {}true{};",
+                "(".repeat(63),
+                " + 1)".repeat(63)
+            )),
+            ["expected an integer, found a boolean"]
+        );
+        assert_eq!(
+            errors(&format!(
+                "{}$n = true;{}",
+                "if !$b {".repeat(63),
+                "}".repeat(63)
+            )),
+            ["expected an integer, found a boolean"]
+        );
+        let all = errors(&format!(
+            "{}{{ $x = 1; }}",
+            "if $n { $b = 1; } else ".repeat(10_000)
+        ));
+        assert_eq!(all.len(), 20_001);
+        assert_eq!(all[20_000], "cannot find variable `$x`");
+    }
+
+    /// A game whose many rooms each declare `$x`.
+    fn game_text_with_room_vars(rooms: usize) -> String {
+        let mut text = String::from("object ego { location = s; }\n");
+        for room in 0..rooms {
+            text += &format!("room r{room} {{ var $x = 1; }}\n");
+        }
+        text
+    }
+
+    #[test]
+    fn redeclaration_and_shadowing() {
+        assert_eq!(
+            explain(&game("var $a = 1; let $a = 2;", "")),
+            [(
+                "`$a` is declared more than once".to_string(),
+                "$a",
+                vec!["first declared here".to_string()]
+            )]
+        );
+        assert_eq!(
+            explain(&game("", "var $a = 1; var $a = 2;")),
+            [(
+                "`$a` is declared more than once".to_string(),
+                "$a",
+                vec!["first declared here".to_string()]
+            )]
+        );
+        assert_eq!(
+            explain(&game("var $a = 1;", "let $a = 2;")),
+            [(
+                "shadowing is not supported yet".to_string(),
+                "$a",
+                vec![
+                    "the global variable `$a` is declared here".to_string(),
+                    "a room variable cannot have the name of a global variable yet".to_string()
+                ]
+            )]
+        );
+        // Different rooms may use the same name, and a global declared
+        // after a room does not conflict with its bindings.
+        check_text(
+            "object ego { location = r; } room r { var $a = 1; } room s { var $a = true; } var $a = 2;",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn mutability_and_initializers() {
+        assert_eq!(
+            explain(&game("let $a = 1;", "on enter { $a += 1; }")),
+            [(
+                "cannot assign to `$a`".to_string(),
+                "$a",
+                vec![
+                    "it is declared with `let`, so it is immutable".to_string(),
+                    "declare it with `var` to be able to assign to it".to_string()
+                ]
+            )]
+        );
+        let let_uses_var = (
+            "the initializer of a `let` cannot use the `var` `$a`".to_string(),
+            "$a",
+            vec![
+                "declared with `var` here".to_string(),
+                "a `let` initializer can only use `let` variables".to_string(),
+            ],
+        );
+        assert_eq!(
+            explain(&game("var $a = 1; let $b = $a + 1;", "")),
+            std::slice::from_ref(&let_uses_var)
+        );
+        assert_eq!(
+            explain(&game("var $a = 1;", "let $b = 1 + $a;")),
+            std::slice::from_ref(&let_uses_var)
+        );
+        assert_eq!(
+            explain(&game("", "var $a = 1; let $b = ($a);")),
+            [let_uses_var]
+        );
+        check_text(&game(
+            "let $a = 1; let $b = $a + 1; var $c = $a + $b;",
+            "var $d = $c; let $e = $b;",
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn type_errors() {
+        let handler = |body: &str| {
+            game(
+                "var $n = 1; var $b = true;",
+                &format!("on enter {{ {body} }}"),
+            )
+        };
+        let cases = [
+            (
+                "$n = true;",
+                "expected an integer, found a boolean",
+                "true",
+                "`$n` is an integer",
+            ),
+            (
+                "$b = 1 + 1;",
+                "expected a boolean, found an integer",
+                "1 + 1",
+                "`$b` is a boolean",
+            ),
+            (
+                "$n = $n + $b;",
+                "expected an integer, found a boolean",
+                "$b",
+                "`+` takes integers",
+            ),
+            (
+                "$n = $b * 2;",
+                "expected an integer, found a boolean",
+                "$b",
+                "`*` takes integers",
+            ),
+            (
+                "$b = $b < 2;",
+                "expected an integer, found a boolean",
+                "$b",
+                "`<` takes integers",
+            ),
+            (
+                "$b = !$n;",
+                "expected a boolean, found an integer",
+                "$n",
+                "`!` takes a boolean",
+            ),
+            (
+                "$b = $n && $b;",
+                "expected a boolean, found an integer",
+                "$n",
+                "`&&` takes booleans",
+            ),
+            (
+                "$b = $b || (1);",
+                "expected a boolean, found an integer",
+                "(1)",
+                "`||` takes booleans",
+            ),
+            (
+                "$b = $n == $b;",
+                "`==` cannot compare an integer with a boolean",
+                "==",
+                "both sides of a comparison must have the same type",
+            ),
+            (
+                "$b = $b != 0;",
+                "`!=` cannot compare a boolean with an integer",
+                "!=",
+                "both sides of a comparison must have the same type",
+            ),
+            // Comparisons do not chain.
+            (
+                "$b = 1 < $n < 3;",
+                "expected an integer, found a boolean",
+                "1 < $n",
+                "`<` takes integers",
+            ),
+            (
+                "$b += true;",
+                "`+=` takes integers, but `$b` is a boolean",
+                "+=",
+                "declared here",
+            ),
+            (
+                "if $n {}",
+                "expected a boolean, found an integer",
+                "$n",
+                "an `if` condition must be a boolean; to test an integer, compare it, as in `$count != 0`",
+            ),
+            (
+                "if $b {} else if 1 + 2 {}",
+                "expected a boolean, found an integer",
+                "1 + 2",
+                "an `if` condition must be a boolean; to test an integer, compare it, as in `$count != 0`",
+            ),
+            (
+                "$n = \"x\";",
+                "expected an integer or a boolean, found a string literal",
+                "\"x\"",
+                "strings can only be printed so far",
+            ),
+            (
+                "$n = r;",
+                "`r` is not a value",
+                "r",
+                "values are integers, `true`, `false` and variables, whose names start with `$`",
+            ),
+        ];
+        for (body, message, at, note) in cases {
+            let text = handler(body);
+            assert_eq!(
+                explain(&text),
+                [(message.to_string(), at, vec![note.to_string()])],
+                "{body}"
+            );
+        }
+        // Equality works on both types, and errors in conditions and
+        // bodies are all reported.
+        check_text(&handler("$b = $n == 1 && $b != false; if $b == true {}")).unwrap();
+        let errors = messages(&handler(
+            "if 1 { $n = true; } else if 2 { $b = 3; } else { $n = false; }",
+        ));
+        assert_eq!(errors.len(), 5, "{errors:?}");
+        // An invalid initializer is reported once, not at each use.
+        assert_eq!(
+            messages(&game(
+                "var $a = 1 + true;",
+                "on enter { $a = 2; $a = true; }"
+            )),
+            ["expected an integer, found a boolean"]
         );
         assert_eq!(
             messages("object ego { location = $r; } room r {}"),
