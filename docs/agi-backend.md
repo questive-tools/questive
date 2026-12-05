@@ -56,7 +56,7 @@ call.v(v0);             // v0 is the current room
 return();
 ```
 
-A room logic runs its `on enter` handler while the interpreter's new-room flag, `f5`, is set, which it is during the first cycle in a room. A room with a `picture` first draws it, and if `ego` has a view, `ego` is drawn too (see [Ego](#ego)). The picture is then shown, so the whole scene is on screen before the handler runs. A room without a picture draws and shows a black picture if `ego` has a view, because the interpreter puts no object on the screen until a picture has been shown (`picVisible` in Sierra's `PICTURE.C` and `CMOBJSBR.ASM`), and to clear the picture buffer (see [Moving between rooms](#moving-between-rooms)):
+A room logic runs its `on enter` handler while the interpreter's new-room flag, `f5`, is set, which it is during the first cycle in a room. A room with a `picture` first draws it, and if `ego` has a view, `ego` is drawn too (see [Ego](#ego)). The picture is then shown, so the whole scene is on screen before the handler runs. A room without a picture draws and shows a black picture if `ego` has a view or any room shows an object (see [Objects](#objects)), because the interpreter puts no object on the screen until a picture has been shown (`picVisible` in Sierra's `PICTURE.C` and `CMOBJSBR.ASM`), and to clear the picture buffer (see [Moving between rooms](#moving-between-rooms)):
 
 ```text
 if (isset(f5)) {
@@ -83,7 +83,7 @@ if (equaln(v2, 2)) {    // every cycle: east = ROOM (see Moving between rooms)
 return();
 ```
 
-A room without a picture draws a black picture that `qvc` adds after the imported pictures, unless no room has a picture and `ego` has no view. Such a game, as in M1, has no picture commands, and an `ego` without a view has no object commands.
+A room without a picture draws a black picture that `qvc` adds after the imported pictures, unless no room has a picture, `ego` has no view and no room shows an object. Such a game, as in M1, has no picture commands, and an `ego` without a view has no object commands.
 
 `v10` is the interpreter's delay between cycles, in twentieths of a second. It starts at 0, which runs the game as fast as the computer allows, so that `ego` crosses the screen in under a second on a fast machine. Sierra's games start at 2, which their menus call normal speed, and so does every compiled game. Flags 200 and 201 are cleared when the game restarts, so a restart is a new game, as the [design](DESIGN.md#future-game-wide-initialization) requires, and `ego` starts at its starting position again. Each distinct message is stored once per logic.
 
@@ -102,7 +102,7 @@ An error points at the `file` string and gives the byte offset of the problem. I
 
 ## Views
 
-A view file is a raw, uncompressed AGI view, as described in [Picture and view resources](DESIGN.md#picture-and-view-resources). Only `ego` can have a view so far. Its view is numbered 0 and packaged unchanged; a view that nothing uses is still read and validated, but left out, with a warning. How `ego` is shown is described in [Ego](#ego).
+A view file is a raw, uncompressed AGI view, as described in [Picture and view resources](DESIGN.md#picture-and-view-resources). `ego` and the other objects can have views. Each view used is numbered from 0 in declaration order and packaged unchanged; a view that nothing uses is still read and validated, but left out, with a warning. How `ego` is shown is described in [Ego](#ego), and the other objects in [Objects](#objects).
 
 Every view is validated strictly, following the [import contract](research/agi-resource-import.md#proposed-import-contract):
 
@@ -162,6 +162,36 @@ An `ego` without a view may still have a starting position. Nothing is drawn, an
 
 `qvc` validates each view once. Lowering uses the first cel's size found while validating it, and does not read an invalid view.
 
+## Objects
+
+An object other than `ego` (see [Decorative animated objects](DESIGN.md#decorative-animated-objects)) is an animated object of its own, numbered from 1 in declaration order, after `ego`. The generated `OBJECT` file gives the interpreter 16 animated objects, so a 16th object other than `ego` is an error. Each view used by `ego` or another object is numbered from 0 in declaration order.
+
+A room logic sets up every object its `on enter` may show, right after drawing the picture and `ego` and before the handler runs:
+
+```text
+animate.obj(oN);
+load.view(VIEW);
+set.view(oN, VIEW);
+set.cel(oN, PHASE);        // N modulo the number of cels in loop 0
+ignore.objs(oN);
+ignore.horizon(oN);
+```
+
+`OBJECT.show(X, Y)` is then `erase(oN); position(oN, X, Y); draw(oN);`. `position` needs the object not to be drawn. `erase` does nothing if it is not drawn, and `draw` does nothing if it already is (`Erase` and `DrawObj` in Sierra's `DRAW.C`), so the same three commands show an object the first time and move it after that. Neither changes the object's cel. Setting the phase once on entry, rather than in `show`, is what lets a repeated `show` keep it, since AGI logic cannot test whether an object is drawn. An object is only set up if the handler's code can show it: one shown only in a branch that can never run is not.
+
+`animate.obj` gives the object normal cycling, through the cels of its loop, every interpreter cycle. It does nothing for an object that is already animated, and otherwise resets the object's control bits (`AnimateObj` in `ANIMATE.C`), so the other settings come after it. `set.view` keeps the object's loop and cel when they are valid for the new view (`SetView` and `_SetLoop` in `VIEW.C`), and an object other than `ego` never moves, so its loop stays 0.
+
+- An object with `ignore.objs` neither collides with other objects nor stops them (`Collide` in `COLLIDE.C`), so `ego` walks through it.
+- Without `ignore.horizon`, `FindPosn` (in `FINDPOSN.C`) moves an object below the horizon when it is drawn. With it, an object can be in the sky.
+- An object's priority comes from the band its bottom row is in, as for `ego`, so `ego` passes in front of an object it is lower on the screen than, and behind one it is higher than.
+- Only the object's bottom row is checked against the picture's control lines (`CanBHere` in `CMOBJSBR.ASM`). A priority 0 block line, which the tutorial's pictures use, stops every object whose priority is not 15. `ignore.blocks` only affects priority 1 lines, so it is not used. An object whose bottom row touches a block line is moved to a nearby position when it is drawn, along the spiral described in [Ego](#ego). `qvc` does not check positions against the picture.
+- `qvc` checks that the object is on the screen at its position whatever cel of loop 0 it shows: `X` is at most 160 minus the width of the widest cel, and `Y` is at least the height of the tallest cel minus 1 and at most 167.
+- Objects never set the variable that records `ego` reaching an edge, so they never take exits.
+
+`new.room` unanimates and erases every object, so each entry starts with none shown. Saving records the object table and the script buffer, and restoring reads them back, reloads the views the script lists and redraws the objects that were drawn, without running any logic. A restored scene shows the same objects, still cycling. The script buffer holds 50 entries by default, and `load.view` adds one only the first time a view is loaded in a room.
+
+Views are loaded eagerly. Every view of an object the room's `on enter` may show is loaded on entry, even if the `show` is in a branch that does not run then, such as one for something already found, and it stays in memory until the room is left, when `NewRoom` frees everything loaded since logic 0 (`FreeAll` in `NEWROOM.C`). A room that may show many objects with different, large views therefore needs memory for all of them at once, however few it shows, and on a machine with little memory the interpreter can run out where loading only the views shown would not. The tutorial's views are small. Loading each view only when it is first shown would need the generated code to track which views are loaded, and is left as a possible optimization.
+
 ## Moving between rooms
 
 The interpreter sets `v2` during the cycle in which `ego` walks into an edge of the screen: 1 for the top, 2 the right, 3 the bottom and 4 the left (`MoveObjs` in Sierra's `MOVEOBJS.C`). Walking up to the horizon counts as the top edge. `v2` is 0 in every other cycle. After its entry block, a room logic tests `v2` once for each of the room's exits, in declaration order, and calls `new.room` for the exit's room. `north` is the top edge, `east` the right, `south` the bottom and `west` the left. `new.room` ends the cycle, so at most one exit is taken. An exit to the room itself calls `new.room` for that room, so the room is entered again: its picture and `ego` are drawn, and `on enter` runs.
@@ -170,7 +200,7 @@ The interpreter sets `v2` during the cycle in which `ego` walks into an edge of 
 
 The interpreter shows loop 0 of `ego`'s view whenever `ego` walks right. If the cels of that loop differ in width, `ego` may never reach the right edge. When a wider cel would cross it, `SetCel` (Sierra's `VIEW.C`) moves `ego` back inside and sets `REPOS`, so that `MoveObjs` does not move it that cycle and does not record an edge. On its own, the interpreter keeps moving `ego` back each time the loop cycles to the wider cel, and an `east` exit cannot be taken. The standing logic in logic 0 (see [Ego](#ego)) changes this in a way that depends on the order of the cels. When a cycle leaves `ego` where it was, the logic shows cel 0 and stops the cycling, and `ego` walks on with cel 0, which can take it to the edge. But if showing cel 0 moves `ego` back too, the logic sees it move and restarts the cycling, and `ego` can stay near the edge without reaching it. With cels 5, 12 and 8 pixels wide, in that order, `ego` reached the edge and took the exit; with 12, 5 and 8, it did not (see [Verification](#verification)). `qvc` warns at the first `east` exit whenever the widths differ, as cels of one width are the only arrangement known to be reliable. The other edges are not affected: `x` is the left edge of the cel and `y` its bottom row, so the left, top and bottom edges do not depend on the cel's size, and `set.view`, which keeps `ego`'s loop and cel on entry, would move `ego` back inside the right or top edge in the same way if its cel crossed one.
 
-`new.room` does not clear the picture buffer, which holds the last room's picture with `ego` drawn into it. `NewRoom` forgets the background saved from under each object rather than restoring it (`obj->save = NULL`), so `ego` is left behind in the buffer where it stood. A room without a picture would show both, so `qvc` adds a picture of its own, drawn by every room without an imported one when any room has a picture or `ego` has a view. It fills the screen with black (`F0 00 F8 00 00 FF`: black, then a fill from the top-left corner of the screen, which `draw.pic` has just cleared to white) and leaves the priority screen empty. It is numbered after the imported pictures. A game with a picture in every room does not need it, and nor does a game with no pictures and no view for `ego`, as nothing is ever drawn.
+`new.room` does not clear the picture buffer, which holds the last room's picture with `ego` drawn into it. `NewRoom` forgets the background saved from under each object rather than restoring it (`obj->save = NULL`), so `ego` is left behind in the buffer where it stood. A room without a picture would show both, so `qvc` adds a picture of its own, drawn by every room without an imported one when any room has a picture, `ego` has a view or a room shows an object, even only in code that can never run. It fills the screen with black (`F0 00 F8 00 00 FF`: black, then a fill from the top-left corner of the screen, which `draw.pic` has just cleared to white) and leaves the priority screen empty. It is numbered after the imported pictures. A game with a picture in every room does not need it, and nor does a game with no pictures, no view for `ego` and no objects shown, as nothing is ever drawn.
 
 ## Leaving a game
 
@@ -317,6 +347,24 @@ Local bindings were checked the same way, with another test game on 2.936 under 
 Chapter 5's game (`docs/tutorial/05-the-turning-tide`), the first tutorial game with bindings and conditionals, was run on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, walking `ego` between the beach and the cove five times. On both, the beach showed its first message and then the returning one, and the cove showed the tide out, coming in, high and going out in turn, then out again. The crab's message appeared after the going-out message on the fourth visit, and not on the fifth.
 
 Chapter 6's game (`docs/tutorial/06-out-of-sight`), the first tutorial game with local bindings, a standalone block and shadowing, was run the same way on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, walking `ego` between the beach and the cove five times. On both, the beach's gull message went from a few gulls to crowded ledges, then a headland white with gulls at high tide on the third visit, crowded again on the fourth and white on the fifth. The cove's showed one gull drifting over the cliff, then gulls gliding over it on the next three visits, and a noisy cloud on the fifth. The tide and the crab were as in chapter 5.
+
+Decorative objects were checked with a test game, not part of the repository, on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0. Its view had three cels of different colours. On the beach, two objects were shown in the sky, above the horizon, and a third was shown in the sky and then shown again on the sand, which `ego` walked along. On both interpreters:
+- the sky objects appeared above the horizon;
+- the third object appeared only on the sand, with nothing left in the sky;
+- the three objects always showed three different cels;
+- `ego` walked through the object on the sand without stopping;
+- the cove showed none of them, and they were back on returning to the beach;
+- restoring a game saved on the beach brought the scene back with the objects cycling, after `ego` had walked off;
+- after a restart, the objects were set up again.
+
+On 2.936, the test used a build that also bound Alt+S, Alt+R and Alt+T, as described above.
+
+A second test game had no pictures, and its `ego` had no view, so the black picture was all it drew. Its view had three cels of different sizes and colours: 8 by 6, 3 by 10 and 5 by 2 pixels. Four objects were shown at the extremes `qvc` allows for it: columns 0 and 152 and rows 9 and 167. On both 2.936 and ScummVM:
+- all four objects were on the black screen, and the four corners of the screen were visible;
+- the right-hand objects ended at the right edge of the screen, and the top ones started at its top row, without being clipped or moved;
+- each object cycled through its three cels, kept its left and bottom edges, and was out of step with the others.
+
+Built before rooms without a picture drew the black picture in such a game, the same game showed nothing on 2.936. Without a view for `ego`, the player cannot leave the room, so in such a game the black picture matters only for showing objects; changing rooms with objects was checked in the first game. A column of 153 is reported as an error.
 
 ### Physical hardware
 

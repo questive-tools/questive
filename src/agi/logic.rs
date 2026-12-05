@@ -68,6 +68,9 @@ pub enum Instr {
     /// `draw(oN)`: shows object N, first moving it to a nearby place it can
     /// be if it cannot be where it is.
     Draw(u8),
+    /// `erase(oN)`: removes object N from the screen; nothing happens if it
+    /// is not drawn.
+    Erase(u8),
     /// `position(oN, X, Y)`: moves object N, which must not be drawn, to
     /// column X (its left edge) and row Y (its bottom edge).
     Position(u8, u8, u8),
@@ -83,6 +86,11 @@ pub enum Instr {
     StopCycling(u8),
     /// `start.cycling(oN)`: animates object N's cels again.
     StartCycling(u8),
+    /// `ignore.horizon(oN)`: lets object N be above the horizon.
+    IgnoreHorizon(u8),
+    /// `ignore.objs(oN)`: object N neither collides with other objects nor
+    /// stops them.
+    IgnoreObjs(u8),
     /// `set.key(ASCII, SCAN, cN)`: sets controller N when the key with
     /// these ASCII and scan codes is pressed.
     SetKey(u8, u8, u8),
@@ -173,6 +181,9 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
             Instr::SetCel(object, cel) => out.extend([0x2F, *object, *cel]),
             Instr::StopCycling(object) => out.extend([0x46, *object]),
             Instr::StartCycling(object) => out.extend([0x47, *object]),
+            Instr::Erase(object) => out.extend([0x24, *object]),
+            Instr::IgnoreHorizon(object) => out.extend([0x3D, *object]),
+            Instr::IgnoreObjs(object) => out.extend([0x43, *object]),
             Instr::SetKey(ascii, scan, controller) => {
                 out.extend([0x79, *ascii, *scan, *controller]);
             }

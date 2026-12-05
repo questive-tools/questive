@@ -26,6 +26,18 @@ pub struct Game {
     /// Game-global bindings, in declaration order, which is the order they
     /// are initialized in when the game starts or restarts.
     pub globals: Vec<Binding>,
+    /// The objects other than `ego`, in declaration order.
+    pub objects: Vec<Object>,
+}
+
+/// An object other than `ego`. For now, such an object is decorative: it
+/// has a view, and handlers can show it, animated, until the room is left.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Object {
+    pub name: String,
+    pub span: Span,
+    /// Index into `views` of the view showing it.
+    pub view: usize,
 }
 
 /// A position in the target's coordinates. Its meaning and range are the
@@ -174,6 +186,18 @@ pub enum Stmt {
     Declare { local: usize, value: Expr },
     /// A standalone block, whose local bindings live until its end.
     Block { body: Vec<Stmt> },
+    /// `OBJECT.show(X, Y)`: shows an object, an index into
+    /// [`Game::objects`], with its left edge at column `x` and its bottom
+    /// edge at row `y`, animated, until the room is left. If it is already
+    /// shown, it moves there, keeping its animation's phase. Both are
+    /// integers.
+    Show {
+        object: usize,
+        x: Expr,
+        y: Expr,
+        /// The whole call.
+        span: Span,
+    },
 }
 
 /// One `if CONDITION { ... }` of an `if` chain.
