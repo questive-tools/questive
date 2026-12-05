@@ -1,0 +1,1349 @@
+//! Storage and code for bindings, statements and expressions.
+//!
+//! Integer bindings are AGI variables and boolean bindings are flags,
+//! allocated in declaration order from the slots neither the interpreter
+//! nor the backend's own bookkeeping uses (see [`VARS`] and [`FLAGS`]).
+//! Global bindings have their own slots. Only one room's bindings are live
+//! at a time, so every room's bindings start at the same slot, after the
+//! globals. A `let` binding whose value is known needs no storage: its uses
+//! have been replaced by its value.
+//!
+//! Expressions are evaluated into temporary variables and flags, allocated
+//! after the bindings of the logic they are in and released as soon as
+//! they are no longer needed. The right operand of `&&` and `||` is only
+//! evaluated when the left one does not decide the result:
+//!
+//! ```text
+//! A && B                 A || B
+//! (A into f_t)           (A into f_t)
+//! if (isset(f_t)) {      if (!isset(f_t)) {
+//!     (B into f_t)           (B into f_t)
+//! }                      }
+//! ```
+//!
+//! A condition made only of comparisons and flag tests, joined by `&&`, is
+//! tested directly. AGI has no `%`, so `A % B` is `A - A / B * B`. Before
+//! dividing by a variable, the code checks for zero, and shows the runtime
+//! error and quits if it is. An `if` chain with more than one branch
+//! records in a flag whether a branch has been taken, which keeps a long
+//! chain flat:
+//!
+//! ```text
+//! reset(f_done);
+//! if (C1) { set(f_done); ... }
+//! if (!isset(f_done)) {
+//!     if (C2) { set(f_done); ... }
+//! }
+//! if (!isset(f_done)) { ... }    // else
+//! ```
+
+use std::ops::RangeInclusive;
+
+use crate::diagnostic::Diagnostic;
+use crate::fold::Folded;
+use crate::game::{BinaryOp, Binding, Branch, Expr, Stmt, Type, Var};
+use crate::source::Span;
+
+use super::logic::{Cond, Instr};
+use super::lower::{Messages, check_repertoire, escape};
+
+/// The variables Questive may use: all but v0 to v26, which the
+/// interpreter uses, a margin above them, and v200 to v205, which the
+/// backend uses.
+const VARS: &[RangeInclusive<u8>] = &[32..=199, 206..=255];
+
+/// The flags Questive may use: all but f0 to f16, which the interpreter
+/// uses, a margin above them, and f200 to f202, which the backend uses.
+const FLAGS: &[RangeInclusive<u8>] = &[32..=199, 203..=255];
+
+/// The message shown when a program divides by zero.
+pub const DIVISION_BY_ZERO: &str = "Questive runtime error: division by zero.";
+
+/// Where a binding's value is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Slot {
+    Var(u8),
+    Flag(u8),
+}
+
+/// The slots of one kind still free, taken in order.
+#[derive(Clone, Copy, Debug)]
+struct Pool {
+    ranges: &'static [RangeInclusive<u8>],
+    /// How many have been taken.
+    used: usize,
+}
+
+impl Pool {
+    fn take(&mut self) -> Option<u8> {
+        let slot = self.ranges.iter().flat_map(|r| r.clone()).nth(self.used)?;
+        self.used += 1;
+        Some(slot)
+    }
+
+    fn size(&self) -> usize {
+        self.ranges.iter().map(|r| r.len()).sum()
+    }
+}
+
+/// Free variables and flags.
+#[derive(Clone, Copy, Debug)]
+struct Pools {
+    vars: Pool,
+    flags: Pool,
+}
+
+impl Default for Pools {
+    fn default() -> Self {
+        Pools {
+            vars: Pool {
+                ranges: VARS,
+                used: 0,
+            },
+            flags: Pool {
+                ranges: FLAGS,
+                used: 0,
+            },
+        }
+    }
+}
+
+/// Where every binding is kept.
+#[derive(Debug)]
+pub struct Storage {
+    /// For each global binding; `None` for a `let` with a known value.
+    globals: Vec<Option<Slot>>,
+    /// What is free after the global bindings: for temporaries in the main
+    /// logic, and for the rooms' bindings.
+    after_globals: Pools,
+    /// For each room, its bindings' slots and what is free after them.
+    rooms: Vec<(Vec<Option<Slot>>, Pools)>,
+}
+
+/// Allocates storage for the bindings in `folded`.
+pub fn allocate(folded: &Folded) -> Result<Storage, Vec<Diagnostic>> {
+    let mut diagnostics = Vec::new();
+    let mut pools = Pools::default();
+    let globals = slots(&folded.globals, &mut pools, &mut diagnostics);
+    let after_globals = pools;
+    let rooms = folded
+        .rooms
+        .iter()
+        .map(|room| {
+            let mut pools = after_globals;
+            let slots = slots(&room.bindings, &mut pools, &mut diagnostics);
+            (slots, pools)
+        })
+        .collect();
+    if diagnostics.is_empty() {
+        Ok(Storage {
+            globals,
+            after_globals,
+            rooms,
+        })
+    } else {
+        Err(diagnostics)
+    }
+}
+
+/// Allocates slots for the bindings of one scope, reporting the first
+/// binding of each type that does not fit.
+fn slots(
+    bindings: &[Binding],
+    pools: &mut Pools,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<Option<Slot>> {
+    let mut reported = [false; 2];
+    bindings
+        .iter()
+        .map(|binding| {
+            if !binding.mutable && matches!(binding.value, Expr::Int { .. } | Expr::Bool { .. }) {
+                return None;
+            }
+            let (pool, slot, kind): (&mut Pool, fn(u8) -> Slot, usize) = match binding.ty {
+                Type::Int => (&mut pools.vars, Slot::Var, 0),
+                Type::Bool => (&mut pools.flags, Slot::Flag, 1),
+            };
+            match pool.take() {
+                Some(number) => Some(slot(number)),
+                None => {
+                    if !std::mem::replace(&mut reported[kind], true) {
+                        diagnostics.push(out_of_storage(binding.span, binding.ty, pool.size()));
+                    }
+                    None
+                }
+            }
+        })
+        .collect()
+}
+
+#[cold]
+#[inline(never)]
+fn out_of_storage(span: Span, ty: Type, size: usize) -> Diagnostic {
+    let (what, slots) = match ty {
+        Type::Int => ("integer", "variables"),
+        Type::Bool => ("boolean", "flags"),
+    };
+    Diagnostic::error(format!("not enough AGI {slots} for this {what}"))
+        .with_span(span)
+        .with_note(format!(
+            "Questive can use {size} of AGI's 256 {slots}, for the global bindings, the \
+             bindings of one room and the values an expression works out on the way"
+        ))
+}
+
+/// Makes an instruction with a variable and a value or another variable.
+type Emit = fn(u8, u8) -> Instr;
+
+/// An integer operand: a known value, or a variable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Operand {
+    Const(u8),
+    /// A binding's variable, which must not be changed.
+    Var(u8),
+    /// A temporary variable, which may be changed.
+    Temp(u8),
+}
+
+/// Generates the code of one logic.
+pub struct Code<'a> {
+    storage: &'a Storage,
+    /// The room whose logic this is, or `None` for the main logic.
+    room: Option<usize>,
+    /// What is free for temporaries.
+    pools: Pools,
+    messages: &'a mut Messages,
+    diagnostics: &'a mut Vec<Diagnostic>,
+}
+
+impl<'a> Code<'a> {
+    /// Code for the main logic, or for the logic of room `room`.
+    pub fn new(
+        storage: &'a Storage,
+        room: Option<usize>,
+        messages: &'a mut Messages,
+        diagnostics: &'a mut Vec<Diagnostic>,
+    ) -> Self {
+        let pools = match room {
+            Some(room) => storage.rooms[room].1,
+            None => storage.after_globals,
+        };
+        Code {
+            storage,
+            room,
+            pools,
+            messages,
+            diagnostics,
+        }
+    }
+
+    /// Initializes `bindings`, which are the global bindings in the main
+    /// logic, or the room's bindings in a room's logic, in order.
+    pub fn initialize(&mut self, bindings: &[Binding], out: &mut Vec<Instr>) {
+        let slots = match self.room {
+            Some(room) => &self.storage.rooms[room].0,
+            None => &self.storage.globals,
+        };
+        for (binding, slot) in bindings.iter().zip(slots) {
+            if let Some(slot) = *slot {
+                self.statement(
+                    |code, out| code.assign(slot, None, &binding.value, out),
+                    out,
+                );
+            }
+        }
+    }
+
+    pub fn stmts(&mut self, stmts: &[Stmt], out: &mut Vec<Instr>) {
+        for stmt in stmts {
+            self.stmt(stmt, out);
+        }
+    }
+
+    /// Generates code with `generate`, then releases the temporaries it
+    /// used. Code generation stops at the first error in a statement.
+    fn statement(
+        &mut self,
+        generate: impl FnOnce(&mut Self, &mut Vec<Instr>) -> Option<()>,
+        out: &mut Vec<Instr>,
+    ) {
+        let pools = self.pools;
+        let _ = generate(self, out);
+        self.pools = pools;
+    }
+
+    fn stmt(&mut self, stmt: &Stmt, out: &mut Vec<Instr>) {
+        match stmt {
+            Stmt::Print { text, span } => {
+                let errors = check_repertoire(text, *span);
+                if !errors.is_empty() {
+                    self.diagnostics.extend(errors);
+                    return;
+                }
+                if let Some(number) = self.message(escape(text), *span) {
+                    out.push(Instr::Print(number));
+                }
+            }
+            Stmt::Quit { .. } => out.push(Instr::Quit(1)),
+            Stmt::Assign { var, op, value, .. } => {
+                let slot = self.slot(*var);
+                self.statement(|code, out| code.assign(slot, *op, value, out), out);
+            }
+            Stmt::If {
+                branches,
+                otherwise,
+            } => self.statement(|code, out| code.if_chain(branches, otherwise, out), out),
+        }
+    }
+
+    fn slot(&self, var: Var) -> Slot {
+        let slot = match var {
+            Var::Global(index) => self.storage.globals[index],
+            Var::Room(index) => {
+                self.storage.rooms[self.room.expect("room bindings are used in rooms")].0[index]
+            }
+        };
+        slot.expect("a binding whose value is not known has storage")
+    }
+
+    /// Numbers a message, reporting an error at `span` if there are too
+    /// many.
+    fn message(&mut self, text: Vec<u8>, span: Span) -> Option<u8> {
+        let number = self.messages.number(text);
+        if number.is_none() {
+            self.diagnostics.push(
+                Diagnostic::error("too many different messages in one room for AGI")
+                    .with_span(span)
+                    .with_note("an AGI logic holds at most 255 messages"),
+            );
+        }
+        number
+    }
+
+    /// `SLOT = VALUE`, or `SLOT OP= VALUE`.
+    fn assign(
+        &mut self,
+        slot: Slot,
+        op: Option<BinaryOp>,
+        value: &Expr,
+        out: &mut Vec<Instr>,
+    ) -> Option<()> {
+        match (slot, op) {
+            (Slot::Var(var), None) => match self.int(value, out)? {
+                Operand::Const(n) => out.push(Instr::AssignN(var, n)),
+                Operand::Var(other) | Operand::Temp(other) => {
+                    if other != var {
+                        out.push(Instr::AssignV(var, other));
+                    }
+                }
+            },
+            (Slot::Var(var), Some(op)) => {
+                let operand = self.int(value, out)?;
+                self.arithmetic(op, var, operand, value.span(), out)?;
+            }
+            (Slot::Flag(flag), _) => match value {
+                Expr::Bool { value, .. } => {
+                    out.push(if *value {
+                        Instr::Set(flag)
+                    } else {
+                        Instr::Reset(flag)
+                    });
+                }
+                _ => {
+                    // Evaluated elsewhere first, since the value may use
+                    // the flag.
+                    let temp = self.temp_flag(value.span())?;
+                    self.flag(value, temp, out)?;
+                    out.extend([
+                        Instr::Reset(flag),
+                        Instr::If(Cond::IsSet(temp), vec![Instr::Set(flag)]),
+                    ]);
+                }
+            },
+        }
+        Some(())
+    }
+
+    fn if_chain(
+        &mut self,
+        branches: &[Branch],
+        otherwise: &[Stmt],
+        out: &mut Vec<Instr>,
+    ) -> Option<()> {
+        // A branch whose condition is known false is never taken, and
+        // neither are the branches after one known true, nor the `else`.
+        // They generate no code, but their messages are still checked.
+        let mut live = Vec::new();
+        let mut live_otherwise = Some(otherwise);
+        let mut dead: Vec<&[Stmt]> = Vec::new();
+        let mut decided = false;
+        for branch in branches {
+            match branch.condition {
+                _ if decided => dead.push(&branch.body),
+                Expr::Bool { value: false, .. } => dead.push(&branch.body),
+                Expr::Bool { value: true, .. } => {
+                    decided = true;
+                    live_otherwise = Some(&branch.body);
+                }
+                _ => live.push(branch),
+            }
+        }
+        if decided {
+            dead.push(otherwise);
+        }
+        for body in dead {
+            self.check_messages(body);
+        }
+        let otherwise = live_otherwise.filter(|body| !body.is_empty());
+        // If generating a condition fails, the branches from there on are
+        // not lowered, but their messages are still checked.
+        let rest = |code: &mut Self, from: usize| {
+            for branch in &live[from..] {
+                code.check_messages(&branch.body);
+            }
+            code.check_messages(otherwise.unwrap_or_default());
+        };
+        match (&live[..], otherwise) {
+            ([], None) => {}
+            ([], Some(body)) => self.stmts(body, out),
+            ([branch], None) => {
+                let pools = self.pools;
+                let Some(cond) = self.cond(&branch.condition, out) else {
+                    rest(self, 0);
+                    return None;
+                };
+                // The temporaries for the condition are free once it has
+                // been tested.
+                self.pools = pools;
+                let mut body = Vec::new();
+                self.stmts(&branch.body, &mut body);
+                out.push(Instr::If(cond, body));
+            }
+            _ => {
+                let Some(done) = self.temp_flag(live[0].condition.span()) else {
+                    rest(self, 0);
+                    return None;
+                };
+                out.push(Instr::Reset(done));
+                for (index, branch) in live.iter().enumerate() {
+                    let mut code = Vec::new();
+                    let pools = self.pools;
+                    let Some(cond) = self.cond(&branch.condition, &mut code) else {
+                        rest(self, index);
+                        return None;
+                    };
+                    self.pools = pools;
+                    let mut body = vec![Instr::Set(done)];
+                    self.stmts(&branch.body, &mut body);
+                    code.push(Instr::If(cond, body));
+                    if index == 0 {
+                        out.extend(code);
+                    } else {
+                        out.push(Instr::If(Cond::Not(Box::new(Cond::IsSet(done))), code));
+                    }
+                }
+                if let Some(body) = otherwise {
+                    let mut code = Vec::new();
+                    self.stmts(body, &mut code);
+                    out.push(Instr::If(Cond::Not(Box::new(Cond::IsSet(done))), code));
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// Checks that the messages of statements that generate no code could
+    /// be displayed, as for statements that do, without numbering them.
+    fn check_messages(&mut self, stmts: &[Stmt]) {
+        for stmt in stmts {
+            match stmt {
+                Stmt::Print { text, span } => {
+                    self.diagnostics.extend(check_repertoire(text, *span));
+                }
+                Stmt::If {
+                    branches,
+                    otherwise,
+                } => {
+                    for branch in branches {
+                        self.check_messages(&branch.body);
+                    }
+                    self.check_messages(otherwise);
+                }
+                Stmt::Quit { .. } | Stmt::Assign { .. } => {}
+            }
+        }
+    }
+
+    /// Generates the code to evaluate a boolean expression, and returns the
+    /// condition that tests it.
+    fn cond(&mut self, expr: &Expr, out: &mut Vec<Instr>) -> Option<Cond> {
+        if let Some(cond) = self.test(expr) {
+            return Some(cond);
+        }
+        let temp = self.temp_flag(expr.span())?;
+        self.flag(expr, temp, out)?;
+        Some(Cond::IsSet(temp))
+    }
+
+    /// A condition that tests `expr` directly, without evaluating anything
+    /// first, if it is only comparisons of variables and known values, and
+    /// flag tests, joined by `&&`. These cannot fail, so they may all be
+    /// evaluated.
+    fn test(&self, expr: &Expr) -> Option<Cond> {
+        let operand = |expr: &Expr| match expr {
+            Expr::Int { digits, .. } => Some(Operand::Const(digits.parse().ok()?)),
+            Expr::Var { var, .. } => match self.slot(*var) {
+                Slot::Var(var) => Some(Operand::Var(var)),
+                Slot::Flag(_) => None,
+            },
+            _ => None,
+        };
+        match expr {
+            Expr::Var { var, .. } => match self.slot(*var) {
+                Slot::Flag(flag) => Some(Cond::IsSet(flag)),
+                Slot::Var(_) => None,
+            },
+            Expr::Not { operand, .. } => match self.test(operand)? {
+                Cond::All(_) => None,
+                // `!!A` is `A`, so a run of `!` leaves at most one.
+                Cond::Not(inner) => Some(*inner),
+                cond => Some(Cond::Not(Box::new(cond))),
+            },
+            Expr::Binary {
+                op: BinaryOp::And,
+                lhs,
+                rhs,
+                ..
+            } => {
+                let mut tests = Vec::new();
+                for side in [lhs, rhs] {
+                    match self.test(side)? {
+                        Cond::All(more) => tests.extend(more),
+                        cond => tests.push(cond),
+                    }
+                }
+                Some(Cond::All(tests))
+            }
+            Expr::Binary { op, lhs, rhs, .. } if is_ordering(*op) => {
+                compare(*op, operand(lhs)?, operand(rhs)?)
+            }
+            _ => None,
+        }
+    }
+
+    /// Evaluates a boolean expression into `flag`.
+    fn flag(&mut self, expr: &Expr, flag: u8, out: &mut Vec<Instr>) -> Option<()> {
+        if let Some(cond) = self.test(expr) {
+            out.extend([Instr::Reset(flag), Instr::If(cond, vec![Instr::Set(flag)])]);
+            return Some(());
+        }
+        match expr {
+            Expr::Bool { value, .. } => out.push(if *value {
+                Instr::Set(flag)
+            } else {
+                Instr::Reset(flag)
+            }),
+            Expr::Not { operand, .. } => {
+                self.flag(operand, flag, out)?;
+                out.push(Instr::Toggle(flag));
+            }
+            Expr::Binary {
+                op: op @ (BinaryOp::And | BinaryOp::Or),
+                lhs,
+                rhs,
+                ..
+            } => {
+                self.flag(lhs, flag, out)?;
+                let mut rest = Vec::new();
+                self.flag(rhs, flag, &mut rest)?;
+                let decided = if *op == BinaryOp::And {
+                    Cond::IsSet(flag)
+                } else {
+                    Cond::Not(Box::new(Cond::IsSet(flag)))
+                };
+                out.push(Instr::If(decided, rest));
+            }
+            Expr::Binary {
+                op: op @ (BinaryOp::Eq | BinaryOp::Ne),
+                lhs,
+                rhs,
+                ..
+            } if self.is_bool(lhs) => {
+                // FLAG = LHS, toggled if RHS: LHS != RHS. Toggled again
+                // for ==.
+                self.flag(lhs, flag, out)?;
+                let pools = self.pools;
+                let other = self.temp_flag(rhs.span())?;
+                self.flag(rhs, other, out)?;
+                self.pools = pools;
+                out.push(Instr::If(Cond::IsSet(other), vec![Instr::Toggle(flag)]));
+                if *op == BinaryOp::Eq {
+                    out.push(Instr::Toggle(flag));
+                }
+            }
+            Expr::Binary { op, lhs, rhs, .. } => {
+                let pools = self.pools;
+                let left = self.int(lhs, out)?;
+                let right = self.int(rhs, out)?;
+                let left = match (left, right) {
+                    // Both known only when folding has been left to the
+                    // interpreter, which never happens; kept for safety.
+                    (Operand::Const(n), Operand::Const(_)) => {
+                        let temp = self.temp_var(lhs.span())?;
+                        out.push(Instr::AssignN(temp, n));
+                        Operand::Temp(temp)
+                    }
+                    _ => left,
+                };
+                let cond = compare(*op, left, right).expect("a comparison of a variable");
+                self.pools = pools;
+                out.extend([Instr::Reset(flag), Instr::If(cond, vec![Instr::Set(flag)])]);
+            }
+            Expr::Var { .. } | Expr::Int { .. } => unreachable!("not a boolean expression"),
+        }
+        Some(())
+    }
+
+    /// Whether a well-typed expression is a boolean.
+    fn is_bool(&self, expr: &Expr) -> bool {
+        match expr {
+            Expr::Int { .. } => false,
+            Expr::Bool { .. } | Expr::Not { .. } => true,
+            Expr::Var { var, .. } => matches!(self.slot(*var), Slot::Flag(_)),
+            Expr::Binary { op, .. } => !matches!(
+                op,
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem
+            ),
+        }
+    }
+
+    /// Evaluates an integer expression, returning where its value is.
+    fn int(&mut self, expr: &Expr, out: &mut Vec<Instr>) -> Option<Operand> {
+        match expr {
+            Expr::Int { digits, .. } => Some(Operand::Const(
+                digits.parse().expect("folded integers are in range"),
+            )),
+            Expr::Var { var, .. } => match self.slot(*var) {
+                Slot::Var(var) => Some(Operand::Var(var)),
+                Slot::Flag(_) => unreachable!("not an integer"),
+            },
+            Expr::Binary { op, lhs, rhs, .. } => {
+                let acc = match self.int(lhs, out)? {
+                    Operand::Temp(temp) => temp,
+                    left => {
+                        // Copying the left operand first is safe: evaluating
+                        // the right one changes no binding.
+                        let temp = self.temp_var(lhs.span())?;
+                        out.push(match left {
+                            Operand::Const(n) => Instr::AssignN(temp, n),
+                            Operand::Var(var) | Operand::Temp(var) => Instr::AssignV(temp, var),
+                        });
+                        temp
+                    }
+                };
+                let pools = self.pools;
+                let right = self.int(rhs, out)?;
+                self.arithmetic(*op, acc, right, rhs.span(), out)?;
+                self.pools = pools;
+                Some(Operand::Temp(acc))
+            }
+            Expr::Bool { .. } | Expr::Not { .. } => unreachable!("not an integer"),
+        }
+    }
+
+    /// `VAR OP= OPERAND`, where `span` is the operand's expression.
+    fn arithmetic(
+        &mut self,
+        op: BinaryOp,
+        var: u8,
+        operand: Operand,
+        span: Span,
+        out: &mut Vec<Instr>,
+    ) -> Option<()> {
+        let (by_value, by_var): (Emit, Emit) = match op {
+            BinaryOp::Add => (Instr::AddN, Instr::AddV),
+            BinaryOp::Sub => (Instr::SubN, Instr::SubV),
+            BinaryOp::Mul => (Instr::MulN, Instr::MulV),
+            BinaryOp::Div => (Instr::DivN, Instr::DivV),
+            BinaryOp::Rem => {
+                // VAR - VAR / OPERAND * OPERAND
+                let quotient = self.temp_var(span)?;
+                out.push(Instr::AssignV(quotient, var));
+                self.arithmetic(BinaryOp::Div, quotient, operand, span, out)?;
+                self.arithmetic(BinaryOp::Mul, quotient, operand, span, out)?;
+                out.push(Instr::SubV(var, quotient));
+                return Some(());
+            }
+            _ => unreachable!("not an arithmetic operator"),
+        };
+        let instr = match operand {
+            Operand::Const(n) => by_value(var, n),
+            Operand::Var(other) | Operand::Temp(other) => {
+                if op == BinaryOp::Div {
+                    let message = self.message(escape(DIVISION_BY_ZERO), span)?;
+                    out.push(Instr::If(
+                        Cond::EqualN(other, 0),
+                        vec![Instr::Print(message), Instr::Quit(1)],
+                    ));
+                }
+                by_var(var, other)
+            }
+        };
+        out.push(instr);
+        Some(())
+    }
+
+    fn temp_var(&mut self, span: Span) -> Option<u8> {
+        let var = self.pools.vars.take();
+        if var.is_none() {
+            self.diagnostics.push(too_complex(span, "variables"));
+        }
+        var
+    }
+
+    fn temp_flag(&mut self, span: Span) -> Option<u8> {
+        let flag = self.pools.flags.take();
+        if flag.is_none() {
+            self.diagnostics.push(too_complex(span, "flags"));
+        }
+        flag
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn too_complex(span: Span, slots: &str) -> Diagnostic {
+    Diagnostic::error(format!("not enough AGI {slots} to work out this value"))
+        .with_span(span)
+        .with_note(format!(
+            "the values an expression works out on the way are kept in the AGI {slots} \
+             that the global bindings and the bindings of this room leave free"
+        ))
+}
+
+fn is_ordering(op: BinaryOp) -> bool {
+    matches!(
+        op,
+        BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge
+    )
+}
+
+/// The condition `LEFT OP RIGHT`, if one operand is a variable.
+fn compare(op: BinaryOp, left: Operand, right: Operand) -> Option<Cond> {
+    let var = |operand| match operand {
+        Operand::Var(var) | Operand::Temp(var) => Some(var),
+        Operand::Const(_) => None,
+    };
+    // Put the variable on the left: `N < V` is `V > N`.
+    let (op, left, right) = match var(left) {
+        Some(_) => (op, left, right),
+        None => (flip(op), right, left),
+    };
+    let left = var(left)?;
+    let (equal, less, greater) = match right {
+        Operand::Const(n) => (
+            Cond::EqualN(left, n),
+            Cond::LessN(left, n),
+            Cond::GreaterN(left, n),
+        ),
+        Operand::Var(v) | Operand::Temp(v) => (
+            Cond::EqualV(left, v),
+            Cond::LessV(left, v),
+            Cond::GreaterV(left, v),
+        ),
+    };
+    let not = |cond| Cond::Not(Box::new(cond));
+    Some(match op {
+        BinaryOp::Eq => equal,
+        BinaryOp::Ne => not(equal),
+        BinaryOp::Lt => less,
+        BinaryOp::Ge => not(less),
+        BinaryOp::Gt => greater,
+        BinaryOp::Le => not(greater),
+        _ => unreachable!("not a comparison"),
+    })
+}
+
+/// The operator that gives the same result with its operands swapped.
+fn flip(op: BinaryOp) -> BinaryOp {
+    match op {
+        BinaryOp::Lt => BinaryOp::Gt,
+        BinaryOp::Gt => BinaryOp::Lt,
+        BinaryOp::Le => BinaryOp::Ge,
+        BinaryOp::Ge => BinaryOp::Le,
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lexer::lex;
+    use crate::parser::parse;
+    use crate::source::SourceFile;
+
+    const AGI: crate::fold::Limits = crate::fold::Limits {
+        max: 255,
+        target: "AGI",
+    };
+
+    /// Lowers the code of a game with `items` at the top level and `room`
+    /// in its only room: the main logic's initialization, and the room's
+    /// initialization and `on enter` statements.
+    fn lower(items: &str, room: &str) -> Result<(Vec<Instr>, Vec<Instr>), Vec<Diagnostic>> {
+        let text = format!("{items}\nobject ego {{ location = r; }}\nroom r {{ {room} }}");
+        let file = SourceFile::new("t.qv", &text);
+        let program = parse(&file, &lex(&file).unwrap()).unwrap();
+        let mut read = |_: &str| Err(std::io::Error::other("no files"));
+        let (game, diagnostics) = crate::check::check(&program, &mut read);
+        let game = game.unwrap_or_else(|| panic!("{diagnostics:?}"));
+        let folded = crate::fold::fold(&game, AGI)?;
+        let storage = allocate(&folded)?;
+        let mut diagnostics = Vec::new();
+        let mut messages = Messages::default();
+        let mut main = Vec::new();
+        Code::new(&storage, None, &mut messages, &mut diagnostics)
+            .initialize(&folded.globals, &mut main);
+        let mut room = Vec::new();
+        let mut code = Code::new(&storage, Some(0), &mut messages, &mut diagnostics);
+        code.initialize(&folded.rooms[0].bindings, &mut room);
+        code.stmts(&folded.rooms[0].on_enter, &mut room);
+        if diagnostics.is_empty() {
+            Ok((main, room))
+        } else {
+            Err(diagnostics)
+        }
+    }
+
+    /// The room's code for `body`, in a handler, with global integers `$x`
+    /// (v32), `$y` (v33) and `$z` (v34), and booleans `$b` (f32) and `$c`
+    /// (f33).
+    fn handler(body: &str) -> Vec<Instr> {
+        lower(
+            "var $x = 0; var $y = 0; var $z = 0; var $b = false; var $c = false;",
+            &format!("on enter {{ {body} }}"),
+        )
+        .unwrap()
+        .1
+    }
+
+    fn not(cond: Cond) -> Cond {
+        Cond::Not(Box::new(cond))
+    }
+
+    #[test]
+    fn allocation() {
+        let (main, room) = lower(
+            "let $k = 5; var $a = 1; var $f = true; let $m = $k * 2; var $g = $a > $m;",
+            "var $r = $a; let $n = 3; var $s = false; on enter { $r = $n; }",
+        )
+        .unwrap();
+        // `let` bindings with known values have no storage.
+        assert_eq!(
+            main,
+            [
+                Instr::AssignN(32, 1),
+                Instr::Set(32),
+                // $a > 10, tested directly.
+                Instr::Reset(34),
+                Instr::If(Cond::GreaterN(32, 10), vec![Instr::Set(34)]),
+                Instr::Reset(33),
+                Instr::If(Cond::IsSet(34), vec![Instr::Set(33)]),
+            ]
+        );
+        // Room bindings follow the globals.
+        assert_eq!(
+            room,
+            [
+                Instr::AssignV(33, 32),
+                Instr::Reset(34),
+                Instr::AssignN(33, 3),
+            ]
+        );
+    }
+
+    #[test]
+    fn rooms_share_storage() {
+        let text = "var $g = 1;\nobject ego { location = r; }\n\
+                    room r { var $a = 2; }\nroom s { var $b = true; var $c = 3; }";
+        let file = SourceFile::new("t.qv", text);
+        let program = parse(&file, &lex(&file).unwrap()).unwrap();
+        let mut read = |_: &str| Err(std::io::Error::other("no files"));
+        let game = crate::check::check(&program, &mut read).0.unwrap();
+        let storage = allocate(&crate::fold::fold(&game, AGI).unwrap()).unwrap();
+        assert_eq!(storage.globals, [Some(Slot::Var(32))]);
+        assert_eq!(storage.rooms[0].0, [Some(Slot::Var(33))]);
+        assert_eq!(
+            storage.rooms[1].0,
+            [Some(Slot::Flag(32)), Some(Slot::Var(33))]
+        );
+    }
+
+    #[test]
+    fn pools_avoid_reserved_slots() {
+        let all = |ranges: &[RangeInclusive<u8>]| -> Vec<u8> {
+            ranges.iter().flat_map(|r| r.clone()).collect()
+        };
+        let vars = all(VARS);
+        assert!(vars.iter().all(|&v| v > 26 && !(200..=205).contains(&v)));
+        assert_eq!(vars.len(), 218);
+        let flags = all(FLAGS);
+        assert!(flags.iter().all(|&f| f > 16 && !(200..=202).contains(&f)));
+        assert_eq!(flags.len(), 221);
+    }
+
+    #[test]
+    fn out_of_storage() {
+        let vars: String = (0..219)
+            .map(|i| format!("var $v{i} = {};", i % 256))
+            .collect();
+        let errors = lower(&vars, "").unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(
+            errors[0].message,
+            "not enough AGI variables for this integer"
+        );
+        assert_eq!(
+            errors[0].notes[0].message,
+            "Questive can use 218 of AGI's 256 variables, for the global bindings, the \
+             bindings of one room and the values an expression works out on the way"
+        );
+        let flags: String = (0..222).map(|i| format!("var $f{i} = true;")).collect();
+        let errors = lower(&flags, "").unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].message, "not enough AGI flags for this boolean");
+        // The room's bindings count too.
+        let globals: String = (0..218).map(|i| format!("var $v{i} = 1;")).collect();
+        let errors = lower(&globals, "var $r = 1;").unwrap_err();
+        assert_eq!(
+            errors[0].message,
+            "not enough AGI variables for this integer"
+        );
+        // So do temporaries.
+        let errors = lower(&globals, "on enter { $v0 = $v1 + 1; }").unwrap_err();
+        assert_eq!(
+            errors[0].message,
+            "not enough AGI variables to work out this value"
+        );
+    }
+
+    #[test]
+    fn assignments() {
+        let cases: [(&str, Vec<Instr>); 9] = [
+            ("$x = 5;", vec![Instr::AssignN(32, 5)]),
+            ("$x = $y;", vec![Instr::AssignV(32, 33)]),
+            ("$x = $x;", vec![]),
+            (
+                "$x = $y + 1;",
+                vec![
+                    Instr::AssignV(35, 33),
+                    Instr::AddN(35, 1),
+                    Instr::AssignV(32, 35),
+                ],
+            ),
+            ("$x += $y;", vec![Instr::AddV(32, 33)]),
+            ("$x -= 2;", vec![Instr::SubN(32, 2)]),
+            ("$x *= $y;", vec![Instr::MulV(32, 33)]),
+            ("$x /= 4;", vec![Instr::DivN(32, 4)]),
+            (
+                "$x %= 3;",
+                vec![
+                    Instr::AssignV(35, 32),
+                    Instr::DivN(35, 3),
+                    Instr::MulN(35, 3),
+                    Instr::SubV(32, 35),
+                ],
+            ),
+        ];
+        for (body, expected) in cases {
+            assert_eq!(handler(body), expected, "{body}");
+        }
+        let guard = |var| Instr::If(Cond::EqualN(var, 0), vec![Instr::Print(1), Instr::Quit(1)]);
+        assert_eq!(handler("$x /= $y;"), [guard(33), Instr::DivV(32, 33)]);
+        assert_eq!(
+            handler("$x = 10 % ($y - $z);"),
+            [
+                Instr::AssignN(35, 10),
+                Instr::AssignV(36, 33),
+                Instr::SubV(36, 34),
+                Instr::AssignV(37, 35),
+                guard(36),
+                Instr::DivV(37, 36),
+                Instr::MulV(37, 36),
+                Instr::SubV(35, 37),
+                Instr::AssignV(32, 35),
+            ]
+        );
+        assert_eq!(
+            handler("$b = !$b;"),
+            [
+                Instr::Reset(34),
+                Instr::If(not(Cond::IsSet(32)), vec![Instr::Set(34)]),
+                Instr::Reset(32),
+                Instr::If(Cond::IsSet(34), vec![Instr::Set(32)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn conditions() {
+        let body = |cond| vec![Instr::If(cond, vec![Instr::Quit(1)])];
+        assert_eq!(
+            handler("if $x < 3 && $b && $y != $z { quit(); }"),
+            body(Cond::All(vec![
+                Cond::LessN(32, 3),
+                Cond::IsSet(32),
+                not(Cond::EqualV(33, 34)),
+            ]))
+        );
+        assert_eq!(
+            handler("if 5 < $x { quit(); }"),
+            body(Cond::GreaterN(32, 5))
+        );
+        assert_eq!(
+            handler("if 5 <= $x { quit(); }"),
+            body(not(Cond::LessN(32, 5)))
+        );
+        assert_eq!(
+            handler("if $x >= $y { quit(); }"),
+            body(not(Cond::LessV(32, 33)))
+        );
+        assert_eq!(
+            handler("if $b || $x == 1 { quit(); }"),
+            [
+                Instr::Reset(34),
+                Instr::If(Cond::IsSet(32), vec![Instr::Set(34)]),
+                Instr::If(
+                    not(Cond::IsSet(34)),
+                    vec![
+                        Instr::Reset(34),
+                        Instr::If(Cond::EqualN(32, 1), vec![Instr::Set(34)]),
+                    ]
+                ),
+                Instr::If(Cond::IsSet(34), vec![Instr::Quit(1)]),
+            ]
+        );
+        // Known conditions choose the branch.
+        assert_eq!(
+            handler("if false { print(\"a\"); } else if true { quit(); } else { print(\"b\"); }"),
+            [Instr::Quit(1)]
+        );
+        assert_eq!(handler("if false { quit(); }"), []);
+    }
+
+    #[test]
+    fn if_chains() {
+        assert_eq!(
+            handler("if $x == 1 { quit(); } else if $b { $x = 2; } else { $x = 3; }"),
+            [
+                Instr::Reset(34),
+                Instr::If(Cond::EqualN(32, 1), vec![Instr::Set(34), Instr::Quit(1)]),
+                Instr::If(
+                    not(Cond::IsSet(34)),
+                    vec![Instr::If(
+                        Cond::IsSet(32),
+                        vec![Instr::Set(34), Instr::AssignN(32, 2)]
+                    )]
+                ),
+                Instr::If(not(Cond::IsSet(34)), vec![Instr::AssignN(32, 3)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn negation_runs() {
+        let body = |cond| vec![Instr::If(cond, vec![Instr::Quit(1)])];
+        let cases = [
+            ("!$b", body(not(Cond::IsSet(32)))),
+            ("!!$b", body(Cond::IsSet(32))),
+            ("!!!$b", body(not(Cond::IsSet(32)))),
+            ("!!!!$b", body(Cond::IsSet(32))),
+            ("!($x >= 3)", body(Cond::LessN(32, 3))),
+            ("!!($x >= 3)", body(not(Cond::LessN(32, 3)))),
+            (
+                "!!$b && !!!($y != $z)",
+                body(Cond::All(vec![Cond::IsSet(32), Cond::EqualV(33, 34)])),
+            ),
+        ];
+        for (cond, expected) in cases {
+            let code = handler(&format!("if {cond} {{ quit(); }}"));
+            assert_eq!(code, expected, "{cond}");
+            // At most one `!` marker (0xFD) in a row.
+            let bytes = crate::agi::logic::encode(&code).unwrap();
+            assert!(!bytes.windows(2).any(|w| w == [0xFD, 0xFD]), "{cond}");
+        }
+        assert_eq!(
+            crate::agi::logic::encode(&handler("if !!!$b { quit(); }")).unwrap(),
+            [0xFF, 0xFD, 0x07, 32, 0xFF, 2, 0, 0x86, 1]
+        );
+        // Each run gives the right value.
+        for b in [false, true] {
+            for (cond, value) in [("!!$b", b), ("!!!$b", !b), ("!!!!!$b", !b)] {
+                let (x, _, _) = evaluate(&format!("if {cond} {{ $x = 1; }}"), [0; 3], [b, false]);
+                assert_eq!(x == 1, value, "{cond} with {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn unreachable_messages_are_checked() {
+        let errors = |body: &str| -> Vec<String> {
+            lower(
+                "var $x = 0; var $b = false;",
+                &format!("on enter {{ {body} }}"),
+            )
+            .unwrap_err()
+            .into_iter()
+            .map(|d| d.message)
+            .collect()
+        };
+        let percent = "`%` cannot be used in an AGI 2 message";
+        let accent = "character U+00E9 cannot be used in a message";
+        assert_eq!(errors("if false { print(\"100%\"); }"), [percent]);
+        assert_eq!(
+            errors("if true {} else { print(\"caf\u{e9}\"); }"),
+            [accent]
+        );
+        assert_eq!(
+            errors(
+                "if $x == 1 {} else if true { quit(); } else if $b { print(\"50%\"); } \
+                 else { print(\"\u{e9}\"); }"
+            ),
+            [percent, accent]
+        );
+        assert_eq!(
+            errors("if false { if $b { print(\"%\"); } else { print(\"\u{e9}\"); } }"),
+            [percent, accent]
+        );
+        // A live message is reported once.
+        assert_eq!(errors("if $b { print(\"%\"); }"), [percent]);
+        assert_eq!(
+            errors("if $b { print(\"%\"); } else { print(\"%\"); }"),
+            [percent, percent]
+        );
+        // Unreachable messages take no message numbers.
+        assert_eq!(
+            handler("if false { print(\"a\"); } print(\"b\");"),
+            [Instr::Print(1)]
+        );
+    }
+
+    #[test]
+    fn single_branch_conditions_release_their_temporaries() {
+        // Every flag but two is a binding. Each `||` condition needs one
+        // temporary flag, which is free again once it has been tested, so
+        // ten nested conditions fit in the two left.
+        let mut items: String = (0..219).map(|i| format!("var $f{i} = false;")).collect();
+        items += "var $x = 0;";
+        let body = format!(
+            "on enter {{ {}$x = 1;{} }}",
+            "if $f0 || $f1 {".repeat(10),
+            "}".repeat(10)
+        );
+        let (_, room) = lower(&items, &body).unwrap();
+        let mut code = &room;
+        for _ in 0..10 {
+            let [.., Instr::If(Cond::IsSet(temp), body)] = &code[..] else {
+                panic!("expected a condition: {code:?}");
+            };
+            assert_eq!(*temp, 254);
+            code = body;
+        }
+    }
+
+    /// Runs code in a model of the interpreter, from the given variables
+    /// and flags, until it ends or quits. Returns the messages printed and
+    /// whether it quit.
+    fn run(code: &[Instr], vars: &mut [u8; 256], flags: &mut [bool; 256]) -> (Vec<u8>, bool) {
+        fn test(cond: &Cond, vars: &[u8; 256], flags: &[bool; 256]) -> bool {
+            let v = |n: &u8| vars[usize::from(*n)];
+            match cond {
+                Cond::EqualN(a, n) => v(a) == *n,
+                Cond::EqualV(a, b) => v(a) == v(b),
+                Cond::LessN(a, n) => v(a) < *n,
+                Cond::LessV(a, b) => v(a) < v(b),
+                Cond::GreaterN(a, n) => v(a) > *n,
+                Cond::GreaterV(a, b) => v(a) > v(b),
+                Cond::IsSet(f) => flags[usize::from(*f)],
+                Cond::Not(cond) => !test(cond, vars, flags),
+                Cond::All(conds) => conds.iter().all(|c| test(c, vars, flags)),
+                Cond::Controller(_) => unreachable!(),
+            }
+        }
+        fn go(
+            code: &[Instr],
+            vars: &mut [u8; 256],
+            flags: &mut [bool; 256],
+            printed: &mut Vec<u8>,
+        ) -> bool {
+            for instr in code {
+                let v = |n: &u8| usize::from(*n);
+                match instr {
+                    Instr::AssignN(a, n) => vars[v(a)] = *n,
+                    Instr::AssignV(a, b) => vars[v(a)] = vars[v(b)],
+                    Instr::AddN(a, n) => vars[v(a)] = vars[v(a)].wrapping_add(*n),
+                    Instr::AddV(a, b) => vars[v(a)] = vars[v(a)].wrapping_add(vars[v(b)]),
+                    Instr::SubN(a, n) => vars[v(a)] = vars[v(a)].wrapping_sub(*n),
+                    Instr::SubV(a, b) => vars[v(a)] = vars[v(a)].wrapping_sub(vars[v(b)]),
+                    Instr::MulN(a, n) => vars[v(a)] = vars[v(a)].wrapping_mul(*n),
+                    Instr::MulV(a, b) => vars[v(a)] = vars[v(a)].wrapping_mul(vars[v(b)]),
+                    Instr::DivN(a, n) => vars[v(a)] /= *n,
+                    Instr::DivV(a, b) => vars[v(a)] /= vars[v(b)],
+                    Instr::Set(f) => flags[v(f)] = true,
+                    Instr::Reset(f) => flags[v(f)] = false,
+                    Instr::Toggle(f) => flags[v(f)] = !flags[v(f)],
+                    Instr::Print(m) => printed.push(*m),
+                    Instr::Quit(_) => return true,
+                    Instr::If(cond, body) => {
+                        if test(cond, vars, flags) && go(body, vars, flags, printed) {
+                            return true;
+                        }
+                    }
+                    other => unreachable!("{other:?}"),
+                }
+            }
+            false
+        }
+        let mut printed = Vec::new();
+        let quit = go(code, vars, flags, &mut printed);
+        (printed, quit)
+    }
+
+    /// The values of `$x`, `$b` and whether the code quit after
+    /// running `body` with `$x`, `$y` and `$z` set to `values`, and `$b`
+    /// and `$c` to `bools`.
+    fn evaluate(body: &str, values: [u8; 3], bools: [bool; 2]) -> (u8, bool, bool) {
+        let code = handler(body);
+        let mut vars = [0; 256];
+        let mut flags = [false; 256];
+        vars[32..35].copy_from_slice(&values);
+        flags[32..34].copy_from_slice(&bools);
+        // Leftovers in temporaries must not matter.
+        vars[35..].fill(0xA5);
+        flags[34..].fill(true);
+        let (printed, quit) = run(&code, &mut vars, &mut flags);
+        assert_eq!(printed.is_empty(), !quit, "{body}");
+        (vars[32], flags[32], quit)
+    }
+
+    #[test]
+    fn integer_semantics() {
+        let samples = [0u8, 1, 2, 3, 7, 100, 128, 200, 254, 255];
+        for &y in &samples {
+            for &z in &samples {
+                let at = |body| evaluate(body, [0, y, z], [false; 2]);
+                assert_eq!(at("$x = $y + $z;").0, y.wrapping_add(z));
+                assert_eq!(at("$x = $y - $z;").0, y.wrapping_sub(z));
+                assert_eq!(at("$x = $y * $z + 1;").0, y.wrapping_mul(z).wrapping_add(1));
+                assert_eq!(
+                    at("$x = ($y + 3) * ($z - 1);").0,
+                    y.wrapping_add(3).wrapping_mul(z.wrapping_sub(1))
+                );
+                let quotient = at("$x = $y / $z;");
+                let remainder = at("$x = $y % $z;");
+                match (y.checked_div(z), y.checked_rem(z)) {
+                    (Some(q), Some(r)) => {
+                        assert_eq!(quotient, (q, false, false));
+                        assert_eq!(remainder, (r, false, false));
+                    }
+                    _ => assert!(quotient.2 && remainder.2),
+                }
+                // `$z + 1` wraps to 0 when `$z` is 255.
+                let wrapped = at("$x = 200 - $y % ($z + 1);");
+                match z.wrapping_add(1) {
+                    0 => assert!(wrapped.2),
+                    d => assert_eq!(wrapped, (200u8.wrapping_sub(y % d), false, false)),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn boolean_semantics() {
+        let samples = [0u8, 1, 5, 255];
+        for &y in &samples {
+            for &z in &samples {
+                for b in [false, true] {
+                    for c in [false, true] {
+                        let at = |body| evaluate(body, [0, y, z], [b, c]);
+                        assert_eq!(at("$b = $y < $z || $c;").1, y < z || c);
+                        assert_eq!(at("$b = !($y >= $z) && !$b;").1, y < z && !b);
+                        assert_eq!(at("$b = $b == $c;").1, b == c);
+                        assert_eq!(
+                            at("$b = ($y + 1 > $z) != $c;").1,
+                            (y.wrapping_add(1) > z) != c
+                        );
+                        assert_eq!(
+                            at("$b = !(!$b || $y * 2 <= $z);").1,
+                            !(!b || y.wrapping_mul(2) <= z)
+                        );
+                        // Short-circuits keep the division from running.
+                        let safe = at("$b = $z != 0 && $y / $z > 1;");
+                        assert_eq!(safe, (0, z != 0 && y / z.max(1) > 1, false));
+                        let safe = at("$b = $z == 0 || $y % $z == 0;");
+                        assert_eq!(safe.1, z == 0 || y % z.max(1) == 0);
+                        assert!(!safe.2);
+                        let chain = at(
+                            "if $y < $z { $x = 1; } else if $b { $x = 2; } else if $y / $z == 0 { $x = 3; } else { $x = 4; }",
+                        );
+                        let expected = if y < z {
+                            (1, false)
+                        } else if b {
+                            (2, false)
+                        } else if z == 0 {
+                            (0, true)
+                        } else if y / z == 0 {
+                            (3, false)
+                        } else {
+                            (4, false)
+                        };
+                        assert_eq!((chain.0, chain.2), expected, "{y} {z} {b}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parser_limits() {
+        // 256 operators, nesting as deep as the parser allows, and a long
+        // chain, lowered and encoded.
+        let bodies = [
+            format!("$x = $y{};", " + $z".repeat(256)),
+            format!("$x = {}$y{};", "(".repeat(63), " + $z)".repeat(63)),
+            format!("$x = $y{};", " - ($z".repeat(63) + &")".repeat(63)),
+            format!("$b = {}$c;", "!".repeat(63)),
+            format!("$b = $c{};", " || ($y < $z".repeat(63) + &")".repeat(63)),
+            format!("{}$x = 1;{}", "if $b || $c {".repeat(63), "}".repeat(63)),
+            format!(
+                "{}{{ $x = 2; }}",
+                "if $x == 1 || $b { $x = $y / $z; } else ".repeat(2_000)
+            ),
+        ];
+        for body in &bodies {
+            let code = handler(body);
+            crate::agi::logic::encode(&code).unwrap();
+        }
+        let (x, _, quit) = evaluate(&bodies[0], [0, 1, 1], [false; 2]);
+        assert_eq!((x, quit), (1, false));
+        let (x, _, _) = evaluate(&bodies[2], [0, 10, 1], [false; 2]);
+        // 10 - (1 - (1 - ... (1 - 1))) with 63 subtractions in the
+        // parentheses: the innermost is 1, then 0, 1, ... so 10 - 1.
+        assert_eq!(x, 9);
+    }
+
+    #[test]
+    fn division_by_zero_message() {
+        let (main, room) = lower("var $d = 0; var $a = 9 / $d;", "on enter { $a %= $d; }").unwrap();
+        assert!(matches!(
+            &main[..],
+            [
+                Instr::AssignN(32, 0),
+                Instr::AssignN(34, 9),
+                Instr::If(..),
+                ..
+            ]
+        ));
+        assert!(room.iter().any(|i| matches!(i, Instr::If(Cond::EqualN(32, 0), body) if body == &[Instr::Print(1), Instr::Quit(1)])));
+    }
+}

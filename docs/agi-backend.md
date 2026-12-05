@@ -34,6 +34,7 @@ if (!isset(f200)) {     // the first cycle of a new game
     assignn(v10, 2);    // normal speed
     set.key(0, 44, c1); // Alt+Z sets controller 1
     set(f201);          // if ego has a view: place it when it is first drawn
+    ...                 // initialize the global bindings
     new.room(START);    // ends this cycle
 }
 if (controller(c1)) {
@@ -47,6 +48,7 @@ A room logic runs its `on enter` handler while the interpreter's new-room flag, 
 
 ```text
 if (isset(f5)) {
+    ...                 // initialize the room's bindings (see Bindings)
     assignn(v200, 0);   // the picture's number; picture commands take a variable
     load.pic(v200);
     draw.pic(v200);     // clears the picture buffer, then draws
@@ -189,7 +191,17 @@ The window is sized from the text after the first stage, which is why `C=\%x (D)
 
 ## Integers
 
-Integers are the interpreter's unsigned 8-bit values, 0 to 255. Every compile-time-known value (see [the design](DESIGN.md#values-and-expressions)), such as a literal, a `let` binding or `200 + 100`, is checked against that range, at each step, and a known zero divisor is an error (see `src/fold.rs`). Arithmetic done while the game runs wraps modulo 256, as the interpreter's `addn`, `subn` and `mul.n` do: `255 + 1` is 0 and `0 - 1` is 255. Variables and `if` statements are not lowered yet, so for now these checks are the only part of them the backend implements.
+Integers are the interpreter's unsigned 8-bit values, 0 to 255. Every compile-time-known value (see [the design](DESIGN.md#values-and-expressions)), such as a literal, a `let` binding or `200 + 100`, is checked against that range, at each step, and a known zero divisor is an error (see `src/fold.rs`). Arithmetic done while the game runs wraps modulo 256, as the interpreter's `addn`, `subn` and `mul.n` do: `255 + 1` is 0 and `0 - 1` is 255. `div.n` and `div.v` round down. AGI has no remainder command, so `A % B` is `A - A / B * B`.
+
+## Bindings
+
+Integer bindings are variables and boolean bindings are flags (see `src/agi/code.rs`). They are allocated in declaration order from v32 to v199 and v206 to v255, and f32 to f199 and f203 to f255. That leaves out what the interpreter uses (v0 to v26 and f0 to f16, with a margin up to 31) and the backend's own bookkeeping (v200 to v205 and f200 to f202). Global bindings come first. Only one room's bindings are live at a time, so every room's bindings start where the globals end. A `let` binding with a known value has no storage: its uses are replaced by its value. If the slots run out, the first binding or expression that does not fit is an error.
+
+Global bindings are initialized in logic 0, in the first cycle of a new game, before `new.room`. A restart clears the flags, including f200, so they are initialized again. A room's bindings are initialized when the new room flag is set, which includes entering the room from itself, before its picture is drawn and `on enter` runs.
+
+Expressions are worked out in temporary variables and flags, which follow the bindings of the logic they are in and are reused once a statement or a tested condition no longer needs them. A condition made only of comparisons and flag tests joined by `&&` is tested directly; others are evaluated into a flag first, with nested `if`s that skip the right operand of `&&` or `||` when the left one decides the result. An `if` with `else` records in a flag whether a branch has been taken, so that a long `else if` chain stays flat.
+
+Before dividing by a variable, the code tests it for zero. If it is zero, the game prints `Questive runtime error: division by zero.` and quits with `quit(1)`, the same command `quit()` uses, rather than letting the processor's divide error stop the interpreter. A compile-time-known divisor is never zero, so it is not tested.
 
 ## Limits
 
@@ -202,6 +214,7 @@ These produce compilation errors:
 - An invalid picture or view, or one larger than 65,535 bytes (see [Pictures](#pictures) and [Views](#views)).
 - An `ego` starting position the interpreter would move `ego` from (see [Ego](#ego)).
 - A known integer outside 0 to 255, or a known zero divisor (see [Integers](#integers)).
+- More integer or boolean bindings, with the values an expression works out on the way, than there are free variables or flags (see [Bindings](#bindings)).
 
 Whether a message fits in a message window is not checked.
 
@@ -244,6 +257,19 @@ Test games, not part of the repository, with plain green and magenta pictures, c
 - Edges without exits. In chapter 4, walking `ego` into the beach's bottom and left edges and its bottom-left corner, which have no exits, repeatedly and from different positions, did nothing. Walking off the right edge then entered the cove once: its message appeared once, and nothing more happened after it was closed.
 
 `cargo test` checks that chapter 3's picture and view are packaged unchanged.
+
+Bindings and expressions were checked with a test game, not part of the repository, on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0. Its room tests, one by one, and prints a message for any that fails:
+
+- wrapping: `255 + 1` is 0, `0 - 1` is 255 and `16 * 16` is 0, worked out at run time with `+=`, `-=` and `*=`;
+- `200 / 7` and `200 % 7`, by a variable;
+- each comparison, with the known value on either side;
+- `&&` and `||` that skip a division by a variable holding 0;
+- `!` and `==` on booleans, and an `else if` chain;
+- a room binding initialized before `on enter`, and a global binding initialized with a division by a variable;
+- `($a + 3) * ($seven - 5) % 4`.
+- runs of two to five `!` on a boolean binding, and `!!` and `!!!` on comparisons. The compiler leaves at most one `!` marker (`0xFD`) on each test, since how Sierra's interpreter treats consecutive markers has not been established; they were not tested.
+
+Both showed only "ALL PASS". The room then divides by a variable holding 0: both showed `Questive runtime error: division by zero.`, and pressing Enter returned to DOS or closed ScummVM, without the message after the division.
 
 ### Physical hardware
 

@@ -192,7 +192,7 @@ error: character U+00E9 cannot be used in a message
 }
 
 #[test]
-fn variables_are_checked_but_not_compiled_yet() {
+fn variables_and_conditionals_compile() {
     let text = "\
 var $visits = 0;
 
@@ -207,22 +207,15 @@ room beach {
     }
 }
 ";
-    assert_eq!(
-        check_errors("variables_not_compiled", text.as_bytes()),
-        "\
-error: variables are not supported by the AGI backend yet
- --> game.qv:1:5
-  |
-1 | var $visits = 0;
-  |     ^^^^^^^
-
-error: `if` statements are not supported by the AGI backend yet
- --> game.qv:8:12
-  |
-8 |         if $visits == 1 {
-  |            ^^^^^^^^^^^^
-"
-    );
+    let path = source("variables_compile", "game.qv", text.as_bytes());
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(path.parent().unwrap())
+        .args(["game.qv", "-o", "game", "--force"])
+        .output()
+        .expect("run qvc");
+    assert_eq!(stderr(&out), "");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(path.parent().unwrap().join("game/LOGDIR").exists());
 }
 
 #[test]
@@ -260,10 +253,9 @@ room beach {
     }
 }
 ";
-    let errors = check_errors("known_values", text.as_bytes());
-    assert!(
-        errors.starts_with(
-            "\
+    assert_eq!(
+        check_errors("known_values", text.as_bytes()),
+        "\
 error: integer out of range for AGI
  --> game.qv:2:14
   |
@@ -276,10 +268,7 @@ error: division by zero
   |
 8 |         $score /= $none;
   |                   ^^^^^ this is always 0
-
 "
-        ),
-        "{errors}"
     );
 }
 

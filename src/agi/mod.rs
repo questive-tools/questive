@@ -7,6 +7,7 @@
 //! pictures and views. Serialization ([`v2`]) writes those resources as AGI 2 game
 //! files. See `docs/agi-backend.md`.
 
+mod code;
 pub mod logic;
 pub mod lower;
 pub mod picture;
