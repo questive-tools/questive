@@ -2013,26 +2013,23 @@ mod tests {
                 ]
             )]
         );
-        let let_uses_var = (
-            "the initializer of a `let` cannot use the `var` `$a`".to_string(),
-            "$a",
-            vec![
-                "declared with `var` here".to_string(),
-                "a `let` initializer can only use `let` variables".to_string(),
-            ],
-        );
-        assert_eq!(
-            explain(&game("var $a = 1; let $b = $a + 1;", "")),
-            std::slice::from_ref(&let_uses_var)
-        );
-        assert_eq!(
-            explain(&game("var $a = 1;", "let $b = 1 + $a;")),
-            std::slice::from_ref(&let_uses_var)
-        );
-        assert_eq!(
-            explain(&game("", "var $a = 1; let $b = ($a);")),
-            [let_uses_var]
-        );
+        // A `let` initializer may use any visible binding, in every scope:
+        // the `let` is immutable, not a constant.
+        check_text(&game(
+            "var $a = 1; let $b = $a + 1;",
+            "var $c = 2; let $d = $c + $b; on enter { var $e = $d; let $f = ($e) * $a; }",
+        ))
+        .unwrap();
+        // It still cannot be assigned, wherever it is.
+        let cannot_assign =
+            |items: &str, room: &str| -> Vec<String> { messages(&game(items, room)) };
+        for (items, room) in [
+            ("var $a = 1; let $b = $a;", "on enter { $b = 2; }"),
+            ("var $a = 1;", "let $b = $a; on enter { $b += 1; }"),
+            ("var $a = 1;", "on enter { let $b = $a; $b = 2; }"),
+        ] {
+            assert_eq!(cannot_assign(items, room), ["cannot assign to `$b`"]);
+        }
         check_text(&game(
             "let $a = 1; let $b = $a + 1; var $c = $a + $b;",
             "var $d = $c; let $e = $b;",

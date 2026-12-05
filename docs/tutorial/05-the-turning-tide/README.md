@@ -101,7 +101,7 @@ On AGI, integers are whole numbers from 0 to 255. There are no negative numbers.
 
 `$pool_covered` is declared inside the cove, so it is a room binding: only the cove can use it, and it is set up afresh, from its initializer, every time `ego` comes into the cove, just before `on enter` runs. Its initializer, `$tide == 2`, is a comparison, so it is a boolean: `true` when the tide is high.
 
-A binding can only be used after its declaration, and an initializer can only use bindings declared before it. A `let` initializer can only use other `let` bindings, so `let $stages = 4;` could not start from `$tide`.
+A binding can only be used after its declaration, and an initializer can only use bindings declared before it. A `let` can start from a `var`, as in `let $start = $tide;`: it takes the value `$tide` has at that moment, and keeps it when `$tide` changes later.
 
 ### Changing values
 
