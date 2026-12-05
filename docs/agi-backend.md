@@ -316,6 +316,8 @@ Local bindings were checked the same way, with another test game on 2.936 under 
 
 Chapter 5's game (`docs/tutorial/05-the-turning-tide`), the first tutorial game with bindings and conditionals, was run on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, walking `ego` between the beach and the cove five times. On both, the beach showed its first message and then the returning one, and the cove showed the tide out, coming in, high and going out in turn, then out again. The crab's message appeared after the going-out message on the fourth visit, and not on the fifth.
 
+Chapter 6's game (`docs/tutorial/06-out-of-sight`), the first tutorial game with local bindings, a standalone block and shadowing, was run the same way on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, walking `ego` between the beach and the cove five times. On both, the beach's gull message went from a few gulls to crowded ledges, then a headland white with gulls at high tide on the third visit, crowded again on the fourth and white on the fifth. The cove's showed one gull drifting over the cliff, then gulls gliding over it on the next three visits, and a noisy cloud on the fifth. The tide and the crab were as in chapter 5.
+
 ### Physical hardware
 
 The tutorial games, compiled from commit `ccbdf8e`, were run on interpreter 2.936 on:
@@ -330,6 +332,8 @@ Chapters 1 to 4, and a test game with the beach and a room without a picture, al
 Chapter 4 and the test game were also run with two switches that make 2.936 use CGA graphics: `SIERRA -r`, which gave four-colour CGA graphics, and `SIERRA -c`, which gave black and white on this VGA card and monitor, probably the CGA composite mode. Both games worked in both modes. Sierra's source does not show how the switches are parsed, so their names here describe only what they did. Under DOSBox-X's emulated VGA, `-c` instead showed coloured vertical stripes.
 
 Chapter 5, compiled from commit `ba6e770`, was run on the same NuXT, with the game and the interpreter files on a floppy image, and checked by the maintainer. The cove showed its four tide messages in turn on each entry, with the crab's message once, on the fourth visit. The beach showed its first message at the start and its returning message on every later visit. Restarting with F9, and cancelling a restart, worked, and a game saved with F5 and restored with F7 came back as saved. After three restarts in a row, F5 and F7 still each opened their dialog, as before the restarts.
+
+Chapter 6, compiled from commit `1496de1`, was run on the same NuXT, with the game and the interpreter files on a floppy image, and checked by the maintainer. Its messages on five visits to each room were as on 2.936 and ScummVM, and saving with F5, restoring with F7 and restarting with F9 worked.
 
 No 286 or other machine has been tested yet.
 
