@@ -290,12 +290,7 @@ impl<'a> Scope<'a> {
         binding: &ast::Binding,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<(Expr, Type)> {
-        let context = if binding.mutable {
-            Context::VarInitializer
-        } else {
-            Context::LetInitializer
-        };
-        self.typed(&binding.value, context, diagnostics)
+        self.typed(&binding.value, diagnostics)
     }
 
     /// Checks an expression in a handler, which must have type `want`.
@@ -307,7 +302,7 @@ impl<'a> Scope<'a> {
         why: &str,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<Expr> {
-        let (checked, ty) = self.typed(expr, Context::Handler, diagnostics)?;
+        let (checked, ty) = self.typed(expr, diagnostics)?;
         if ty != want {
             diagnostics.push(mismatch(expr.span(), want, ty).with_note(why));
             return None;
@@ -322,8 +317,8 @@ impl<'a> Scope<'a> {
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<(Var, Expr)> {
         let target = &assign.target;
-        let found = self.lookup(target, Context::Handler, diagnostics);
-        let value = self.typed(&assign.value, Context::Handler, diagnostics);
+        let found = self.lookup(target, diagnostics);
+        let value = self.typed(&assign.value, diagnostics);
         let (var, decl) = found?;
         if !decl.mutable {
             diagnostics.push(
@@ -365,12 +360,7 @@ impl<'a> Scope<'a> {
     }
 
     /// Finds the binding `name` refers to.
-    fn lookup(
-        &self,
-        name: &Ident,
-        context: Context,
-        diagnostics: &mut Vec<Diagnostic>,
-    ) -> Option<(Var, &Decl)> {
+    fn lookup(&self, name: &Ident, diagnostics: &mut Vec<Diagnostic>) -> Option<(Var, &Decl)> {
         let at = name.span.start;
         let local = self
             .frames
@@ -391,18 +381,6 @@ impl<'a> Scope<'a> {
             diagnostics.push(self.not_found(name));
             return None;
         };
-        if context == Context::LetInitializer && decl.mutable {
-            diagnostics.push(
-                Diagnostic::error(format!(
-                    "the initializer of a `let` cannot use the `var` `{}`",
-                    name.name
-                ))
-                .with_span(name.span)
-                .with_note_at(decl.keyword, "declared with `var` here")
-                .with_note("a `let` initializer can only use `let` variables"),
-            );
-            return None;
-        }
         Some((var, decl))
     }
 
@@ -458,12 +436,7 @@ impl<'a> Scope<'a> {
 
     /// Checks an expression and finds its type. Returns `None` if it has an
     /// error, which has been reported.
-    fn typed(
-        &self,
-        expr: &ast::Expr,
-        context: Context,
-        diagnostics: &mut Vec<Diagnostic>,
-    ) -> Option<(Expr, Type)> {
+    fn typed(&self, expr: &ast::Expr, diagnostics: &mut Vec<Diagnostic>) -> Option<(Expr, Type)> {
         match expr {
             ast::Expr::Int { digits, span } => Some((
                 Expr::Int {
@@ -480,7 +453,7 @@ impl<'a> Scope<'a> {
                 Type::Bool,
             )),
             ast::Expr::Var(name) => {
-                let (var, decl) = self.lookup(name, context, diagnostics)?;
+                let (var, decl) = self.lookup(name, diagnostics)?;
                 Some((
                     Expr::Var {
                         var,
@@ -489,16 +462,14 @@ impl<'a> Scope<'a> {
                     decl.ty?,
                 ))
             }
-            ast::Expr::Group { inner, .. } => self.typed(inner, context, diagnostics),
-            ast::Expr::Not { op_span, operand } => {
-                self.not(*op_span, operand, context, diagnostics)
-            }
+            ast::Expr::Group { inner, .. } => self.typed(inner, diagnostics),
+            ast::Expr::Not { op_span, operand } => self.not(*op_span, operand, diagnostics),
             ast::Expr::Binary {
                 op,
                 op_span,
                 lhs,
                 rhs,
-            } => self.binary(*op, *op_span, lhs, rhs, context, diagnostics),
+            } => self.binary(*op, *op_span, lhs, rhs, diagnostics),
             ast::Expr::Str { span, .. } => {
                 not_a_value(diagnostics, *span, None);
                 None
@@ -518,10 +489,9 @@ impl<'a> Scope<'a> {
         &self,
         op_span: Span,
         operand: &ast::Expr,
-        context: Context,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<(Expr, Type)> {
-        let (checked, ty) = self.typed(operand, context, diagnostics)?;
+        let (checked, ty) = self.typed(operand, diagnostics)?;
         if ty != Type::Bool {
             wrong_operand(
                 diagnostics,
@@ -547,11 +517,10 @@ impl<'a> Scope<'a> {
         op_span: Span,
         lhs: &ast::Expr,
         rhs: &ast::Expr,
-        context: Context,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<(Expr, Type)> {
-        let left = self.typed(lhs, context, diagnostics);
-        let right = self.typed(rhs, context, diagnostics);
+        let left = self.typed(lhs, diagnostics);
+        let right = self.typed(rhs, diagnostics);
         let (operands, result) = match op {
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
                 (Some(Type::Int), Type::Int)
@@ -661,17 +630,6 @@ fn not_a_value(diagnostics: &mut Vec<Diagnostic>, span: Span, name: Option<&str>
                 "values are integers, `true`, `false` and variables, whose names start with `$`",
             ),
     });
-}
-
-/// Where an expression is, which decides which bindings it may use.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Context {
-    /// In a `var` initializer, which may use any binding it can see.
-    VarInitializer,
-    /// In a `let` initializer, which may only use `let` bindings.
-    LetInitializer,
-    /// In a handler.
-    Handler,
 }
 
 fn new_binding(binding: &ast::Binding, ty: Type, value: Expr) -> Binding {

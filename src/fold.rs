@@ -2,7 +2,7 @@
 //! `docs/DESIGN.md`, and checks it against the target's integer range.
 //!
 //! Known values are integer and boolean literals, `let` bindings with known
-//! initializers, and operators applied to known values. A `var` binding is
+//! initializers, in any scope, and operators applied to known values. A `var` binding is
 //! never known, so its run-time arithmetic is left to the target. Values are exact
 //! while they are worked out: a known value outside the target's range, at
 //! any step, is a source-located error rather than being wrapped. A known
@@ -50,6 +50,8 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
         limits,
         globals: Vec::new(),
         room: Vec::new(),
+        locals: Vec::new(),
+        immutable: Vec::new(),
         diagnostics: Vec::new(),
     };
     let globals = game
@@ -66,6 +68,8 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
         .iter()
         .map(|room| {
             folder.room.clear();
+            folder.locals = vec![None; room.locals.len()];
+            folder.immutable = room.locals.iter().map(|local| !local.mutable).collect();
             let bindings = room
                 .bindings
                 .iter()
@@ -99,6 +103,11 @@ struct Folder {
     globals: Vec<Option<Value>>,
     /// The same for the bindings of the room being folded.
     room: Vec<Option<Value>>,
+    /// The same for the room's local bindings, set as their declarations
+    /// are folded, which is before any use.
+    locals: Vec<Option<Value>>,
+    /// Whether each of the room's local bindings is a `let`.
+    immutable: Vec<bool>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -167,10 +176,16 @@ impl Folder {
                     .collect(),
                 otherwise: self.stmts(otherwise),
             },
-            Stmt::Declare { local, value } => Stmt::Declare {
-                local: *local,
-                value: self.expr(value),
-            },
+            Stmt::Declare { local, value } => {
+                let value = self.expr(value);
+                if self.immutable[*local] {
+                    self.locals[*local] = self.limits.known(&value);
+                }
+                Stmt::Declare {
+                    local: *local,
+                    value,
+                }
+            }
             Stmt::Block { body } => Stmt::Block {
                 body: self.stmts(body),
             },
@@ -194,8 +209,7 @@ impl Folder {
                 let known = match var {
                     Var::Global(index) => self.globals[*index],
                     Var::Room(index) => self.room[*index],
-                    // Not yet known: local bindings are not folded.
-                    Var::Local(_) => None,
+                    Var::Local(index) => self.locals[*index],
                 };
                 match known {
                     Some(value) => literal(value, *span),
@@ -634,6 +648,46 @@ mod tests {
                 ("division by zero".to_string(), "0".to_string()),
             ]
         );
+    }
+
+    #[test]
+    fn run_time_let_bindings() {
+        // A `let` is known only if its initializer is, in any scope.
+        let (text, result) = folded(
+            "var $v = 1; let $k = 2; let $r = $v + $k;",
+            "on enter { let $l = $k * 3; let $s = $r + $l; var $x = $l + $s; }",
+        );
+        let room = &result.unwrap().rooms[0];
+        let values: Vec<String> = room
+            .on_enter
+            .iter()
+            .map(|stmt| match stmt {
+                Stmt::Declare { value, .. } => describe(&text, value),
+                other => panic!("unexpected statement: {other:?}"),
+            })
+            .collect();
+        assert_eq!(values, ["6 <- $k * 3", "? <- $r + $l", "? <- $l + $s"]);
+        // So only a known `let` is checked against the range at compile
+        // time; run-time arithmetic wraps.
+        let (_, result) = folded("var $a = 255; let $b = $a + 1;", "");
+        assert!(result.is_ok());
+        let errors = |items: &str, room: &str| -> Vec<(String, String)> {
+            errors(items, room)
+                .into_iter()
+                .map(|(_, at, label, _)| (at, label.unwrap_or_default()))
+                .collect()
+        };
+        assert_eq!(
+            errors("let $a = 255; let $b = $a + 1;", ""),
+            [("$a + 1".to_string(), "this works out to 256".to_string())]
+        );
+        assert_eq!(
+            errors("", "on enter { let $k = 250; var $x = $k + 10; }"),
+            [("$k + 10".to_string(), "this works out to 260".to_string())]
+        );
+        // A local `var` is never known.
+        let (_, result) = folded("", "on enter { var $k = 250; var $x = $k + 10; }");
+        assert!(result.is_ok());
     }
 
     #[test]

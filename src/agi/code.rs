@@ -884,6 +884,37 @@ mod tests {
     }
 
     #[test]
+    fn run_time_let_bindings() {
+        // A `let` with a run-time value has storage, and keeps the value it
+        // was initialized with when the bindings it used change. A `let`
+        // with a known value has none.
+        let items = "var $a = 10; let $b = $a + 1; let $k = 2; let $m = $k + 1;";
+        let room = "var $c = 3; let $d = $c * $b + $m; \
+                    on enter { $a = 20; $c = 0; if $b == 11 && $d == 36 { quit(); } }";
+        let text = format!("{items}\nobject ego {{ location = r; }}\nroom r {{ {room} }}");
+        let file = SourceFile::new("t.qv", &text);
+        let program = parse(&file, &lex(&file).unwrap()).unwrap();
+        let mut read = |_: &str| Err(std::io::Error::other("no files"));
+        let game = crate::check::check(&program, &mut read).0.unwrap();
+        let storage = allocate(&crate::fold::fold(&game, AGI).unwrap()).unwrap();
+        assert_eq!(
+            storage.globals,
+            [Some(Slot::Var(32)), Some(Slot::Var(33)), None, None]
+        );
+        assert_eq!(
+            storage.rooms[0].0,
+            [Some(Slot::Var(34)), Some(Slot::Var(35))]
+        );
+        let (main, code) = lower(items, room).unwrap();
+        let mut vars = [0; 256];
+        let mut flags = [false; 256];
+        let (printed, quit) = run(&[main, code].concat(), &mut vars, &mut flags);
+        assert!(printed.is_empty());
+        assert!(quit);
+        assert_eq!(vars[32..36], [20, 11, 0, 36]);
+    }
+
+    #[test]
     fn pools_avoid_reserved_slots() {
         let all = |ranges: &[RangeInclusive<u8>]| -> Vec<u8> {
             ranges.iter().flat_map(|r| r.clone()).collect()
