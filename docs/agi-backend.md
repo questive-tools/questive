@@ -302,7 +302,13 @@ Saving, restoring and restarting were checked with a test game, not part of the 
 - the restore dialog still offered the save;
 - no room binding check failed.
 
-The test automation cannot deliver function keys to DOSBox-X (see [the investigation](research/agi-save-restore.md#physical-hardware)), so the run on 2.936 used a build that also bound Alt+S, Alt+R and Alt+T to the same commands, through controllers of their own. In an earlier build in which Alt+S and F5 set the same controller, 2.936 showed each save and restart dialog twice for one key press; the cause was not established. ScummVM was run with the generated game and F5, F7 and F9, using its option for Sierra's own save and restore dialogs so that the keyboard could drive them. With its default screens, F5 showed ScummVM's save screen.
+A second test game checked room bindings and repeated restarts. The beach has an integer and a boolean binding, which `on enter` changes from their initial values, and the cove has bindings of the same types in the same slots, which its `on enter` sets to other values. A scratch build of the compiler added a diagnostic key, which reran a room's checks of its bindings in the current cycle, without a room transition. On both interpreters:
+
+- the game was saved on the beach after its `on enter`, and in the cove the diagnostic key showed the cove's values in the shared slots;
+- restoring from the cove showed the beach with no message, and the diagnostic key then showed the beach's changed values, not their initial values or the cove's;
+- after three restarts in a row, each showing the beach's new game message, F5 and F7 each opened one dialog per key press. Cancelling F9 left `ego` where it was, with no message. A restore then worked, the diagnostic key showed the saved values, and F5 still opened one dialog.
+
+The test automation cannot deliver function keys to DOSBox-X (see [the investigation](research/agi-save-restore.md#physical-hardware)), so the runs on 2.936 used builds that also bound Alt+S, Alt+R and Alt+T to the same commands, through controllers of their own, and its diagnostic key was Alt+D. ScummVM did not pass Alt+D to the game, so there it was D. The generated F5, F7 and F9 bindings have not yet been checked on the NuXT after repeated restarts. In an earlier build in which Alt+S and F5 set the same controller, 2.936 showed each save and restart dialog twice for one key press; the cause was not established. ScummVM was run with the generated game and F5, F7 and F9, using its option for Sierra's own save and restore dialogs so that the keyboard could drive them. With its default screens, F5 showed ScummVM's save screen.
 
 ### Physical hardware
 
