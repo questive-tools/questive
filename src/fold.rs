@@ -14,7 +14,7 @@
 //! branch whose condition is known to be false.
 
 use crate::diagnostic::Diagnostic;
-use crate::game::{BinaryOp, Binding, Branch, Expr, Game, Stmt, Var};
+use crate::game::{BinaryOp, Binding, Branch, Expr, Game, Local, Stmt, Var};
 use crate::source::Span;
 
 /// The target's integers: from 0 to `max`.
@@ -40,6 +40,8 @@ pub struct Folded {
 pub struct FoldedRoom {
     pub bindings: Vec<Binding>,
     pub on_enter: Vec<Stmt>,
+    /// The room's local bindings, unchanged.
+    pub locals: Vec<Local>,
 }
 
 /// Folds every expression in `game`. In the result, every known value is
@@ -80,7 +82,11 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
                 })
                 .collect();
             let on_enter = folder.stmts(&room.on_enter);
-            FoldedRoom { bindings, on_enter }
+            FoldedRoom {
+                bindings,
+                on_enter,
+                locals: room.locals.clone(),
+            }
         })
         .collect();
     if folder.diagnostics.is_empty() {
