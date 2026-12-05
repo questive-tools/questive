@@ -1,0 +1,185 @@
+# 5. The Turning Tide
+
+Until now, the island has been the same every time you came back. In this chapter it starts to remember. The game keeps track of the tide, which turns each time you come down to the cove, and of how often you have been on the beach, and each room describes what it finds.
+
+Target: AGI 2.
+
+## The game
+
+[`island.qv`](island.qv):
+
+```text
+// Chapter 5 of the tutorial: the island remembers. The tide turns each
+// time you come back to the cove.
+
+object ego {
+    location = beach;
+    view = ego_view;
+    x = 80;
+    y = 140;
+}
+
+picture beach_picture {
+    file = "art/beach.agp";
+}
+
+picture cove_picture {
+    file = "art/cove.agp";
+}
+
+view ego_view {
+    file = "art/ego.agv";
+}
+
+// The tide goes round four stages: 0 is low, 1 rising, 2 high and 3
+// falling.
+let $stages = 4;
+var $tide = 0;
+var $beach_visits = 0;
+var $found_crab = false;
+
+room beach {
+    picture = beach_picture;
+    east = cove;
+
+    on enter {
+        $beach_visits += 1;
+        if $beach_visits == 1 {
+            print("You are on a sandy beach on Gull Island. Above you, the old lighthouse stands on its headland.");
+        } else {
+            print("You are back on the beach. Above you, the lighthouse keeps watch from its headland.");
+        }
+    }
+}
+
+room cove {
+    picture = cove_picture;
+    west = beach;
+
+    // Worked out afresh each time you come into the cove.
+    var $pool_covered = $tide == 2;
+
+    on enter {
+        if $tide == 0 {
+            print("The tide is out. The cove is wide and quiet, and the rock pool is full and still.");
+        } else if $tide == 1 {
+            print("The tide is coming in. Waves run up the sand towards the rock pool.");
+        } else if $pool_covered {
+            print("The tide is high. The sea has covered the rock pool, and laps at the foot of the steps.");
+        } else {
+            print("The tide is going out. The rock pool shows again, brimming with fresh water.");
+        }
+
+        if $tide == 3 && !$found_crab {
+            $found_crab = true;
+            print("Something moves in the rock pool: a small crab, which scuttles under a stone.");
+        }
+
+        $tide = ($tide + 1) % $stages;
+    }
+}
+```
+
+## What's new
+
+Compared with chapter 4, the game declares bindings, which hold values, and its `on enter` handlers change them and test them.
+
+### Bindings
+
+A binding is a name for a value. Its name starts with `$`, and it is declared with `var` or `let` and a starting value, its initializer:
+
+- `var $tide = 0;` declares a variable: the game can assign it new values. The tide starts at 0, low tide.
+- `let $stages = 4;` declares a binding that can never be assigned. Use `let` for a value that does not change, so that the name says what the number means.
+
+Every binding has a type, which comes from its initializer: `$tide` and `$beach_visits` are integers, and `$found_crab` is a boolean, which is `true` or `false`. A binding of one type cannot be given a value of the other.
+
+On AGI, integers are whole numbers from 0 to 255. There are no negative numbers. A value that the compiler can work out, like `$stages + 300`, must be in that range, or `qvc` reports an error. A value worked out while the game runs wraps around instead: one more than 255 is 0, and one less than 0 is 255.
+
+### Where bindings live
+
+`$stages`, `$tide`, `$beach_visits` and `$found_crab` are declared outside any room, so they are global: every room can use them, and they keep their values for the whole game, from room to room. They get their starting values when the game starts.
+
+`$pool_covered` is declared inside the cove, so it is a room binding: only the cove can use it, and it is set up afresh, from its initializer, every time `ego` comes into the cove, just before `on enter` runs. Its initializer, `$tide == 2`, is a comparison, so it is a boolean: `true` when the tide is high.
+
+A binding can only be used after its declaration, and an initializer can only use bindings declared before it. A `let` initializer can only use other `let` bindings, so `let $stages = 4;` could not start from `$tide`.
+
+### Changing values
+
+`$tide = ($tide + 1) % $stages;` assigns `$tide` a new value. `+` adds, and `%` gives the remainder after dividing, so the tide goes 0, 1, 2, 3 and back to 0. The other arithmetic operators are `-`, `*` and `/`, which divides and rounds down. Parentheses group as in arithmetic, and `*`, `/` and `%` come before `+` and `-`.
+
+`$beach_visits += 1;` is short for `$beach_visits = $beach_visits + 1;`. There are `-=`, `*=`, `/=` and `%=` too.
+
+Dividing by zero is an error. When the compiler can see it, as in `$tide / 0`, `qvc` reports it. Otherwise the game checks while it runs, and if the divisor is ever 0, it shows `Questive runtime error: division by zero.` and quits.
+
+### Making decisions
+
+`if` runs a block only when its condition is true. `else` gives a block to run when it is not, and `else if` tests another condition, so in the cove exactly one of the four descriptions is shown.
+
+Conditions compare integers with `==` (equal), `!=` (not equal), `<`, `<=`, `>` and `>=`, and combine booleans with `&&` (and), `||` (or) and `!` (not). `$tide == 3 && !$found_crab` is true when the tide is going out and the crab has not been found yet. `&&` and `||` look at their right side only when they need to: if the tide is not going out, `!$found_crab` is not tested.
+
+A boolean binding can be a condition on its own, as in `else if $pool_covered`.
+
+## Saving, restoring and restarting
+
+Now that the game has something to remember, it is worth saving. Every game compiled for AGI has the keys of Sierra's own games, with no code needed:
+
+- **F5** saves the game. The interpreter asks where to save it and for a description.
+- **F7** restores a saved game. Everything is as it was when you saved: the room, where `ego` stood and every binding, global and room alike. Restoring does not start the room again, so its `on enter` does not run.
+- **F9** restarts the game, after asking first. Every global binding gets its starting value again, and you are back on the beach. Your saved games are kept.
+
+## Build it
+
+From the root of the repository:
+
+```sh
+cd docs/tutorial/05-the-turning-tide
+qvc island.qv -o island
+```
+
+[`art`](art) holds chapter 4's pictures and view, with their scripts, unchanged.
+
+## Play it
+
+Run the directory in ScummVM:
+
+```sh
+scummvm -p island agi-fanmade
+```
+
+or copy the interpreter files of an AGI 2 game you own into `island` and run `SIERRA.COM`, as [chapter 1](../01-hello-world/README.md#play-it) describes.
+
+## What happens
+
+The beach appears as in chapter 4, with its message. Walk `ego` right, off the edge, into the cove: the tide is out. Walk back to the beach, and its message has changed, because you have been there before.
+
+Each time you go back to the cove, the tide has moved on: coming in, then high, with the rock pool covered, then going out. When it is going out for the first time, you find the crab. Then the tide is out again, and round it goes, but the crab only appears once: `$found_crab` remembers.
+
+Press F5 on the beach and save the game. Visit the cove, come back, and press F7 to restore it: the next visit to the cove shows the tide you saved, not the one after. Press F9 and Enter to restart, and the beach greets you as on your first visit.
+
+Press Alt+Z to leave.
+
+## Mistakes
+
+Only a `var` binding can be assigned. Declare the tide with `let` instead, as `let $tide = 0;`:
+
+```text
+error: cannot assign to `$tide`
+  --> island.qv:67:9
+   |
+67 |         $tide = ($tide + 1) % $stages;
+   |         ^^^^^
+note: it is declared with `let`, so it is immutable
+  --> island.qv:26:1
+   |
+26 | let $tide = 0;
+   | ^^^
+  = note: declare it with `var` to be able to assign to it
+```
+
+Using a binding that has not been declared, declaring the same name twice, or giving a binding a value of the other type, like `$found_crab = 1;`, are errors too.
+
+## Exercises
+
+1. Change `let $stages = 4;` to `let $stages = 2;`. Which descriptions of the cove can you still see, and does the crab ever appear?
+2. Count the visits to the cove in a new global binding, and add a message for the fifth visit and every one after it.
+3. Move `var $tide = 0;` into the cove, before `$pool_covered`. What happens to the tide, and why?

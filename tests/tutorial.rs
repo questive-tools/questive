@@ -272,6 +272,17 @@ fn room_pictures_are_packaged_unchanged() {
     assert_eq!(fs::read(out_dir.join("LOGDIR")).unwrap().len(), 9);
 }
 
+/// The error shown in chapter 5's "Mistakes" section is what `qvc` reports.
+#[test]
+fn immutable_binding_mistake_matches_qvc() {
+    mistake_matches_qvc(
+        "05-the-turning-tide",
+        "island.qv",
+        "var $tide = 0;",
+        "let $tide = 0;",
+    );
+}
+
 /// The tutorial's generated art matches the scripts that generate it.
 #[test]
 fn generated_art_is_up_to_date() {

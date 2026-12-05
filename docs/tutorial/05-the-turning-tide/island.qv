@@ -1,0 +1,69 @@
+// Chapter 5 of the tutorial: the island remembers. The tide turns each
+// time you come back to the cove.
+
+object ego {
+    location = beach;
+    view = ego_view;
+    x = 80;
+    y = 140;
+}
+
+picture beach_picture {
+    file = "art/beach.agp";
+}
+
+picture cove_picture {
+    file = "art/cove.agp";
+}
+
+view ego_view {
+    file = "art/ego.agv";
+}
+
+// The tide goes round four stages: 0 is low, 1 rising, 2 high and 3
+// falling.
+let $stages = 4;
+var $tide = 0;
+var $beach_visits = 0;
+var $found_crab = false;
+
+room beach {
+    picture = beach_picture;
+    east = cove;
+
+    on enter {
+        $beach_visits += 1;
+        if $beach_visits == 1 {
+            print("You are on a sandy beach on Gull Island. Above you, the old lighthouse stands on its headland.");
+        } else {
+            print("You are back on the beach. Above you, the lighthouse keeps watch from its headland.");
+        }
+    }
+}
+
+room cove {
+    picture = cove_picture;
+    west = beach;
+
+    // Worked out afresh each time you come into the cove.
+    var $pool_covered = $tide == 2;
+
+    on enter {
+        if $tide == 0 {
+            print("The tide is out. The cove is wide and quiet, and the rock pool is full and still.");
+        } else if $tide == 1 {
+            print("The tide is coming in. Waves run up the sand towards the rock pool.");
+        } else if $pool_covered {
+            print("The tide is high. The sea has covered the rock pool, and laps at the foot of the steps.");
+        } else {
+            print("The tide is going out. The rock pool shows again, brimming with fresh water.");
+        }
+
+        if $tide == 3 && !$found_crab {
+            $found_crab = true;
+            print("Something moves in the rock pool: a small crab, which scuttles under a stone.");
+        }
+
+        $tide = ($tide + 1) % $stages;
+    }
+}
