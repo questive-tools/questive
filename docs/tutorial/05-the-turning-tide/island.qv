@@ -56,8 +56,16 @@ room cove {
 
     // Worked out afresh each time you come into the cove.
     var $pool_covered = $tide == 2;
+    let $crab_appears = $tide == 3 && !$found_crab;
 
     on enter {
+        // The crab is shown first, so that it is there as soon as you
+        // arrive, before any message.
+        if $crab_appears {
+            $found_crab = true;
+            crab.show(104, 128);
+        }
+
         if $tide == 0 {
             print("The tide is out. The cove is wide and quiet, and the rock pool is full and still.");
         } else if $tide == 1 {
@@ -68,9 +76,7 @@ room cove {
             print("The tide is going out. The rock pool shows again, brimming with fresh water.");
         }
 
-        if $tide == 3 && !$found_crab {
-            $found_crab = true;
-            crab.show(104, 128);
+        if $crab_appears {
             print("Something moves at the edge of the rock pool: a small crab, waving its claws.");
         }
 

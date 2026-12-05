@@ -88,11 +88,6 @@ room beach {
 
     on enter {
         $beach_visits += 1;
-        if $beach_visits == 1 {
-            print("You are on a sandy beach on Gull Island. Above you, the old lighthouse stands on its headland.");
-        } else {
-            print("You are back on the beach. Above you, the lighthouse keeps watch from its headland.");
-        }
 
         // A few more gulls come back to the headland each time, up to 20.
         // $returning is only needed here, so it lives in a block of its own.
@@ -103,7 +98,9 @@ room beach {
             }
         }
 
-        // The more gulls there are, the more you see over the headland.
+        // The more gulls there are, the more you see over the headland. They
+        // are shown before any message, so that they are there as soon as
+        // you arrive.
         gull_1.show(110, 28);
         gull_2.show(148, 20);
         if $gulls >= 6 {
@@ -113,6 +110,12 @@ room beach {
         if $gulls >= 12 {
             gull_5.show(100, 38);
             gull_6.show(147, 34);
+        }
+
+        if $beach_visits == 1 {
+            print("You are on a sandy beach on Gull Island. Above you, the old lighthouse stands on its headland.");
+        } else {
+            print("You are back on the beach. Above you, the lighthouse keeps watch from its headland.");
         }
 
         // At high tide the waves drive the gulls up onto the headland, and
@@ -142,8 +145,26 @@ room cove {
 
     // Worked out afresh each time you come into the cove.
     var $pool_covered = $tide == 2;
+    let $crab_appears = $tide == 3 && !$found_crab;
 
     on enter {
+        // The crab and the gulls are shown first, so that they are there as
+        // soon as you arrive, before any message.
+        if $crab_appears {
+            $found_crab = true;
+            crab.show(104, 128);
+        }
+
+        // The same gulls as on the beach, over the cliff. Here, $gulls is
+        // the cove's: the ones you can see from the cove.
+        gull_1.show(30, 26);
+        if $gulls >= 3 {
+            gull_2.show(60, 16);
+        }
+        if $gulls >= 6 {
+            gull_3.show(80, 30);
+        }
+
         if $tide == 0 {
             print("The tide is out. The cove is wide and quiet, and the rock pool is full and still.");
         } else if $tide == 1 {
@@ -154,20 +175,8 @@ room cove {
             print("The tide is going out. The rock pool shows again, brimming with fresh water.");
         }
 
-        if $tide == 3 && !$found_crab {
-            $found_crab = true;
-            crab.show(104, 128);
+        if $crab_appears {
             print("Something moves at the edge of the rock pool: a small crab, waving its claws.");
-        }
-
-        // The same gulls, over the cliff. Here, $gulls is the cove's: the
-        // ones you can see from the cove.
-        gull_1.show(30, 26);
-        if $gulls >= 3 {
-            gull_2.show(60, 16);
-        }
-        if $gulls >= 6 {
-            gull_3.show(80, 30);
         }
 
         if $gulls < 3 {
@@ -211,7 +220,7 @@ Shadowing takes effect from the declaration on. A handler written before the dec
 
 Rather than drawing every gull counted by `$gulls`, the game shows a few animated birds to represent the size of the flock: with 14 gulls on the headland, you see six. The six gulls are objects, like chapter 5's crab, and share one view. Each room shows the gulls that its `$gulls` calls for: `gull_1` and `gull_2` always on the beach, two more from 6 gulls, and the last two from 12. The `if`s are not chained with `else`, so the gulls add up: with 12 or more, all six are shown. In the cove, the same objects are shown at other places, over the cliff, and the `if`s test the cove's `$gulls`, the gulls you can see from there, so there are never more than three.
 
-The gulls show how many there are, `$gulls`, not how much noise they make, `$noise`: high tide makes them louder, but there are no more of them. The gulls flap their wings until you leave the room. Each starts at a different point in the flapping, so the flock does not flap in unison, though some gulls may share a pose at times.
+The gulls show how many there are, `$gulls`, not how much noise they make, `$noise`: high tide makes them louder, but there are no more of them. Like chapter 5's crab, the gulls are shown at the start of `on enter`, before any message, so that they are there as soon as you arrive. That is why the beach now adds the returning gulls before greeting you. The gulls flap their wings until you leave the room. Each starts at a different point in the flapping, so the flock does not flap in unison, though some gulls may share a pose at times.
 
 ## Build it
 
@@ -236,7 +245,7 @@ after creating the `island-saves` directory, or copy the interpreter files of an
 
 ## What happens
 
-The beach greets you as in chapter 5, and then a few gulls wheel over the headland, where you can see two of them. Walk right into the cove: the tide is out, and a gull drifts over the top of the cliff.
+Two gulls are already flying over the headland when the beach greets you as in chapter 5, and then a few gulls wheel over the headland. Walk right into the cove: one gull is over the cliff, the tide is out, and a gull drifts over the top of the cliff.
 
 Each time you come back to the beach, more gulls have returned, and the headland gets noisier. On your second visit there are four gulls in the sky, and on your fifth, six. On your third visit the tide is high, the waves have driven the gulls up onto the headland, and it is white with them. From the cove you see half as many, so the cove's messages and gulls lag behind the beach's: by your fifth visit, gulls stream over the cliff in a noisy cloud, and three of them are in the sky.
 
@@ -259,14 +268,14 @@ A local binding cannot be used after its block. Move `$gulls += $returning;` out
 
 ```text
 error: cannot find variable `$returning`
-  --> island.qv:91:19
+  --> island.qv:86:19
    |
-91 |         $gulls += $returning;
+86 |         $gulls += $returning;
    |                   ^^^^^^^^^^
 note: `$returning` is declared in a block here
-  --> island.qv:87:17
+  --> island.qv:82:17
    |
-87 |             let $returning = $beach_visits % 3 + 1;
+82 |             let $returning = $beach_visits % 3 + 1;
    |                 ^^^^^^^^^^
   = note: a variable declared in a block can only be used inside it
 ```
