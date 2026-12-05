@@ -167,6 +167,13 @@ impl Folder {
                     .collect(),
                 otherwise: self.stmts(otherwise),
             },
+            Stmt::Declare { local, value } => Stmt::Declare {
+                local: *local,
+                value: self.expr(value),
+            },
+            Stmt::Block { body } => Stmt::Block {
+                body: self.stmts(body),
+            },
         }
     }
 
@@ -187,6 +194,8 @@ impl Folder {
                 let known = match var {
                     Var::Global(index) => self.globals[*index],
                     Var::Room(index) => self.room[*index],
+                    // Not yet known: local bindings are not folded.
+                    Var::Local(_) => None,
                 };
                 match known {
                     Some(value) => literal(value, *span),
@@ -592,6 +601,39 @@ mod tests {
             "",
         );
         result.unwrap();
+    }
+
+    #[test]
+    fn blocks_and_local_declarations() {
+        // Declarations and blocks are folded and checked like other
+        // statements.
+        let (text, result) = folded(
+            "let $k = 2;",
+            "on enter { var $a = $k * 3; { var $b = $a + $k; { } } }",
+        );
+        let room = &result.unwrap().rooms[0];
+        let [Stmt::Declare { value, .. }, Stmt::Block { body }] = &room.on_enter[..] else {
+            panic!("unexpected statements: {:?}", room.on_enter);
+        };
+        assert_eq!(describe(&text, value), "6 <- $k * 3");
+        let [Stmt::Declare { value, .. }, Stmt::Block { body: empty }] = &body[..] else {
+            panic!("unexpected block: {body:?}");
+        };
+        assert_eq!(describe(&text, value), "? <- $a + $k");
+        assert!(empty.is_empty());
+        assert_eq!(
+            errors("", "on enter { { var $a = 200 + 100; } var $b = 1 / 0; }")
+                .into_iter()
+                .map(|(message, at, ..)| (message, at))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "integer out of range for AGI".to_string(),
+                    "200 + 100".to_string()
+                ),
+                ("division by zero".to_string(), "0".to_string()),
+            ]
+        );
     }
 
     #[test]

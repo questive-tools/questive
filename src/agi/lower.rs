@@ -263,6 +263,16 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         );
         return Err(diagnostics);
     }
+    // Local bindings need storage that the backend does not allocate yet.
+    let locals: Vec<Diagnostic> = game
+        .rooms
+        .iter()
+        .flat_map(|room| &room.locals)
+        .map(|local| unsupported_local(local.span))
+        .collect();
+    if !locals.is_empty() {
+        return Err(locals);
+    }
     // Values are checked before storage is allocated, which needs to know
     // which `let` bindings have known values.
     let storage = fold::fold(game, LIMITS).and_then(|folded| {
@@ -513,6 +523,14 @@ fn ego_position(
     }
 }
 
+#[cold]
+#[inline(never)]
+fn unsupported_local(span: Span) -> Diagnostic {
+    Diagnostic::error("variables cannot be declared in handlers on AGI yet")
+        .with_span(span)
+        .with_note("declare variables at the top level or directly in a room")
+}
+
 fn cel_note(width: u64, height: u64) -> String {
     format!(
         "`ego` is first drawn with cel 0 of loop 0 of its view, which is {width} by {height} \
@@ -608,7 +626,7 @@ pub(super) fn escape(text: &str) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::{Coordinate, Exit, Resource, Room, Stmt};
+    use crate::game::{Coordinate, Exit, Local, Resource, Room, Stmt, Type};
 
     fn room(name: &str, on_enter: Vec<Stmt>) -> Room {
         Room {
@@ -618,6 +636,7 @@ mod tests {
             exits: Vec::new(),
             bindings: Vec::new(),
             on_enter,
+            locals: Vec::new(),
         }
     }
 
@@ -700,6 +719,38 @@ mod tests {
             })
             .collect();
         (code, messages)
+    }
+
+    #[test]
+    fn local_bindings_are_not_supported_yet() {
+        let local = |name: &str, start| Local {
+            name: name.to_string(),
+            span: Span::new(start, start + 2),
+            mutable: true,
+            ty: Type::Int,
+        };
+        let mut r = room("r", vec![]);
+        r.locals = vec![local("$a", 10), local("$b", 20)];
+        let game = Game {
+            rooms: vec![r],
+            pictures: Vec::new(),
+            views: Vec::new(),
+            start_room: 0,
+            ego_view: None,
+            ego_position: None,
+            globals: Vec::new(),
+        };
+        let errors = lowered(&game).unwrap_err();
+        assert_eq!(errors.len(), 2);
+        assert_eq!(
+            errors[0].message,
+            "variables cannot be declared in handlers on AGI yet"
+        );
+        assert_eq!(errors[1].span, Some(Span::new(20, 22)));
+        assert_eq!(
+            errors[0].notes[0].message,
+            "declare variables at the top level or directly in a room"
+        );
     }
 
     #[test]

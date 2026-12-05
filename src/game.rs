@@ -68,6 +68,23 @@ pub struct Room {
     pub bindings: Vec<Binding>,
     /// Statements of the `on enter` handler, in order.
     pub on_enter: Vec<Stmt>,
+    /// The bindings declared in the room's handlers and their blocks, in
+    /// declaration order. Each is initialized by a [`Stmt::Declare`].
+    pub locals: Vec<Local>,
+}
+
+/// A `var` or `let` binding declared in a handler or a block. It lives
+/// from its declaration to the end of the enclosing block, and is
+/// initialized each time its declaration runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Local {
+    /// The name, including its `$`.
+    pub name: String,
+    pub span: Span,
+    /// `var` rather than `let`.
+    pub mutable: bool,
+    /// The type, which is the initializer's.
+    pub ty: Type,
 }
 
 /// An exit from a room over one of its edges.
@@ -151,6 +168,12 @@ pub enum Stmt {
         branches: Vec<Branch>,
         otherwise: Vec<Stmt>,
     },
+    /// Declares a local binding, an index into [`Room::locals`], and
+    /// initializes it with `value`. It lives until the end of the
+    /// enclosing block.
+    Declare { local: usize, value: Expr },
+    /// A standalone block, whose local bindings live until its end.
+    Block { body: Vec<Stmt> },
 }
 
 /// One `if CONDITION { ... }` of an `if` chain.
@@ -183,6 +206,9 @@ pub enum Var {
     /// An index into the [`Room::bindings`] of the room containing the
     /// reference.
     Room(usize),
+    /// An index into the [`Room::locals`] of the room containing the
+    /// reference.
+    Local(usize),
 }
 
 /// The type of a value.
