@@ -20,6 +20,15 @@ view ego_view {
     file = "art/ego.agv";
 }
 
+view crab_view {
+    file = "art/crab.agv";
+}
+
+// The crab in the rock pool. It is only shown when it is found.
+object crab {
+    view = crab_view;
+}
+
 // The tide goes round four stages: 0 is low, 1 rising, 2 high and 3
 // falling.
 let $stages = 4;
@@ -61,7 +70,8 @@ room cove {
 
         if $tide == 3 && !$found_crab {
             $found_crab = true;
-            print("Something moves in the rock pool: a small crab, which scuttles under a stone.");
+            crab.show(104, 128);
+            print("Something moves at the edge of the rock pool: a small crab, waving its claws.");
         }
 
         $tide = ($tide + 1) % $stages;
