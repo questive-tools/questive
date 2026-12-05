@@ -86,6 +86,17 @@ pub enum Instr {
     /// `set.key(ASCII, SCAN, cN)`: sets controller N when the key with
     /// these ASCII and scan codes is pressed.
     SetKey(u8, u8, u8),
+    /// `save.game()`: asks the player where and under what description to
+    /// save the game, and saves it.
+    SaveGame,
+    /// `restore.game()`: asks the player which saved game to restore, and
+    /// restores it. Logic 0 then runs again from the start, with the
+    /// restored values and the interpreter's restore flag (f12) set.
+    RestoreGame,
+    /// `restart.game()`: asks the player whether to restart, and if so
+    /// clears the variables and flags and runs logic 0 again from the start,
+    /// with the restart flag (f6) set.
+    RestartGame,
     /// `print(mN)`: messages are numbered from 1.
     Print(u8),
     /// `quit(N)`: with 1, quits without asking; with 0, asks the player
@@ -165,6 +176,9 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
             Instr::SetKey(ascii, scan, controller) => {
                 out.extend([0x79, *ascii, *scan, *controller]);
             }
+            Instr::SaveGame => out.push(0x7D),
+            Instr::RestoreGame => out.push(0x7E),
+            Instr::RestartGame => out.push(0x80),
             Instr::Print(message) => out.extend([0x65, *message]),
             Instr::Quit(mode) => out.extend([0x86, *mode]),
             Instr::If(cond, body) => {
@@ -277,6 +291,8 @@ mod tests {
     fn other_commands() {
         let code = [Instr::NewRoom(3), Instr::CallV(0)];
         assert_eq!(encode(&code).unwrap(), [0x12, 3, 0x17, 0]);
+        let code = [Instr::SaveGame, Instr::RestoreGame, Instr::RestartGame];
+        assert_eq!(encode(&code).unwrap(), [0x7D, 0x7E, 0x80]);
         let code = [
             Instr::AssignN(200, 7),
             Instr::LoadPic(200),
