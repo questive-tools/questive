@@ -1,0 +1,108 @@
+// Chapter 6 of the tutorial: out of sight. Gulls come back to nest on the
+// headland, but from the cove you can only see some of them.
+
+object ego {
+    location = beach;
+    view = ego_view;
+    x = 80;
+    y = 140;
+}
+
+picture beach_picture {
+    file = "art/beach.agp";
+}
+
+picture cove_picture {
+    file = "art/cove.agp";
+}
+
+view ego_view {
+    file = "art/ego.agv";
+}
+
+// The tide goes round four stages: 0 is low, 1 rising, 2 high and 3
+// falling.
+let $stages = 4;
+var $tide = 0;
+var $beach_visits = 0;
+var $found_crab = false;
+
+// The gulls nesting on the headland.
+var $gulls = 3;
+
+room beach {
+    picture = beach_picture;
+    east = cove;
+
+    on enter {
+        $beach_visits += 1;
+        if $beach_visits == 1 {
+            print("You are on a sandy beach on Gull Island. Above you, the old lighthouse stands on its headland.");
+        } else {
+            print("You are back on the beach. Above you, the lighthouse keeps watch from its headland.");
+        }
+
+        // A few more gulls come back to the headland each time, up to 20.
+        // $returning is only needed here, so it lives in a block of its own.
+        {
+            let $returning = $beach_visits % 3 + 1;
+            if $gulls < 18 {
+                $gulls += $returning;
+            }
+        }
+
+        // At high tide the waves drive the gulls up onto the headland, and
+        // they make twice the noise.
+        var $noise = $gulls;
+        if $tide == 2 {
+            $noise *= 2;
+        }
+        if $noise < 6 {
+            print("A few gulls wheel over the headland.");
+        } else if $noise < 12 {
+            print("Gulls crowd the ledges of the headland, calling to each other.");
+        } else {
+            print("The headland is white with gulls, and their cries drown out the sea.");
+        }
+    }
+}
+
+room cove {
+    picture = cove_picture;
+    west = beach;
+
+    // The cliff hides half of the headland from the cove. In the cove,
+    // $gulls means the gulls you can see from here: this binding hides the
+    // global $gulls, which its initializer uses and does not change.
+    let $gulls = $gulls / 2;
+
+    // Worked out afresh each time you come into the cove.
+    var $pool_covered = $tide == 2;
+
+    on enter {
+        if $tide == 0 {
+            print("The tide is out. The cove is wide and quiet, and the rock pool is full and still.");
+        } else if $tide == 1 {
+            print("The tide is coming in. Waves run up the sand towards the rock pool.");
+        } else if $pool_covered {
+            print("The tide is high. The sea has covered the rock pool, and laps at the foot of the steps.");
+        } else {
+            print("The tide is going out. The rock pool shows again, brimming with fresh water.");
+        }
+
+        if $tide == 3 && !$found_crab {
+            $found_crab = true;
+            print("Something moves in the rock pool: a small crab, which scuttles under a stone.");
+        }
+
+        if $gulls < 3 {
+            print("A gull drifts over the top of the cliff.");
+        } else if $gulls < 6 {
+            print("Gulls glide over the top of the cliff, from the headland beyond.");
+        } else {
+            print("Gulls stream over the top of the cliff in a noisy cloud.");
+        }
+
+        $tide = ($tide + 1) % $stages;
+    }
+}
