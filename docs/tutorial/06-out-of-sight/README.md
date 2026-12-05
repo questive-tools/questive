@@ -1,6 +1,6 @@
 # 6. Out of Sight
 
-Gulls are coming back to nest on the headland above the beach: a few more every time you visit. From the beach you can see them all, flying over the headland, and hear them, louder at high tide. From the cove, the cliff hides half of them.
+Gulls are coming back to nest on the headland above the beach: a few more every time you visit. From the beach you can see the whole flock over the headland, and hear it, louder at high tide. From the cove, the cliff hides half of them.
 
 This chapter is about where bindings can be declared, and how long they last: some only for a few lines, inside a handler or a block, and one that hides another binding of the same name.
 
@@ -46,8 +46,8 @@ object crab {
     view = crab_view;
 }
 
-// Gulls in the sky. They share a view, and each flaps its wings out of
-// step with the others.
+// Gulls in the sky. They share a view, and start their flapping at
+// different points, so the flock does not flap in unison.
 object gull_1 {
     view = gull_view;
 }
@@ -209,9 +209,9 @@ Shadowing takes effect from the declaration on. A handler written before the dec
 
 ### The gulls
 
-The six gulls are objects, like chapter 5's crab, and share one view. Each room shows the gulls that its `$gulls` calls for: `gull_1` and `gull_2` always on the beach, two more from 6 gulls, and the last two from 12. The `if`s are not chained with `else`, so the gulls add up: with 12 or more, all six are shown. In the cove, the same objects are shown at other places, over the cliff, and the `if`s test the cove's `$gulls`, the gulls you can see from there, so there are never more than three.
+Rather than drawing every gull counted by `$gulls`, the game shows a few animated birds to represent the size of the flock: with 14 gulls on the headland, you see six. The six gulls are objects, like chapter 5's crab, and share one view. Each room shows the gulls that its `$gulls` calls for: `gull_1` and `gull_2` always on the beach, two more from 6 gulls, and the last two from 12. The `if`s are not chained with `else`, so the gulls add up: with 12 or more, all six are shown. In the cove, the same objects are shown at other places, over the cliff, and the `if`s test the cove's `$gulls`, the gulls you can see from there, so there are never more than three.
 
-The gulls show how many there are, `$gulls`, not how much noise they make, `$noise`: high tide makes them louder, but there are no more of them. Each gull flaps its wings, out of step with the others, until you leave the room.
+The gulls show how many there are, `$gulls`, not how much noise they make, `$noise`: high tide makes them louder, but there are no more of them. The gulls flap their wings until you leave the room. Each starts at a different point in the flapping, so the flock does not flap in unison, though some gulls may share a pose at times.
 
 ## Build it
 
@@ -276,5 +276,5 @@ Using a local binding before its declaration, declaring it twice in the same blo
 ## Exercises
 
 1. Declare `var $noise = $gulls;` before the block that adds the returning gulls, instead of after it. What changes, and why?
-2. Move `let $gulls = $gulls / 2;` in the cove to after its `on enter`. What do the cove's messages show now?
+2. Move `let $gulls = $gulls / 2;` in the cove to after its `on enter`. What do the cove's messages show now, and how many gulls can you see over the cliff? Why?
 3. Add `var $tide = 0;` to the cove, before `$pool_covered`. What happens to the tide, and why does the beach not notice?

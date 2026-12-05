@@ -13,8 +13,9 @@ interpreter cycles through for as long as a gull is shown: the gull raises
 its wings, sweeps them level and down, and back. At normal speed the
 interpreter shows a new cel about ten times a second, so the loop's cel
 table lists each pose more than once, which sets the pace without storing a
-cel more than once. The loop has eight entries, so the gulls, which start at
-different entries, are never all in step.
+cel more than once. The loop has eight entries, and the gulls start at
+different entries, so the flock does not flap in unison, although some gulls
+share a pose at times.
 """
 
 import argparse

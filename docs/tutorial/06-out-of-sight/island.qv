@@ -33,8 +33,8 @@ object crab {
     view = crab_view;
 }
 
-// Gulls in the sky. They share a view, and each flaps its wings out of
-// step with the others.
+// Gulls in the sky. They share a view, and start their flapping at
+// different points, so the flock does not flap in unison.
 object gull_1 {
     view = gull_view;
 }
