@@ -139,7 +139,7 @@ A `let` can start from any binding, as chapter 5 showed: `let $returning = $beac
 
 ### One name, two bindings
 
-In the cove, `let $gulls = $gulls / 2;` declares a room binding with the same name as the global `$gulls`. It hides, or shadows, the global one: after its declaration, `$gulls` in the cove means the cove's binding, the gulls you can see from there. Its initializer is worked out before the new binding exists, so the `$gulls` in `$gulls / 2` is still the global one. The global is not changed, and outside the cove, `$gulls` means the global again.
+In the cove, `let $gulls = $gulls / 2;` declares a room binding with the same name as the global `$gulls`. It hides, or shadows, the global one: after its declaration, `$gulls` in the cove means the cove's binding, the gulls you can see from there. Its initializer is worked out before the new binding exists, so the `$gulls` in `$gulls / 2` is still the global one. Integers are whole numbers, so dividing drops any remainder, as `/` did in chapter 5: with five gulls on the headland, you can see two from the cove. The global is not changed, and outside the cove, `$gulls` means the global again.
 
 A binding can shadow a binding of an outer scope: a room binding can shadow a global, and a local binding can shadow a global, a room binding, or a local binding of an enclosing block. The new binding can have a different type, and be a `var` where the other is a `let`, or the other way round. A name cannot be declared twice in the same block, or twice directly in the same room.
 
@@ -176,7 +176,18 @@ The tide and the crab are as in chapter 5. Press Alt+Z to leave.
 
 ## Mistakes
 
-A local binding cannot be used after its block. Move `$gulls += $returning;` out of the block, after its closing `}`:
+A local binding cannot be used after its block. Move `$gulls += $returning;` out of the block, to just after its closing `}`, leaving the `if` empty:
+
+```text
+        {
+            let $returning = $beach_visits % 3 + 1;
+            if $gulls < 18 {
+            }
+        }
+        $gulls += $returning;
+```
+
+`qvc` reports:
 
 ```text
 error: cannot find variable `$returning`
