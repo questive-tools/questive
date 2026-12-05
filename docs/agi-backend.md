@@ -325,6 +325,8 @@ Chapters 1 to 4, and a test game with the beach and a room without a picture, al
 
 Chapter 4 and the test game were also run with two switches that make 2.936 use CGA graphics: `SIERRA -r`, which gave four-colour CGA graphics, and `SIERRA -c`, which gave black and white on this VGA card and monitor, probably the CGA composite mode. Both games worked in both modes. Sierra's source does not show how the switches are parsed, so their names here describe only what they did. Under DOSBox-X's emulated VGA, `-c` instead showed coloured vertical stripes.
 
+Chapter 5, compiled from commit `ba6e770`, was run on the same NuXT, with the game and the interpreter files on a floppy image, and checked by the maintainer. The cove showed its four tide messages in turn on each entry, with the crab's message once, on the fourth visit. The beach showed its first message at the start and its returning message on every later visit. Restarting with F9, and cancelling a restart, worked, and a game saved with F5 and restored with F7 came back as saved. After three restarts in a row, F5 and F7 still each opened their dialog, as before the restarts.
+
 No 286 or other machine has been tested yet.
 
 `cargo test` compares the compiled Hello World with the golden files in `tests/golden/hello`. After an intended change to the output, regenerate them with `UPDATE_GOLDEN=1 cargo test`, and run the result on both interpreters again.
