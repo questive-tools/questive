@@ -310,6 +310,8 @@ A second test game checked room bindings and repeated restarts. The beach has an
 
 The test automation cannot deliver function keys to DOSBox-X (see [the investigation](research/agi-save-restore.md#physical-hardware)), so the runs on 2.936 used builds that also bound Alt+S, Alt+R and Alt+T to the same commands, through controllers of their own, and its diagnostic key was Alt+D. ScummVM did not pass Alt+D to the game, so there it was D. The generated F5, F7 and F9 bindings have not yet been checked on the NuXT after repeated restarts. In an earlier build in which Alt+S and F5 set the same controller, 2.936 showed each save and restart dialog twice for one key press; the cause was not established. ScummVM was run with the generated game and F5, F7 and F9, using its option for Sierra's own save and restore dialogs so that the keyboard could drive them. With its default screens, F5 showed ScummVM's save screen.
 
+Chapter 5's game (`docs/tutorial/05-the-turning-tide`), the first tutorial game with bindings and conditionals, was run on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, walking `ego` between the beach and the cove five times. On both, the beach showed its first message and then the returning one, and the cove showed the tide out, coming in, high and going out in turn, then out again. The crab's message appeared after the going-out message on the fourth visit, and not on the fifth.
+
 ### Physical hardware
 
 The tutorial games, compiled from commit `ccbdf8e`, were run on interpreter 2.936 on:

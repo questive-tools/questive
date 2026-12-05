@@ -41,6 +41,7 @@ The tutorial's pictures and views are original works made for Questive and are M
 | `docs/tutorial/03-meet-ego/art/ego.agv` | `art/ego.py` in the same chapter | Drawn as rows of letters and encoded as an AGI view, without an editor |
 | `docs/tutorial/04-a-world-to-explore/art/beach.agp`, `ego.agv` | `art/beach.py` and `art/ego.py` in the same chapter, unchanged from chapter 3's | As in chapter 3 |
 | `docs/tutorial/04-a-world-to-explore/art/cove.agp` | `art/cove.py` in the same chapter | Written as AGI picture commands, without an editor |
+| `docs/tutorial/05-the-turning-tide/art/beach.agp`, `cove.agp`, `ego.agv` | `art/beach.py`, `art/cove.py` and `art/ego.py` in the same chapter, unchanged from chapter 4's | As in chapters 3 and 4 |
 
 The compiled tutorial games in CI's `tutorial-games` artifact contain these assets.
 
