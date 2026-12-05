@@ -283,6 +283,17 @@ fn immutable_binding_mistake_matches_qvc() {
     );
 }
 
+/// The error shown in chapter 6's "Mistakes" section is what `qvc` reports.
+#[test]
+fn block_scope_mistake_matches_qvc() {
+    mistake_matches_qvc(
+        "06-out-of-sight",
+        "island.qv",
+        "                $gulls += $returning;\n            }\n        }",
+        "            }\n        }\n        $gulls += $returning;",
+    );
+}
+
 /// The tutorial's generated art matches the scripts that generate it.
 #[test]
 fn generated_art_is_up_to_date() {
