@@ -349,7 +349,7 @@ Accepted for M1 (#2), as the only new language features needed for a minimal gam
 - `print(text)` displays `text` in a message window and waits for the player to dismiss it. In M1, the argument must be a string literal.
 - `quit()` ends the game immediately, without asking for confirmation.
 
-Built-ins use ordinary function call syntax. A call used as a statement ends with a semicolon. Like other functions, built-in names have no sigil. Still open: whether built-in names are reserved or are predefined library symbols that can be shadowed, string literal escapes, and non-literal or formatted text.
+Built-ins use ordinary function call syntax. A call used as a statement ends with a semicolon. Operations on an object are methods instead, as in `crab.show(104, 128);` (see [Decorative animated objects](#decorative-animated-objects)). Like other functions, built-in names have no sigil. Still open: whether built-in names are reserved or are predefined library symbols that can be shadowed, string literal escapes, and non-literal or formatted text.
 
 A string literal denotes literal text, not an interpreter format string. For example, `print("The variable is called %v42.");` must display the characters `%v42`, not interpolate AGI variable 42. The backend must escape interpreter-specific formatting where supported, or emit a source-located compilation error for text it cannot preserve. Ordinary percent signs are literal text too, including an unrecognized formatting sequence or a trailing percent sign.
 
@@ -477,7 +477,7 @@ object ego {
 
 **References.**
 
-- A room's `picture` property names the picture shown when the room is entered. `ego`'s `view` property names the view used to display it. In M2, `view` is supported only on `ego`; other objects with a graphical representation come later.
+- A room's `picture` property names the picture shown when the room is entered. `ego`'s `view` property names the view used to display it. In M2, `view` is supported only on `ego`. M5.5 adds decorative animated objects with views (see [Decorative animated objects](#decorative-animated-objects)).
 - Both properties are optional. A room without `picture` draws no background, and an `ego` without `view` has no animated graphical representation. Existing M1 programs therefore compile and run unchanged, and the tutorial can introduce a room background before it introduces an animated `ego`. A room without a picture shows an empty black screen whenever it is entered, including after a room with a picture (see [Moving between rooms](#moving-between-rooms)).
 - A reference must name a declaration of the right kind. A name that is undeclared, or names a room, object or the other resource kind, is a source-located error. As for rooms, a reference may come before the declaration it names.
 - A picture or view that nothing references is a warning. It is still read and validated, but not packaged.
@@ -494,6 +494,44 @@ object ego {
 The backend allocates resource numbers. Numbers, and the order in which resources are packaged, are not part of the language, but are deterministic for a given program.
 
 Still open: how one game provides resource files for several targets, and properties beyond `file`.
+
+### Decorative animated objects
+
+Accepted for M5.5 (#61), a small detour before M6 that brings forward part of M8: named objects other than `ego` can be shown, animated, at fixed places in a room. The tutorial uses them for the crab and the gulls of Gull Island. The animation supports what a chapter teaches; it is not the lesson.
+
+```text
+view crab_view {
+    file = "art/crab.agv";
+}
+
+object crab {
+    view = crab_view;
+}
+
+room cove {
+    on enter {
+        if $tide == 3 && !$found_crab {
+            $found_crab = true;
+            crab.show(104, 128);
+            print("Something moves at the edge of the rock pool: a small crab, waving its claws.");
+        }
+    }
+}
+```
+
+- **Declarations.** An object other than `ego` is an ordinary `object` declaration, with no special kind of declaration for decorations. For M5.5 it must have a `view`, its only property. `location`, `x` and `y` on other objects remain "not supported yet" errors, and so does an object without a view: logical locations and objects without views belong to M8.
+- **Showing an object.** `OBJECT.show(X, Y);` is a built-in method, and the statement form of a method call. Methods are how operations on an object are written, following the method calls sketched in [Parser and actions](#parser-and-actions), so that later classes or the standard library can provide `show` without changing the source. To stay within the feature freeze:
+  - authors cannot define methods, and `show` is the only built-in method; any other name is a source-located error at the method name;
+  - the receiver must be the name of an object other than `ego`. There are no object-valued variables, so a method call on a variable, a room or a resource is an error, and so is `ego.show(...)`, as the target already shows `ego`;
+  - a method call is a statement, not an expression, and returns nothing.
+- **Coordinates.** `X` and `Y` are [compile-time-known](#values-and-expressions) integers: literals, known `let` bindings and expressions built from them, as in `crab.show($pool_x + 4, 128);` where `$pool_x` is a known `let`. As for `ego`'s starting position, `X` is the column of the object's left edge and `Y` the row of its bottom edge, in the target's coordinates. The requested position is checked against every cel of loop 0, which the animation cycles through, and not only the first, since an animation may start at another cel and its cels may differ in size. There is no horizon check: decorative objects may be above the horizon. Run-time coordinates are deferred.
+- **Visibility and lifetime.** Every entry to a room starts with no decorative objects shown. `show` makes the object visible from then until the player leaves the room, and does not change its logical location. Showing an object that is already shown moves it to the new position. It stays visible and keeps its animation phase: the animation does not restart, and no other object is used. Hiding an object is deferred.
+- **Saving, restoring and restarting.** Restoring brings back the scene as it was saved, including the objects shown and their positions, without running `on enter`, so a crab found before saving is not found again. Restarting begins with none shown. On AGI this is the interpreter's own saved state, with no visibility flags of Questive's own.
+- **Defaults.** Decorative objects do not collide with `ego` or with each other, may be placed above the horizon, and never take exits. Their depth comes from their bottom row, like `ego`'s, so `ego` passes in front of or behind them. The target's picture priority and control lines still apply, so on AGI an object whose bottom row touches a block line is moved to a nearby position when it is drawn, and may not appear exactly where requested. `qvc` does not analyse picture priority screens. A fixed or configurable priority is deferred.
+- **Animation.** An object shown cycles continuously through the cels of loop 0 of its view, natively, with no per-cycle logic. A view sets its pace by repeating cels. So that objects sharing a view do not move in step, each starts at a different cel, chosen deterministically when it is first shown in a room: on AGI, its object number modulo the number of cels in loop 0. Showing it again does not change its phase. Configurable animation intervals and movement are deferred; the crab is animated in place, and does not scuttle anywhere.
+- **Brought forward from M8.** M5.5 brings forward only object declarations other than `ego` with a `view`, the backend's mapping from objects to graphical objects, and the `show` method. Locations, inventory, portability, containers, scenery semantics, classes and the rest of the object model stay in their planned milestones.
+
+On AGI, `ego` is animated object 0, and other objects get the numbers 1 to 15 in declaration order, for the whole game. The generated `OBJECT` file allows 16 animated objects, so a 16th object other than `ego` is a source-located error. This is a limit of the current AGI backend, not of the language; reusing numbers between rooms may come later. The AGI details are in [agi-backend.md](agi-backend.md).
 
 Automatic walking to interaction points is a possible later feature. Coordinate spaces and animation semantics are target-dependent; AGI's dimensions are not universal language constraints.
 
