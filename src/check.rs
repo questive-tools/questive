@@ -2234,6 +2234,24 @@ mod tests {
     }
 
     #[test]
+    fn objects_and_views_can_be_used_before_their_declarations() {
+        // The room shows the crab before the crab is declared, and the crab
+        // names a view declared after it.
+        let text = "object ego { location = r; }\n\
+                    room r { on enter { crab.show(1, 2); } }\n\
+                    object crab { view = v; }\n\
+                    view v { file = \"v.agv\"; }";
+        let checked = check_text(text).unwrap();
+        assert_eq!(checked.objects[0].name, "crab");
+        assert_eq!(checked.objects[0].view, 0);
+        assert!(checked.views[0].used);
+        assert!(matches!(
+            checked.rooms[0].on_enter[..],
+            [Stmt::Show { object: 0, .. }]
+        ));
+    }
+
+    #[test]
     fn object_declaration_errors() {
         let declared = |object: &str| {
             explain(&game(

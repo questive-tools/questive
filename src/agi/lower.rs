@@ -44,7 +44,8 @@
 //! A room logic runs its `on enter` handler when the interpreter's new room
 //! flag (f5) is set, which is during the first cycle in that room. Before
 //! the handler, it draws the room's picture, if it has one, or a black
-//! picture in a game where other rooms have one or `ego` has a view, and
+//! picture in a game where other rooms have one, `ego` has a view or a
+//! room shows an object, and
 //! `ego`, if it has a view, which `new.room` has removed. `ego` is moved to its starting
 //! position only at the start of the game; the interpreter then moves it
 //! with the arrow keys, animating it, and keeps it out of the places the
@@ -391,8 +392,9 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     // `new.room` leaves the picture buffer as it is, with the last room's
     // picture and `ego` drawn into it: Sierra's `NewRoom` forgets the
     // background `ego` was drawn over rather than restoring it. So if any
-    // room has a picture, or `ego` is drawn, the rooms without a picture
-    // draw a black one, which clears the buffer. It comes after the
+    // room has a picture, `ego` is drawn or an object may be shown, the
+    // rooms without a picture draw a black one, which clears the buffer and
+    // lets objects be seen (see `show.pic` below). It comes after the
     // imported pictures. At least one room has no imported picture, so it
     // has a number.
     let has_picture = |picture: bool| {
@@ -400,7 +402,8 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             .iter()
             .any(|room| room.picture.is_some() == picture)
     };
-    let black = ((has_picture(true) || ego.is_some()) && has_picture(false)).then(|| {
+    let shows = folded.rooms.iter().any(|room| has_show(&room.on_enter));
+    let black = ((has_picture(true) || ego.is_some() || shows) && has_picture(false)).then(|| {
         pictures.push(BLACK_PICTURE.to_vec());
         u8::try_from(pictures.len() - 1).expect("room count checked")
     });
@@ -436,8 +439,8 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         }
         // The interpreter puts no object on the screen until `show.pic` has
         // shown the picture buffer (`picVisible` in Sierra's `PICTURE.C` and
-        // `CMOBJSBR.ASM`). With `ego` drawn, every room has a picture to
-        // show, if only the black one.
+        // `CMOBJSBR.ASM`). With `ego` drawn, or an object shown, every room
+        // has a picture to show, if only the black one.
         if picture.is_some() {
             on_enter.push(Instr::ShowPic);
         }
@@ -600,6 +603,21 @@ fn check_shows(
             }
         }
     }
+}
+
+/// Whether `stmts` contain a `show`, even one that can never run.
+fn has_show(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(|stmt| match stmt {
+        Stmt::Show { .. } => true,
+        Stmt::If {
+            branches,
+            otherwise,
+        } => branches.iter().any(|branch| has_show(&branch.body)) || has_show(otherwise),
+        Stmt::Block { body } => has_show(body),
+        Stmt::Print { .. } | Stmt::Quit { .. } | Stmt::Assign { .. } | Stmt::Declare { .. } => {
+            false
+        }
+    })
 }
 
 /// Checks that `name`, whose cels are up to `size` wide and high, is on the
@@ -933,6 +951,66 @@ mod tests {
         // A room that shows nothing sets nothing up.
         let (code, _) = decode(&resources.logics[2]);
         assert!(!contains(&code, &[Instr::IgnoreObjs(1)]));
+    }
+
+    #[test]
+    fn objects_need_a_shown_picture() {
+        // No pictures, and `ego` has no view, but the crab is shown: the
+        // interpreter puts no object on the screen until a picture has been
+        // shown, so every room draws and shows the black picture, which also
+        // clears the crab from the screen in the other room.
+        let text = "object ego { location = a; }\n\
+                    view v { file = \"v.agv\"; }\n\
+                    object crab { view = v; }\n\
+                    room a { east = b; on enter { crab.show(104, 128); } }\n\
+                    room b { west = a; }";
+        let resources = compile(text, &[("v.agv", DOT.to_vec())]).unwrap();
+        assert_eq!(resources.pictures, [BLACK_PICTURE]);
+        let black = [
+            Instr::AssignN(PICTURE_VAR, 0),
+            Instr::LoadPic(PICTURE_VAR),
+            Instr::DrawPic(PICTURE_VAR),
+            Instr::DiscardPic(PICTURE_VAR),
+            Instr::ShowPic,
+        ];
+        let (code, _) = decode(&resources.logics[1]);
+        let mut shown = black.to_vec();
+        shown.push(Instr::AnimateObj(1));
+        assert!(contains(&code, &shown));
+        let (code, _) = decode(&resources.logics[2]);
+        assert!(contains(&code, &black));
+    }
+
+    #[test]
+    fn ego_and_objects_share_view_numbering() {
+        // The crab's view is declared before `ego`'s, so it is view 0 and
+        // `ego`'s is view 1.
+        let text = "view crab_view { file = \"c.agv\"; }\n\
+                    view ego_view { file = \"e.agv\"; }\n\
+                    object ego { location = r; view = ego_view; x = 80; y = 140; }\n\
+                    object crab { view = crab_view; }\n\
+                    room r { on enter { crab.show(10, 20); } }";
+        let crab = cels_view(&[(2, 2), (3, 3)]);
+        let resources = compile(text, &[("c.agv", crab.clone()), ("e.agv", DOT.to_vec())]).unwrap();
+        assert_eq!(resources.views, [crab, DOT.to_vec()]);
+        let (code, _) = decode(&resources.logics[1]);
+        assert!(contains(
+            &code,
+            &[
+                Instr::AnimateObj(0),
+                Instr::LoadView(1),
+                Instr::SetView(0, 1)
+            ]
+        ));
+        assert!(contains(
+            &code,
+            &[
+                Instr::AnimateObj(1),
+                Instr::LoadView(0),
+                Instr::SetView(1, 0),
+                Instr::SetCel(1, 1),
+            ]
+        ));
     }
 
     #[test]
