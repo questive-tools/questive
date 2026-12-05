@@ -213,8 +213,9 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                     continue;
                 }
                 first_enter = Some(handler_span);
-                statements(&handler.body, &scope, &mut on_enter, &mut diagnostics);
+                on_enter = block(&handler.body, &mut scope, &mut diagnostics).0;
             }
+            let locals = scope.room_locals();
             Room {
                 name: room.name.name.clone(),
                 span: room.name.span,
@@ -222,6 +223,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 exits,
                 bindings,
                 on_enter,
+                locals,
             }
         })
         .collect();
@@ -615,37 +617,42 @@ fn path_problem(path: &str) -> Option<Diagnostic> {
     )
 }
 
-/// Checks the statements of a block and appends them to `out` in the game's
-/// representation. Returns whether they were all valid.
-fn statements(
-    body: &[ast::Stmt],
-    scope: &Scope,
-    out: &mut Vec<Stmt>,
+/// Checks a block, a handler's body or the body of a branch or a standalone
+/// block, in its own scope. Returns its statements in the game's
+/// representation, and whether they were all valid.
+fn block<'a>(
+    body: &'a [ast::Stmt],
+    scope: &mut Scope<'a>,
     diagnostics: &mut Vec<Diagnostic>,
-) -> bool {
+) -> (Vec<Stmt>, bool) {
+    scope.enter_block(body);
+    let mut checked = Vec::new();
     let mut ok = true;
     for stmt in body {
-        match stmt {
-            // A standalone block declares nothing yet, so its statements
-            // run as part of the enclosing block.
-            ast::Stmt::Block(block) => ok &= statements(&block.body, scope, out, diagnostics),
-            stmt => match statement(stmt, scope, diagnostics) {
-                Some(stmt) => out.push(stmt),
-                None => ok = false,
-            },
+        match statement(stmt, scope, diagnostics) {
+            Some(stmt) => checked.push(stmt),
+            None => ok = false,
         }
     }
-    ok
+    scope.leave_block();
+    (checked, ok)
 }
 
-/// Checks a statement in a handler, other than a standalone block, and
-/// converts it to the game's representation.
-fn statement(stmt: &ast::Stmt, scope: &Scope, diagnostics: &mut Vec<Diagnostic>) -> Option<Stmt> {
+/// Checks a statement in a handler and converts it to the game's
+/// representation.
+fn statement<'a>(
+    stmt: &'a ast::Stmt,
+    scope: &mut Scope<'a>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Stmt> {
     match stmt {
-        ast::Stmt::Block(_) => unreachable!("blocks are checked by `statements`"),
+        ast::Stmt::Block(inner) => {
+            let (body, ok) = block(&inner.body, scope, diagnostics);
+            ok.then_some(Stmt::Block { body })
+        }
         ast::Stmt::Binding(binding) => {
-            diagnostics.push(local_binding(binding.keyword));
-            None
+            let (local, value) = scope.local(binding, diagnostics)?;
+            Some(Stmt::Declare { local, value })
         }
         ast::Stmt::Call(call) => call_statement(call, diagnostics),
         ast::Stmt::Assign(assign) => {
@@ -660,11 +667,6 @@ fn statement(stmt: &ast::Stmt, scope: &Scope, diagnostics: &mut Vec<Diagnostic>)
         }
         ast::Stmt::If(chain) => {
             let mut ok = true;
-            let mut block = |body: &[ast::Stmt], diagnostics: &mut Vec<Diagnostic>| {
-                let mut checked = Vec::new();
-                ok &= statements(body, scope, &mut checked, diagnostics);
-                checked
-            };
             let mut branches = Vec::new();
             for branch in &chain.branches {
                 let condition = scope.expect(
@@ -674,30 +676,26 @@ fn statement(stmt: &ast::Stmt, scope: &Scope, diagnostics: &mut Vec<Diagnostic>)
                      as in `$count != 0`",
                     diagnostics,
                 );
-                let body = block(&branch.body, diagnostics);
+                let (body, body_ok) = block(&branch.body, scope, diagnostics);
+                ok &= body_ok;
                 if let Some(condition) = condition {
                     branches.push(Branch { condition, body });
                 }
             }
-            let otherwise = chain
-                .otherwise
-                .as_ref()
-                .map_or_else(Vec::new, |body| block(body, diagnostics));
+            let otherwise = match &chain.otherwise {
+                Some(body) => {
+                    let (body, body_ok) = block(body, scope, diagnostics);
+                    ok &= body_ok;
+                    body
+                }
+                None => Vec::new(),
+            };
             (ok && branches.len() == chain.branches.len()).then_some(Stmt::If {
                 branches,
                 otherwise,
             })
         }
     }
-}
-
-/// A declaration in a handler, which is not supported yet.
-#[cold]
-#[inline(never)]
-fn local_binding(keyword: Span) -> Diagnostic {
-    Diagnostic::error("variables cannot be declared in handlers yet")
-        .with_span(keyword)
-        .with_note("declare variables at the top level or directly in a room")
 }
 
 /// Checks a call to a built-in function and converts it to a statement.
@@ -1606,7 +1604,11 @@ mod tests {
         let nots = format!("if {}$b {{}}", "!".repeat(63));
         let parens = format!("$n = {}1{};", "(".repeat(63), " + 1)".repeat(63));
         let ifs = format!("{}quit();{}", "if !$b {".repeat(63), "}".repeat(63));
-        let blocks = format!("{}quit();{}", "{ $n = 2; ".repeat(63), "}".repeat(63));
+        let blocks = format!(
+            "{}quit();{}",
+            "{ var $n = $n + 1; ".repeat(63),
+            "}".repeat(63)
+        );
         let chain = format!(
             "{}{{ quit(); }}",
             "if $n == 1 { $n = 2; } else ".repeat(10_000)
@@ -1668,22 +1670,29 @@ mod tests {
 
     #[test]
     fn standalone_blocks() {
-        // A block's statements run in order as part of the handler.
         let checked = check_text(&game(
             "var $n = 1;",
             "on enter { { $n = 2; { } { print(\"a\"); } } if $n == 2 { { quit(); } } }",
         ))
         .unwrap();
-        let [
-            Stmt::Assign { .. },
-            Stmt::Print { text, .. },
-            Stmt::If { branches, .. },
-        ] = &checked.rooms[0].on_enter[..]
+        let [Stmt::Block { body }, Stmt::If { branches, .. }] = &checked.rooms[0].on_enter[..]
         else {
             panic!("unexpected statements: {:?}", checked.rooms[0].on_enter);
         };
-        assert_eq!(text, "a");
-        assert!(matches!(branches[0].body[..], [Stmt::Quit { .. }]));
+        let [
+            Stmt::Assign { .. },
+            Stmt::Block { body: empty },
+            Stmt::Block { body: print },
+        ] = &body[..]
+        else {
+            panic!("unexpected block: {body:?}");
+        };
+        assert!(empty.is_empty());
+        assert!(matches!(&print[..], [Stmt::Print { text, .. }] if text == "a"));
+        assert!(matches!(
+            &branches[0].body[..],
+            [Stmt::Block { body }] if matches!(body[..], [Stmt::Quit { .. }])
+        ));
         // Errors inside blocks are reported.
         assert_eq!(
             messages(&game("", "on enter { { $x = 1; } { print(1); } }")),
@@ -1695,21 +1704,253 @@ mod tests {
     }
 
     #[test]
-    fn local_declarations_are_not_supported_yet() {
-        let text = game(
-            "",
-            "on enter { var $a = 1; { let $b = true; } if true { var $c = 2; } }",
+    fn local_bindings() {
+        use crate::game::{Expr, Local, Var};
+        let checked = check_text(&game(
+            "var $n = 1;",
+            "var $r = 2; \
+             on enter { var $a = $n + $r; { let $b = 3; $a = $b; } \
+             if $a == 1 { var $c = true; $c = !$c; } }",
+        ))
+        .unwrap();
+        let room = &checked.rooms[0];
+        let local = |name: &str, mutable, ty| Local {
+            name: name.to_string(),
+            span: room.locals.iter().find(|l| l.name == name).unwrap().span,
+            mutable,
+            ty,
+        };
+        assert_eq!(
+            room.locals,
+            [
+                local("$a", true, Type::Int),
+                local("$b", false, Type::Int),
+                local("$c", true, Type::Bool),
+            ]
         );
-        let errors = explain(&text);
-        assert_eq!(errors.len(), 3);
-        for ((message, at, notes), keyword) in errors.iter().zip(["var", "let", "var"]) {
-            assert_eq!(message, "variables cannot be declared in handlers yet");
-            assert_eq!(*at, keyword);
-            assert_eq!(
-                notes,
-                &["declare variables at the top level or directly in a room"]
-            );
+        let [
+            Stmt::Declare {
+                local: 0,
+                value: Expr::Binary { lhs, rhs, .. },
+            },
+            Stmt::Block { body },
+            Stmt::If { branches, .. },
+        ] = &room.on_enter[..]
+        else {
+            panic!("unexpected statements: {:?}", room.on_enter);
+        };
+        assert!(matches!(
+            **lhs,
+            Expr::Var {
+                var: Var::Global(0),
+                ..
+            }
+        ));
+        assert!(matches!(
+            **rhs,
+            Expr::Var {
+                var: Var::Room(0),
+                ..
+            }
+        ));
+        assert!(matches!(
+            &body[..],
+            [
+                Stmt::Declare { local: 1, .. },
+                Stmt::Assign {
+                    var: Var::Local(0),
+                    value: Expr::Var {
+                        var: Var::Local(1),
+                        ..
+                    },
+                    ..
+                },
+            ]
+        ));
+        assert!(matches!(
+            &branches[0].body[..],
+            [
+                Stmt::Declare { local: 2, .. },
+                Stmt::Assign {
+                    var: Var::Local(2),
+                    ..
+                }
+            ]
+        ));
+    }
+
+    /// The binding each variable in the room's `on enter` refers to, in
+    /// order, with an assignment's target after its value.
+    fn uses(items: &str, room: &str) -> Vec<crate::game::Var> {
+        use crate::game::{Expr, Var};
+        fn expr(e: &Expr, out: &mut Vec<Var>) {
+            match e {
+                Expr::Var { var, .. } => out.push(*var),
+                Expr::Not { operand, .. } => expr(operand, out),
+                Expr::Binary { lhs, rhs, .. } => {
+                    expr(lhs, out);
+                    expr(rhs, out);
+                }
+                Expr::Int { .. } | Expr::Bool { .. } => {}
+            }
         }
+        fn stmts(body: &[Stmt], out: &mut Vec<Var>) {
+            for stmt in body {
+                match stmt {
+                    Stmt::Assign { var, value, .. } => {
+                        expr(value, out);
+                        out.push(*var);
+                    }
+                    Stmt::Declare { value, .. } => expr(value, out),
+                    Stmt::Block { body } => stmts(body, out),
+                    Stmt::If {
+                        branches,
+                        otherwise,
+                    } => {
+                        for branch in branches {
+                            expr(&branch.condition, out);
+                            stmts(&branch.body, out);
+                        }
+                        stmts(otherwise, out);
+                    }
+                    Stmt::Print { .. } | Stmt::Quit { .. } => {}
+                }
+            }
+        }
+        let checked = check_text(&game(items, room)).unwrap();
+        let mut out = Vec::new();
+        stmts(&checked.rooms[0].on_enter, &mut out);
+        out
+    }
+
+    #[test]
+    fn shadowing() {
+        use crate::game::Expr;
+        use crate::game::Var::{Global, Local, Room};
+        // A room binding shadows a global after its declaration: a handler
+        // written before it uses the global.
+        assert_eq!(
+            uses(
+                "var $score = 10;",
+                "on enter { $score += 1; } var $score = 20;"
+            ),
+            [Global(0)]
+        );
+        assert_eq!(
+            uses(
+                "var $score = 10;",
+                "var $score = 20; on enter { $score += 1; }"
+            ),
+            [Room(0)]
+        );
+        // Its initializer, checked before it is declared, uses the global.
+        let checked = check_text(&game("var $score = 10;", "var $score = $score + 1;")).unwrap();
+        let Expr::Binary { lhs, .. } = &checked.rooms[0].bindings[0].value else {
+            panic!("expected a sum");
+        };
+        assert!(matches!(**lhs, Expr::Var { var: Global(0), .. }));
+        // A local shadows from its declaration to the end of its block, and
+        // its initializer uses the outer binding. It may have another type
+        // and mutability.
+        assert_eq!(
+            uses(
+                "var $score = 10;",
+                "var $n = 1; on enter { \
+                     $score = 1; \
+                     { var $score = $score + 1; $score = 2; \
+                       { let $score = true; if $score {} } $score = 3; } \
+                     $score = 4; \
+                     if true { var $n = $n; $score = $n; } else { $n = 5; } \
+                 }"
+            ),
+            [
+                Global(0),
+                Global(0),
+                Local(0),
+                Local(1),
+                Local(0),
+                Global(0),
+                Room(0),
+                Local(2),
+                Global(0),
+                Room(0),
+            ]
+        );
+    }
+
+    #[test]
+    fn local_scope_errors() {
+        let explained = |room: &str| {
+            explain(&game("", room))
+                .into_iter()
+                .map(|(message, at, notes)| (message, at.to_string(), notes))
+                .collect::<Vec<_>>()
+        };
+        let strings = |notes: &[&str]| notes.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        // Used before its declaration.
+        assert_eq!(
+            explained("on enter { $a = 1; var $a = 2; }"),
+            [(
+                "cannot find variable `$a`".to_string(),
+                "$a".to_string(),
+                strings(&[
+                    "`$a` is declared later, here",
+                    "a variable can only be used after its declaration"
+                ])
+            )]
+        );
+        // In its own initializer, with no outer binding.
+        assert_eq!(
+            explained("on enter { var $a = $a + 1; }"),
+            [(
+                "cannot find variable `$a`".to_string(),
+                "$a".to_string(),
+                strings(&["a variable cannot be used in its own initializer"])
+            )]
+        );
+        // After its block.
+        let text = game("", "on enter { if true { var $a = 1; } $a = 2; }");
+        let errors = check_text(&text).unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].message, "cannot find variable `$a`");
+        let notes: Vec<(&str, Option<&str>)> = errors[0]
+            .notes
+            .iter()
+            .map(|n| (n.message.as_str(), n.span.map(|s| &text[s.start..s.end])))
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                ("`$a` is declared in a block here", Some("$a")),
+                (
+                    "a variable declared in a block can only be used inside it",
+                    None
+                ),
+            ]
+        );
+        // In a sibling block.
+        assert_eq!(
+            messages(&game("", "on enter { { var $a = 1; } { $a = 2; } }")),
+            ["cannot find variable `$a`"]
+        );
+        // Assigning to a local `let`.
+        assert_eq!(
+            explained("on enter { let $a = 1; $a = 2; }"),
+            [(
+                "cannot assign to `$a`".to_string(),
+                "$a".to_string(),
+                strings(&[
+                    "it is declared with `let`, so it is immutable",
+                    "declare it with `var` to be able to assign to it"
+                ])
+            )]
+        );
+        // A local with an error in its initializer is still declared, so
+        // its uses are not reported again.
+        assert_eq!(
+            messages(&game("", "on enter { var $a = $x; $a = 1; }")),
+            ["cannot find variable `$x`"]
+        );
     }
 
     /// A game whose many rooms each declare `$x`.
@@ -1739,15 +1980,16 @@ mod tests {
                 vec!["first declared here".to_string()]
             )]
         );
+        // In a block, too, but a block may shadow its enclosing blocks.
         assert_eq!(
-            explain(&game("var $a = 1;", "let $a = 2;")),
+            explain(&game(
+                "",
+                "on enter { var $a = 1; { var $a = 2; } if true { let $a = true; } let $a = 3; }"
+            )),
             [(
-                "shadowing is not supported yet".to_string(),
+                "`$a` is declared more than once".to_string(),
                 "$a",
-                vec![
-                    "the global variable `$a` is declared here".to_string(),
-                    "a room variable cannot have the name of a global variable yet".to_string()
-                ]
+                vec!["first declared here".to_string()]
             )]
         );
         // Different rooms may use the same name, and a global declared

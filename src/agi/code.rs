@@ -293,6 +293,8 @@ impl<'a> Code<'a> {
                 branches,
                 otherwise,
             } => self.statement(|code, out| code.if_chain(branches, otherwise, out), out),
+            Stmt::Block { body } => self.stmts(body, out),
+            Stmt::Declare { .. } => unreachable!("local bindings are rejected before lowering"),
         }
     }
 
@@ -302,6 +304,7 @@ impl<'a> Code<'a> {
             Var::Room(index) => {
                 self.storage.rooms[self.room.expect("room bindings are used in rooms")].0[index]
             }
+            Var::Local(_) => unreachable!("local bindings are rejected before lowering"),
         };
         slot.expect("a binding whose value is not known has storage")
     }
@@ -469,7 +472,8 @@ impl<'a> Code<'a> {
                     }
                     self.check_messages(otherwise);
                 }
-                Stmt::Quit { .. } | Stmt::Assign { .. } => {}
+                Stmt::Block { body } => self.check_messages(body),
+                Stmt::Quit { .. } | Stmt::Assign { .. } | Stmt::Declare { .. } => {}
             }
         }
     }
@@ -1083,6 +1087,23 @@ mod tests {
                 assert_eq!(x == 1, value, "{cond} with {b}");
             }
         }
+    }
+
+    #[test]
+    fn standalone_blocks() {
+        assert_eq!(
+            handler("{ $x = 1; { } { print(\"a\"); } } quit();"),
+            [Instr::AssignN(32, 1), Instr::Print(1), Instr::Quit(1)]
+        );
+        // A message in a block that cannot run is still checked.
+        assert_eq!(
+            lower("", "on enter { if false { { print(\"100%\"); } } }")
+                .unwrap_err()
+                .into_iter()
+                .map(|d| d.message)
+                .collect::<Vec<_>>(),
+            ["`%` cannot be used in an AGI 2 message"]
+        );
     }
 
     #[test]
