@@ -80,6 +80,18 @@ pub enum Stmt {
     Call(Call),
     Assign(Assign),
     If(If),
+    /// A `var` or `let` declaration in a block.
+    Binding(Binding),
+    /// A standalone block, `{ ... }`.
+    Block(Block),
+}
+
+/// A standalone block statement: `{ STATEMENT ... }`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block {
+    /// The opening `{`.
+    pub open: Span,
+    pub body: Vec<Stmt>,
 }
 
 /// `$NAME OP VALUE;`, where `OP` is `=` or a compound assignment such as

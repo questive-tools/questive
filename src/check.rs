@@ -213,12 +213,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                     continue;
                 }
                 first_enter = Some(handler_span);
-                on_enter.extend(
-                    handler
-                        .body
-                        .iter()
-                        .filter_map(|stmt| statement(stmt, &scope, &mut diagnostics)),
-                );
+                statements(&handler.body, &scope, &mut on_enter, &mut diagnostics);
             }
             Room {
                 name: room.name.name.clone(),
@@ -620,10 +615,38 @@ fn path_problem(path: &str) -> Option<Diagnostic> {
     )
 }
 
-/// Checks a statement in a handler and converts it to the game's
-/// representation.
+/// Checks the statements of a block and appends them to `out` in the game's
+/// representation. Returns whether they were all valid.
+fn statements(
+    body: &[ast::Stmt],
+    scope: &Scope,
+    out: &mut Vec<Stmt>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> bool {
+    let mut ok = true;
+    for stmt in body {
+        match stmt {
+            // A standalone block declares nothing yet, so its statements
+            // run as part of the enclosing block.
+            ast::Stmt::Block(block) => ok &= statements(&block.body, scope, out, diagnostics),
+            stmt => match statement(stmt, scope, diagnostics) {
+                Some(stmt) => out.push(stmt),
+                None => ok = false,
+            },
+        }
+    }
+    ok
+}
+
+/// Checks a statement in a handler, other than a standalone block, and
+/// converts it to the game's representation.
 fn statement(stmt: &ast::Stmt, scope: &Scope, diagnostics: &mut Vec<Diagnostic>) -> Option<Stmt> {
     match stmt {
+        ast::Stmt::Block(_) => unreachable!("blocks are checked by `statements`"),
+        ast::Stmt::Binding(binding) => {
+            diagnostics.push(local_binding(binding.keyword));
+            None
+        }
         ast::Stmt::Call(call) => call_statement(call, diagnostics),
         ast::Stmt::Assign(assign) => {
             let (var, value) = scope.assign(assign, diagnostics)?;
@@ -639,12 +662,7 @@ fn statement(stmt: &ast::Stmt, scope: &Scope, diagnostics: &mut Vec<Diagnostic>)
             let mut ok = true;
             let mut block = |body: &[ast::Stmt], diagnostics: &mut Vec<Diagnostic>| {
                 let mut checked = Vec::new();
-                for stmt in body {
-                    match statement(stmt, scope, diagnostics) {
-                        Some(stmt) => checked.push(stmt),
-                        None => ok = false,
-                    }
-                }
+                ok &= statements(body, scope, &mut checked, diagnostics);
                 checked
             };
             let mut branches = Vec::new();
@@ -671,6 +689,15 @@ fn statement(stmt: &ast::Stmt, scope: &Scope, diagnostics: &mut Vec<Diagnostic>)
             })
         }
     }
+}
+
+/// A declaration in a handler, which is not supported yet.
+#[cold]
+#[inline(never)]
+fn local_binding(keyword: Span) -> Diagnostic {
+    Diagnostic::error("variables cannot be declared in handlers yet")
+        .with_span(keyword)
+        .with_note("declare variables at the top level or directly in a room")
 }
 
 /// Checks a call to a built-in function and converts it to a statement.
@@ -1579,11 +1606,21 @@ mod tests {
         let nots = format!("if {}$b {{}}", "!".repeat(63));
         let parens = format!("$n = {}1{};", "(".repeat(63), " + 1)".repeat(63));
         let ifs = format!("{}quit();{}", "if !$b {".repeat(63), "}".repeat(63));
+        let blocks = format!("{}quit();{}", "{ $n = 2; ".repeat(63), "}".repeat(63));
         let chain = format!(
             "{}{{ quit(); }}",
             "if $n == 1 { $n = 2; } else ".repeat(10_000)
         );
-        for body in [&sum, &comparisons, &mixed, &nots, &parens, &ifs, &chain] {
+        for body in [
+            &sum,
+            &comparisons,
+            &mixed,
+            &nots,
+            &parens,
+            &ifs,
+            &blocks,
+            &chain,
+        ] {
             check_text(&handler(body)).unwrap();
         }
 
@@ -1623,6 +1660,56 @@ mod tests {
         ));
         assert_eq!(all.len(), 20_001);
         assert_eq!(all[20_000], "cannot find variable `$x`");
+        assert_eq!(
+            errors(&format!("{}$n = true;{}", "{ ".repeat(63), "}".repeat(63))),
+            ["expected an integer, found a boolean"]
+        );
+    }
+
+    #[test]
+    fn standalone_blocks() {
+        // A block's statements run in order as part of the handler.
+        let checked = check_text(&game(
+            "var $n = 1;",
+            "on enter { { $n = 2; { } { print(\"a\"); } } if $n == 2 { { quit(); } } }",
+        ))
+        .unwrap();
+        let [
+            Stmt::Assign { .. },
+            Stmt::Print { text, .. },
+            Stmt::If { branches, .. },
+        ] = &checked.rooms[0].on_enter[..]
+        else {
+            panic!("unexpected statements: {:?}", checked.rooms[0].on_enter);
+        };
+        assert_eq!(text, "a");
+        assert!(matches!(branches[0].body[..], [Stmt::Quit { .. }]));
+        // Errors inside blocks are reported.
+        assert_eq!(
+            messages(&game("", "on enter { { $x = 1; } { print(1); } }")),
+            [
+                "cannot find variable `$x`",
+                "`print` requires a string literal"
+            ]
+        );
+    }
+
+    #[test]
+    fn local_declarations_are_not_supported_yet() {
+        let text = game(
+            "",
+            "on enter { var $a = 1; { let $b = true; } if true { var $c = 2; } }",
+        );
+        let errors = explain(&text);
+        assert_eq!(errors.len(), 3);
+        for ((message, at, notes), keyword) in errors.iter().zip(["var", "let", "var"]) {
+            assert_eq!(message, "variables cannot be declared in handlers yet");
+            assert_eq!(*at, keyword);
+            assert_eq!(
+                notes,
+                &["declare variables at the top level or directly in a room"]
+            );
+        }
     }
 
     /// A game whose many rooms each declare `$x`.
