@@ -232,8 +232,11 @@ pub struct Code<'a> {
     /// The slot of each of the room's local bindings that has one, set when
     /// its declaration is generated.
     locals: Vec<Option<Slot>>,
-    /// Whether a local binding did not fit. No code is output after an
-    /// error, so the statements after it are only checked.
+    /// Whether a local binding in scope did not fit. No code is output
+    /// after an error, so the statements that could use it, up to the end
+    /// of its block, are only checked, which avoids errors caused by the
+    /// missing binding. Statements after the block cannot use it, so they
+    /// are generated, and may report storage running out on their own.
     out_of_storage: bool,
     messages: &'a mut Messages,
     diagnostics: &'a mut Vec<Diagnostic>,
@@ -284,9 +287,11 @@ impl<'a> Code<'a> {
     }
 
     /// Generates the code of a handler or a block. The slots of the local
-    /// bindings it declares are free again after it.
+    /// bindings it declares are free again after it, and a local of its
+    /// that did not fit is out of scope.
     pub fn stmts(&mut self, stmts: &[Stmt], out: &mut Vec<Instr>) {
         let pools = self.pools;
+        let out_of_storage = self.out_of_storage;
         for stmt in stmts {
             if self.out_of_storage {
                 self.check_messages(std::slice::from_ref(stmt));
@@ -295,6 +300,7 @@ impl<'a> Code<'a> {
             }
         }
         self.pools = pools;
+        self.out_of_storage = out_of_storage;
     }
 
     /// Generates code with `generate`, then releases the temporaries it
@@ -1009,6 +1015,28 @@ mod tests {
                 Instr::AssignV(34, 35),
             ]
         );
+        // A declaration after a block reuses the slot of the block's local,
+        // while the enclosing block's local stays live.
+        assert_eq!(
+            handler("var $a = 10; { var $b = 20; $a += $b; } var $c = 40; $a += $c; $x = $a;"),
+            [
+                Instr::AssignN(35, 10),
+                Instr::AssignN(36, 20),
+                Instr::AddV(35, 36),
+                Instr::AssignN(36, 40),
+                Instr::AddV(35, 36),
+                Instr::AssignV(32, 35),
+            ]
+        );
+        assert_eq!(
+            evaluate(
+                "var $a = 10; { var $b = 20; $a += $b; } var $c = 40; $a += $c; $x = $a;",
+                [0; 3],
+                [false; 2]
+            )
+            .0,
+            70
+        );
         // A known `let` has no slot.
         assert_eq!(
             handler("let $k = 3; var $a = $k; $x = $a;"),
@@ -1147,6 +1175,46 @@ mod tests {
                 "not enough AGI flags for this boolean",
                 "`%` cannot be used in an AGI 2 message"
             ]
+        );
+        // A local that did not fit is out of scope after its block, so a
+        // sibling block that runs out of another kind of slot is reported.
+        let errors = lower(
+            "",
+            &format!(
+                "on enter {{ {{ {} $l0 = 1; }} {{ {} }} }}",
+                locals(219, "1"),
+                locals(222, "true")
+            ),
+        )
+        .unwrap_err();
+        assert_eq!(
+            errors
+                .iter()
+                .map(|d| d.message.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "not enough AGI variables for this integer",
+                "not enough AGI flags for this boolean"
+            ]
+        );
+        // A branch that cannot run needs no storage, but its values are
+        // still checked.
+        let dead = format!(
+            "on enter {{ if false {{ {} $x = $l0; }} }}",
+            locals(219, "$x")
+        );
+        assert!(lower("var $x = 1;", &dead).is_ok());
+        let dead = format!(
+            "on enter {{ if false {{ {} let $n = 250 + 10; }} }}",
+            locals(219, "$x")
+        );
+        let errors = lower("var $x = 1;", &dead).unwrap_err();
+        assert_eq!(
+            errors
+                .iter()
+                .map(|d| d.message.as_str())
+                .collect::<Vec<_>>(),
+            ["integer out of range for AGI"]
         );
         // A temporary that does not fit beside the live locals.
         let errors = lower(
