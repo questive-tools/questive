@@ -75,11 +75,6 @@ room beach {
 
     on enter {
         $beach_visits += 1;
-        if $beach_visits == 1 {
-            print("You are on a sandy beach on Gull Island. Above you, the old lighthouse stands on its headland.");
-        } else {
-            print("You are back on the beach. Above you, the lighthouse keeps watch from its headland.");
-        }
 
         // A few more gulls come back to the headland each time, up to 20.
         // $returning is only needed here, so it lives in a block of its own.
@@ -90,7 +85,9 @@ room beach {
             }
         }
 
-        // The more gulls there are, the more you see over the headland.
+        // The more gulls there are, the more you see over the headland. They
+        // are shown before any message, so that they are there as soon as
+        // you arrive.
         gull_1.show(110, 28);
         gull_2.show(148, 20);
         if $gulls >= 6 {
@@ -100,6 +97,12 @@ room beach {
         if $gulls >= 12 {
             gull_5.show(100, 38);
             gull_6.show(147, 34);
+        }
+
+        if $beach_visits == 1 {
+            print("You are on a sandy beach on Gull Island. Above you, the old lighthouse stands on its headland.");
+        } else {
+            print("You are back on the beach. Above you, the lighthouse keeps watch from its headland.");
         }
 
         // At high tide the waves drive the gulls up onto the headland, and
@@ -129,8 +132,26 @@ room cove {
 
     // Worked out afresh each time you come into the cove.
     var $pool_covered = $tide == 2;
+    let $crab_appears = $tide == 3 && !$found_crab;
 
     on enter {
+        // The crab and the gulls are shown first, so that they are there as
+        // soon as you arrive, before any message.
+        if $crab_appears {
+            $found_crab = true;
+            crab.show(104, 128);
+        }
+
+        // The same gulls as on the beach, over the cliff. Here, $gulls is
+        // the cove's: the ones you can see from the cove.
+        gull_1.show(30, 26);
+        if $gulls >= 3 {
+            gull_2.show(60, 16);
+        }
+        if $gulls >= 6 {
+            gull_3.show(80, 30);
+        }
+
         if $tide == 0 {
             print("The tide is out. The cove is wide and quiet, and the rock pool is full and still.");
         } else if $tide == 1 {
@@ -141,20 +162,8 @@ room cove {
             print("The tide is going out. The rock pool shows again, brimming with fresh water.");
         }
 
-        if $tide == 3 && !$found_crab {
-            $found_crab = true;
-            crab.show(104, 128);
+        if $crab_appears {
             print("Something moves at the edge of the rock pool: a small crab, waving its claws.");
-        }
-
-        // The same gulls, over the cliff. Here, $gulls is the cove's: the
-        // ones you can see from the cove.
-        gull_1.show(30, 26);
-        if $gulls >= 3 {
-            gull_2.show(60, 16);
-        }
-        if $gulls >= 6 {
-            gull_3.show(80, 30);
         }
 
         if $gulls < 3 {

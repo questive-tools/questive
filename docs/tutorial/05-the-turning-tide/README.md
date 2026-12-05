@@ -67,8 +67,16 @@ room cove {
 
     // Worked out afresh each time you come into the cove.
     var $pool_covered = $tide == 2;
+    let $crab_appears = $tide == 3 && !$found_crab;
 
     on enter {
+        // The crab is shown first, so that it is there as soon as you
+        // arrive, before any message.
+        if $crab_appears {
+            $found_crab = true;
+            crab.show(104, 128);
+        }
+
         if $tide == 0 {
             print("The tide is out. The cove is wide and quiet, and the rock pool is full and still.");
         } else if $tide == 1 {
@@ -79,9 +87,7 @@ room cove {
             print("The tide is going out. The rock pool shows again, brimming with fresh water.");
         }
 
-        if $tide == 3 && !$found_crab {
-            $found_crab = true;
-            crab.show(104, 128);
+        if $crab_appears {
             print("Something moves at the edge of the rock pool: a small crab, waving its claws.");
         }
 
@@ -109,7 +115,7 @@ On AGI, integers are whole numbers from 0 to 255. There are no negative numbers.
 
 `$stages`, `$tide`, `$beach_visits` and `$found_crab` are declared outside any room, so they are global: every room can use them, and they keep their values for the whole game, from room to room. They get their starting values when the game starts.
 
-`$pool_covered` is declared inside the cove, so it is a room binding: only the cove can use it, and it is set up afresh, from its initializer, every time `ego` comes into the cove, just before `on enter` runs. Its initializer, `$tide == 2`, is a comparison, so it is a boolean: `true` when the tide is high.
+`$pool_covered` is declared inside the cove, so it is a room binding: only the cove can use it, and it is set up afresh, from its initializer, every time `ego` comes into the cove, just before `on enter` runs. Its initializer, `$tide == 2`, is a comparison, so it is a boolean: `true` when the tide is high. `$crab_appears` is a room binding too, `true` on the visit that finds the crab.
 
 A binding can only be used after its declaration, and an initializer can only use bindings declared before it. A `let` can start from a `var`, as in `let $start = $tide;`: it takes the value `$tide` has at that moment, and keeps it when `$tide` changes later.
 
@@ -127,7 +133,7 @@ Dividing by zero is an error. When the compiler can see it, as in `$tide / 0`, `
 
 `if` runs a block only when its condition is true. `else` gives a block to run when it is not, and `else if` tests another condition, so in the cove exactly one of the four descriptions is shown.
 
-Conditions compare integers with `==` (equal), `!=` (not equal), `<`, `<=`, `>` and `>=`, and combine booleans with `&&` (and), `||` (or) and `!` (not). `$tide == 3 && !$found_crab` is true when the tide is going out and the crab has not been found yet. `&&` and `||` look at their right side only when they need to: if the tide is not going out, `!$found_crab` is not tested.
+Conditions compare integers with `==` (equal), `!=` (not equal), `<`, `<=`, `>` and `>=`, and combine booleans with `&&` (and), `||` (or) and `!` (not). `$tide == 3 && !$found_crab`, the initializer of `$crab_appears`, is true when the tide is going out and the crab has not been found yet. `&&` and `||` look at their right side only when they need to: if the tide is not going out, `!$found_crab` is not tested.
 
 A boolean binding can be a condition on its own, as in `else if $pool_covered`.
 
@@ -137,7 +143,7 @@ A boolean binding can be a condition on its own, as in `else if $pool_covered`.
 
 `crab.show(104, 128);` shows the crab in the room, with its left edge at column 104 and its bottom edge at row 128, on the sand at the edge of the rock pool. `show` is a method: it is called on the object named before the dot. The position must be known when the game is compiled, like `$stages`, and the whole crab must be on the screen there, or `qvc` reports an error.
 
-Once shown, the crab waves its claws on its own, over and over, and stays until you leave the room. It does not move from its place, and `ego` walks past it without bumping into it. Because `show` is in the `if` that finds the crab, the crab is only there on that one visit: on later visits, `$found_crab` is true, and the cove is empty.
+Once shown, the crab waves its claws on its own, over and over, and stays until you leave the room. It does not move from its place, and `ego` walks past it without bumping into it. `on enter` shows the crab before printing anything, so that it is there as soon as you arrive: each `print` waits for you to close its window before the game goes on. While a message is shown, the whole game waits, so the crab may stand still until you close the window, and then carries on waving. Its message comes later, after the tide's, so the cove tests `$crab_appears` twice. That is why it is a binding: `on enter` sets `$found_crab`, so testing `$tide == 3 && !$found_crab` the second time would give a different answer. The crab is only there on that one visit: on later visits, `$found_crab` is true, and the cove is empty.
 
 ## Saving, restoring and restarting
 
@@ -186,9 +192,9 @@ Only a `var` binding can be assigned. Declare the tide with `let` instead, as `l
 
 ```text
 error: cannot assign to `$tide`
-  --> island.qv:77:9
+  --> island.qv:83:9
    |
-77 |         $tide = ($tide + 1) % $stages;
+83 |         $tide = ($tide + 1) % $stages;
    |         ^^^^^
 note: it is declared with `let`, so it is immutable
   --> island.qv:35:1
