@@ -93,7 +93,7 @@ A binding is a name for a value. Its name starts with `$`, and it is declared wi
 
 Every binding has a type, which comes from its initializer: `$tide` and `$beach_visits` are integers, and `$found_crab` is a boolean, which is `true` or `false`. A binding of one type cannot be given a value of the other.
 
-On AGI, integers are whole numbers from 0 to 255. There are no negative numbers. A value that the compiler can work out, like `$stages + 300`, must be in that range, or `qvc` reports an error. A value worked out while the game runs wraps around instead: one more than 255 is 0, and one less than 0 is 255.
+On AGI, integers are whole numbers from 0 to 255. There are no negative numbers. Some values are known when the game is compiled: numbers like `300`, `let` bindings whose initializers are known, and arithmetic on known values, like `$stages + 300`. These must be in that range, or `qvc` reports an error. A `var` binding is never known in advance, because the game may change it, so arithmetic on it is worked out while the game runs, and wraps around instead: one more than 255 is 0, and one less than 0 is 255. So `let $a = 255; var $b = $a + 1;` is an error, but `var $a = 255; var $b = $a + 1;` is fine, and `$b` starts at 0. [The design](../../DESIGN.md) has the exact rules.
 
 ### Where bindings live
 
@@ -108,6 +108,8 @@ A binding can only be used after its declaration, and an initializer can only us
 `$tide = ($tide + 1) % $stages;` assigns `$tide` a new value. `+` adds, and `%` gives the remainder after dividing, so the tide goes 0, 1, 2, 3 and back to 0. The other arithmetic operators are `-`, `*` and `/`, which divides and rounds down. Parentheses group as in arithmetic, and `*`, `/` and `%` come before `+` and `-`.
 
 `$beach_visits += 1;` is short for `$beach_visits = $beach_visits + 1;`. There are `-=`, `*=`, `/=` and `%=` too.
+
+Because integers wrap around, so does the count of beach visits: after visit 255 comes visit 0, and on visit 257 the count is 1 again, so the beach greets you as if for the first time. That is a lot of walking, so this game does not mind, but a counter that must not wrap can stop instead, with `if $beach_visits < 255 { $beach_visits += 1; }`.
 
 Dividing by zero is an error. When the compiler can see it, as in `$tide / 0`, `qvc` reports it. Otherwise the game checks while it runs, and if the divisor is ever 0, it shows `Questive runtime error: division by zero.` and quits.
 
@@ -126,6 +128,8 @@ Now that the game has something to remember, it is worth saving. Every game comp
 - **F5** saves the game. The interpreter asks where to save it and for a description.
 - **F7** restores a saved game. Everything is as it was when you saved: the room, where `ego` stood and every binding, global and room alike. Restoring does not start the room again, so its `on enter` does not run.
 - **F9** restarts the game, after asking first. Every global binding gets its starting value again, and you are back on the beach. Your saved games are kept.
+
+With Sierra's original interpreter, give each game its own save directory when F5 asks for one. Questive games do not yet have names of their own for their save files, so they all use `SG.1`, `SG.2` and so on, and a game could find, and try to restore, another game's saves, including another chapter's (see [#39](https://github.com/questive-tools/questive/issues/39)). ScummVM, started as in [Play it](#play-it), calls the saves `agi-fanmade.001` and so on whatever the game, so give each game its own directory there too, by creating one and naming it with `--savepath`, as in `scummvm --savepath=island-saves -p island agi-fanmade`.
 
 ## Build it
 
