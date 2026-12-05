@@ -1,6 +1,6 @@
 # 6. Out of Sight
 
-Gulls are coming back to nest on the headland above the beach: a few more every time you visit. From the beach you can see them all, and hear them, louder at high tide. From the cove, the cliff hides half of them.
+Gulls are coming back to nest on the headland above the beach: a few more every time you visit. From the beach you can see them all, flying over the headland, and hear them, louder at high tide. From the cove, the cliff hides half of them.
 
 This chapter is about where bindings can be declared, and how long they last: some only for a few lines, inside a handler or a block, and one that hides another binding of the same name.
 
@@ -33,6 +33,45 @@ view ego_view {
     file = "art/ego.agv";
 }
 
+view crab_view {
+    file = "art/crab.agv";
+}
+
+view gull_view {
+    file = "art/gull.agv";
+}
+
+// The crab in the rock pool. It is only shown when it is found.
+object crab {
+    view = crab_view;
+}
+
+// Gulls in the sky. They share a view, and each flaps its wings out of
+// step with the others.
+object gull_1 {
+    view = gull_view;
+}
+
+object gull_2 {
+    view = gull_view;
+}
+
+object gull_3 {
+    view = gull_view;
+}
+
+object gull_4 {
+    view = gull_view;
+}
+
+object gull_5 {
+    view = gull_view;
+}
+
+object gull_6 {
+    view = gull_view;
+}
+
 // The tide goes round four stages: 0 is low, 1 rising, 2 high and 3
 // falling.
 let $stages = 4;
@@ -62,6 +101,18 @@ room beach {
             if $gulls < 18 {
                 $gulls += $returning;
             }
+        }
+
+        // The more gulls there are, the more you see over the headland.
+        gull_1.show(110, 28);
+        gull_2.show(148, 20);
+        if $gulls >= 6 {
+            gull_3.show(96, 16);
+            gull_4.show(116, 10);
+        }
+        if $gulls >= 12 {
+            gull_5.show(100, 38);
+            gull_6.show(147, 34);
         }
 
         // At high tide the waves drive the gulls up onto the headland, and
@@ -105,7 +156,18 @@ room cove {
 
         if $tide == 3 && !$found_crab {
             $found_crab = true;
-            print("Something moves in the rock pool: a small crab, which scuttles under a stone.");
+            crab.show(104, 128);
+            print("Something moves at the edge of the rock pool: a small crab, waving its claws.");
+        }
+
+        // The same gulls, over the cliff. Here, $gulls is the cove's: the
+        // ones you can see from the cove.
+        gull_1.show(30, 26);
+        if $gulls >= 3 {
+            gull_2.show(60, 16);
+        }
+        if $gulls >= 6 {
+            gull_3.show(80, 30);
         }
 
         if $gulls < 3 {
@@ -123,7 +185,7 @@ room cove {
 
 ## What's new
 
-Compared with chapter 5, there is a new global binding, `$gulls`, and three new kinds of declaration: one in a block, one in a handler, and a room binding with the same name as a global one.
+Compared with chapter 5, there is a new global binding, `$gulls`, and three new kinds of declaration: one in a block, one in a handler, and a room binding with the same name as a global one. Six gulls join chapter 5's crab, to show how many gulls there are.
 
 ### Bindings in handlers and blocks
 
@@ -145,6 +207,12 @@ A binding can shadow a binding of an outer scope: a room binding can shadow a gl
 
 Shadowing takes effect from the declaration on. A handler written before the declaration still sees the global, so here the cove's binding is declared before `on enter`.
 
+### The gulls
+
+The six gulls are objects, like chapter 5's crab, and share one view. Each room shows the gulls that its `$gulls` calls for: `gull_1` and `gull_2` always on the beach, two more from 6 gulls, and the last two from 12. The `if`s are not chained with `else`, so the gulls add up: with 12 or more, all six are shown. In the cove, the same objects are shown at other places, over the cliff, and the `if`s test the cove's `$gulls`, the gulls you can see from there, so there are never more than three.
+
+The gulls show how many there are, `$gulls`, not how much noise they make, `$noise`: high tide makes them louder, but there are no more of them. Each gull flaps its wings, out of step with the others, until you leave the room.
+
 ## Build it
 
 From the root of the repository:
@@ -154,7 +222,7 @@ cd docs/tutorial/06-out-of-sight
 qvc island.qv -o island
 ```
 
-[`art`](art) holds chapter 5's pictures and view, with their scripts, unchanged.
+[`art`](art) holds chapter 5's pictures and views, with their scripts, unchanged, and the gulls' view, `gull.agv`, which [`gull.py`](art/gull.py) generates. Run `python3 art/gull.py --preview gull.png` to see its poses.
 
 ## Play it
 
@@ -168,9 +236,9 @@ after creating the `island-saves` directory, or copy the interpreter files of an
 
 ## What happens
 
-The beach greets you as in chapter 5, and then a few gulls wheel over the headland. Walk right into the cove: the tide is out, and a gull drifts over the top of the cliff.
+The beach greets you as in chapter 5, and then a few gulls wheel over the headland, where you can see two of them. Walk right into the cove: the tide is out, and a gull drifts over the top of the cliff.
 
-Each time you come back to the beach, more gulls have returned, and the headland gets noisier. On your third visit the tide is high, the waves have driven the gulls up onto the headland, and it is white with them. From the cove you see half as many, so the cove's messages lag behind the beach's: by your fifth visit, gulls stream over the cliff in a noisy cloud.
+Each time you come back to the beach, more gulls have returned, and the headland gets noisier. On your second visit there are four gulls in the sky, and on your fifth, six. On your third visit the tide is high, the waves have driven the gulls up onto the headland, and it is white with them. From the cove you see half as many, so the cove's messages and gulls lag behind the beach's: by your fifth visit, gulls stream over the cliff in a noisy cloud, and three of them are in the sky.
 
 The tide and the crab are as in chapter 5. Press Alt+Z to leave.
 
@@ -191,14 +259,14 @@ A local binding cannot be used after its block. Move `$gulls += $returning;` out
 
 ```text
 error: cannot find variable `$returning`
-  --> island.qv:52:19
+  --> island.qv:91:19
    |
-52 |         $gulls += $returning;
+91 |         $gulls += $returning;
    |                   ^^^^^^^^^^
 note: `$returning` is declared in a block here
-  --> island.qv:48:17
+  --> island.qv:87:17
    |
-48 |             let $returning = $beach_visits % 3 + 1;
+87 |             let $returning = $beach_visits % 3 + 1;
    |                 ^^^^^^^^^^
   = note: a variable declared in a block can only be used inside it
 ```

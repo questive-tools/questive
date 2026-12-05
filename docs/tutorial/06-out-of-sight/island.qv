@@ -20,6 +20,45 @@ view ego_view {
     file = "art/ego.agv";
 }
 
+view crab_view {
+    file = "art/crab.agv";
+}
+
+view gull_view {
+    file = "art/gull.agv";
+}
+
+// The crab in the rock pool. It is only shown when it is found.
+object crab {
+    view = crab_view;
+}
+
+// Gulls in the sky. They share a view, and each flaps its wings out of
+// step with the others.
+object gull_1 {
+    view = gull_view;
+}
+
+object gull_2 {
+    view = gull_view;
+}
+
+object gull_3 {
+    view = gull_view;
+}
+
+object gull_4 {
+    view = gull_view;
+}
+
+object gull_5 {
+    view = gull_view;
+}
+
+object gull_6 {
+    view = gull_view;
+}
+
 // The tide goes round four stages: 0 is low, 1 rising, 2 high and 3
 // falling.
 let $stages = 4;
@@ -49,6 +88,18 @@ room beach {
             if $gulls < 18 {
                 $gulls += $returning;
             }
+        }
+
+        // The more gulls there are, the more you see over the headland.
+        gull_1.show(110, 28);
+        gull_2.show(148, 20);
+        if $gulls >= 6 {
+            gull_3.show(96, 16);
+            gull_4.show(116, 10);
+        }
+        if $gulls >= 12 {
+            gull_5.show(100, 38);
+            gull_6.show(147, 34);
         }
 
         // At high tide the waves drive the gulls up onto the headland, and
@@ -92,7 +143,18 @@ room cove {
 
         if $tide == 3 && !$found_crab {
             $found_crab = true;
-            print("Something moves in the rock pool: a small crab, which scuttles under a stone.");
+            crab.show(104, 128);
+            print("Something moves at the edge of the rock pool: a small crab, waving its claws.");
+        }
+
+        // The same gulls, over the cliff. Here, $gulls is the cove's: the
+        // ones you can see from the cove.
+        gull_1.show(30, 26);
+        if $gulls >= 3 {
+            gull_2.show(60, 16);
+        }
+        if $gulls >= 6 {
+            gull_3.show(80, 30);
         }
 
         if $gulls < 3 {

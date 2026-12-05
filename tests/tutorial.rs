@@ -283,23 +283,45 @@ fn immutable_binding_mistake_matches_qvc() {
     );
 }
 
+/// Checks that `chapter`'s views, the files in `views`, are packaged
+/// unchanged at the end of the volume, in that order.
+fn views_are_packaged_unchanged(chapter: &str, views: &[&str]) {
+    let chapter_dir = tutorial_dir().join(chapter);
+    let out_dir = scratch(&format!("views-{chapter}"));
+    let out = qvc(
+        &chapter_dir,
+        &["island.qv", "-o", out_dir.to_str().unwrap()],
+    );
+    assert!(out.status.success());
+    let mut packaged = Vec::new();
+    for (i, view) in views.iter().enumerate() {
+        let data = fs::read(chapter_dir.join("art").join(view)).unwrap();
+        if i > 0 {
+            packaged.extend([0x12, 0x34, 0]);
+            packaged.extend(u16::try_from(data.len()).unwrap().to_le_bytes());
+        }
+        packaged.extend(data);
+    }
+    let volume = fs::read(out_dir.join("VOL.0")).unwrap();
+    assert!(volume.ends_with(&packaged), "{chapter}");
+    assert_eq!(
+        fs::read(out_dir.join("VIEWDIR")).unwrap().len(),
+        3 * views.len()
+    );
+}
+
 /// Chapter 5's views, `ego`'s and then the crab's, are packaged unchanged
 /// at the end of the volume, in declaration order.
 #[test]
 fn crab_view_is_packaged_unchanged() {
-    let chapter = tutorial_dir().join("05-the-turning-tide");
-    let out_dir = scratch("crab-view");
-    let out = qvc(&chapter, &["island.qv", "-o", out_dir.to_str().unwrap()]);
-    assert!(out.status.success());
-    let ego = fs::read(chapter.join("art/ego.agv")).unwrap();
-    let crab = fs::read(chapter.join("art/crab.agv")).unwrap();
-    let mut views = ego;
-    views.extend([0x12, 0x34, 0]);
-    views.extend(u16::try_from(crab.len()).unwrap().to_le_bytes());
-    views.extend(&crab);
-    let volume = fs::read(out_dir.join("VOL.0")).unwrap();
-    assert!(volume.ends_with(&views));
-    assert_eq!(fs::read(out_dir.join("VIEWDIR")).unwrap().len(), 6);
+    views_are_packaged_unchanged("05-the-turning-tide", &["ego.agv", "crab.agv"]);
+}
+
+/// Chapter 6's views, `ego`'s, the crab's and the gulls', which all six
+/// gulls share, are packaged unchanged, in declaration order.
+#[test]
+fn gull_view_is_packaged_unchanged() {
+    views_are_packaged_unchanged("06-out-of-sight", &["ego.agv", "crab.agv", "gull.agv"]);
 }
 
 /// The error shown in chapter 6's "Mistakes" section is what `qvc` reports.

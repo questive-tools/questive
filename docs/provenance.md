@@ -43,7 +43,8 @@ The tutorial's pictures and views are original works made for Questive and are M
 | `docs/tutorial/04-a-world-to-explore/art/cove.agp` | `art/cove.py` in the same chapter | Written as AGI picture commands, without an editor |
 | `docs/tutorial/05-the-turning-tide/art/beach.agp`, `cove.agp`, `ego.agv` | `art/beach.py`, `art/cove.py` and `art/ego.py` in the same chapter, unchanged from chapter 4's | As in chapters 3 and 4 |
 | `docs/tutorial/05-the-turning-tide/art/crab.agv` | `art/crab.py` in the same chapter | Drawn as rows of letters and encoded as an AGI view, without an editor |
-| `docs/tutorial/06-out-of-sight/art/beach.agp`, `cove.agp`, `ego.agv` | `art/beach.py`, `art/cove.py` and `art/ego.py` in the same chapter, unchanged from chapter 5's | As in chapters 3 and 4 |
+| `docs/tutorial/06-out-of-sight/art/beach.agp`, `cove.agp`, `ego.agv`, `crab.agv` | `art/beach.py`, `art/cove.py`, `art/ego.py` and `art/crab.py` in the same chapter, unchanged from chapter 5's | As in chapters 3 to 5 |
+| `docs/tutorial/06-out-of-sight/art/gull.agv` | `art/gull.py` in the same chapter | Drawn as rows of letters and encoded as an AGI view, without an editor |
 
 The compiled tutorial games in CI's `tutorial-games` artifact contain these assets.
 
