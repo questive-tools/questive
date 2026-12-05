@@ -8,6 +8,14 @@
 //! globals. A `let` binding whose value is known needs no storage: its uses
 //! have been replaced by its value.
 //!
+//! A binding declared in a handler or a block gets its slot when its
+//! declaration's code is generated, from the slots the room's bindings
+//! leave free, and gives it back at the end of its block, so sibling blocks
+//! reuse the same slots. Temporaries are allocated after the live local
+//! bindings, so neither can overwrite the other. A handler runs within one
+//! interpreter cycle, and the game is only saved between cycles, so no
+//! local binding is live when it is saved or restored.
+//!
 //! Expressions are evaluated into temporary variables and flags, allocated
 //! after the bindings of the logic they are in and released as soon as
 //! they are no longer needed. The right operand of `&&` and `||` is only
@@ -41,7 +49,7 @@ use std::ops::RangeInclusive;
 
 use crate::diagnostic::Diagnostic;
 use crate::fold::Folded;
-use crate::game::{BinaryOp, Binding, Branch, Expr, Stmt, Type, Var};
+use crate::game::{BinaryOp, Binding, Branch, Expr, Local, Stmt, Type, Var};
 use crate::source::Span;
 
 use super::logic::{Cond, Instr};
@@ -118,6 +126,9 @@ pub struct Storage {
     after_globals: Pools,
     /// For each room, its bindings' slots and what is free after them.
     rooms: Vec<(Vec<Option<Slot>>, Pools)>,
+    /// For each room, its local bindings, which get their slots during
+    /// code generation.
+    locals: Vec<Vec<Local>>,
 }
 
 /// Allocates storage for the bindings in `folded`.
@@ -140,6 +151,11 @@ pub fn allocate(folded: &Folded) -> Result<Storage, Vec<Diagnostic>> {
             globals,
             after_globals,
             rooms,
+            locals: folded
+                .rooms
+                .iter()
+                .map(|room| room.locals.clone())
+                .collect(),
         })
     } else {
         Err(diagnostics)
@@ -188,7 +204,8 @@ fn out_of_storage(span: Span, ty: Type, size: usize) -> Diagnostic {
         .with_span(span)
         .with_note(format!(
             "Questive can use {size} of AGI's 256 {slots}, for the global bindings, the \
-             bindings of one room and the values an expression works out on the way"
+             bindings of one room, the live bindings of its handler and the values an \
+             expression works out on the way"
         ))
 }
 
@@ -210,8 +227,17 @@ pub struct Code<'a> {
     storage: &'a Storage,
     /// The room whose logic this is, or `None` for the main logic.
     room: Option<usize>,
-    /// What is free for temporaries.
+    /// What is free for local bindings and temporaries.
     pools: Pools,
+    /// The slot of each of the room's local bindings that has one, set when
+    /// its declaration is generated.
+    locals: Vec<Option<Slot>>,
+    /// Whether a local binding in scope did not fit. No code is output
+    /// after an error, so the statements that could use it, up to the end
+    /// of its block, are only checked, which avoids errors caused by the
+    /// missing binding. Statements after the block cannot use it, so they
+    /// are generated, and may report storage running out on their own.
+    out_of_storage: bool,
     messages: &'a mut Messages,
     diagnostics: &'a mut Vec<Diagnostic>,
 }
@@ -228,10 +254,16 @@ impl<'a> Code<'a> {
             Some(room) => storage.rooms[room].1,
             None => storage.after_globals,
         };
+        let locals = match room {
+            Some(room) => vec![None; storage.locals[room].len()],
+            None => Vec::new(),
+        };
         Code {
             storage,
             room,
             pools,
+            locals,
+            out_of_storage: false,
             messages,
             diagnostics,
         }
@@ -254,10 +286,21 @@ impl<'a> Code<'a> {
         }
     }
 
+    /// Generates the code of a handler or a block. The slots of the local
+    /// bindings it declares are free again after it, and a local of its
+    /// that did not fit is out of scope.
     pub fn stmts(&mut self, stmts: &[Stmt], out: &mut Vec<Instr>) {
+        let pools = self.pools;
+        let out_of_storage = self.out_of_storage;
         for stmt in stmts {
-            self.stmt(stmt, out);
+            if self.out_of_storage {
+                self.check_messages(std::slice::from_ref(stmt));
+            } else {
+                self.stmt(stmt, out);
+            }
         }
+        self.pools = pools;
+        self.out_of_storage = out_of_storage;
     }
 
     /// Generates code with `generate`, then releases the temporaries it
@@ -294,8 +337,33 @@ impl<'a> Code<'a> {
                 otherwise,
             } => self.statement(|code, out| code.if_chain(branches, otherwise, out), out),
             Stmt::Block { body } => self.stmts(body, out),
-            Stmt::Declare { .. } => unreachable!("local bindings are rejected before lowering"),
+            Stmt::Declare { local, value } => self.declare(*local, value, out),
         }
+    }
+
+    /// Takes a slot for a local binding, which keeps it until the end of
+    /// its block, and initializes it.
+    fn declare(&mut self, index: usize, value: &Expr, out: &mut Vec<Instr>) {
+        let room = self.room.expect("local bindings are declared in rooms");
+        let local = &self.storage.locals[room][index];
+        if !local.mutable && matches!(value, Expr::Int { .. } | Expr::Bool { .. }) {
+            // Known: its uses have been replaced by its value.
+            return;
+        }
+        let (pool, slot): (&mut Pool, fn(u8) -> Slot) = match local.ty {
+            Type::Int => (&mut self.pools.vars, Slot::Var),
+            Type::Bool => (&mut self.pools.flags, Slot::Flag),
+        };
+        let Some(number) = pool.take() else {
+            let size = pool.size();
+            self.diagnostics
+                .push(out_of_storage(local.span, local.ty, size));
+            self.out_of_storage = true;
+            return;
+        };
+        let slot = slot(number);
+        self.locals[index] = Some(slot);
+        self.statement(|code, out| code.assign(slot, None, value, out), out);
     }
 
     fn slot(&self, var: Var) -> Slot {
@@ -304,7 +372,7 @@ impl<'a> Code<'a> {
             Var::Room(index) => {
                 self.storage.rooms[self.room.expect("room bindings are used in rooms")].0[index]
             }
-            Var::Local(_) => unreachable!("local bindings are rejected before lowering"),
+            Var::Local(index) => self.locals[index],
         };
         slot.expect("a binding whose value is not known has storage")
     }
@@ -721,7 +789,8 @@ fn too_complex(span: Span, slots: &str) -> Diagnostic {
         .with_span(span)
         .with_note(format!(
             "the values an expression works out on the way are kept in the AGI {slots} \
-             that the global bindings and the bindings of this room leave free"
+             that the global bindings, the bindings of this room and the live bindings of \
+             its handler leave free"
         ))
 }
 
@@ -915,6 +984,254 @@ mod tests {
     }
 
     #[test]
+    fn local_bindings() {
+        // Globals are v32 to v34 and f32 to f33, so locals start at v35 and
+        // f34. A block's locals are freed at its end, so its sibling reuses
+        // their slots, and temporaries come after the live locals.
+        assert_eq!(
+            handler(
+                "var $a = $x + 1; { var $p = 5; $x = $p; } \
+                 { var $q = $a * 2; let $r = $b; $y = $q; $c = $r; } $z = $a;"
+            ),
+            [
+                Instr::AssignV(36, 32),
+                Instr::AddN(36, 1),
+                Instr::AssignV(35, 36),
+                Instr::AssignN(36, 5),
+                Instr::AssignV(32, 36),
+                Instr::AssignV(37, 35),
+                Instr::MulN(37, 2),
+                Instr::AssignV(36, 37),
+                // A flag is assigned through a temporary.
+                Instr::Reset(35),
+                Instr::If(Cond::IsSet(32), vec![Instr::Set(35)]),
+                Instr::Reset(34),
+                Instr::If(Cond::IsSet(35), vec![Instr::Set(34)]),
+                Instr::AssignV(33, 36),
+                Instr::Reset(35),
+                Instr::If(Cond::IsSet(34), vec![Instr::Set(35)]),
+                Instr::Reset(33),
+                Instr::If(Cond::IsSet(35), vec![Instr::Set(33)]),
+                Instr::AssignV(34, 35),
+            ]
+        );
+        // A declaration after a block reuses the slot of the block's local,
+        // while the enclosing block's local stays live.
+        assert_eq!(
+            handler("var $a = 10; { var $b = 20; $a += $b; } var $c = 40; $a += $c; $x = $a;"),
+            [
+                Instr::AssignN(35, 10),
+                Instr::AssignN(36, 20),
+                Instr::AddV(35, 36),
+                Instr::AssignN(36, 40),
+                Instr::AddV(35, 36),
+                Instr::AssignV(32, 35),
+            ]
+        );
+        assert_eq!(
+            evaluate(
+                "var $a = 10; { var $b = 20; $a += $b; } var $c = 40; $a += $c; $x = $a;",
+                [0; 3],
+                [false; 2]
+            )
+            .0,
+            70
+        );
+        // A known `let` has no slot.
+        assert_eq!(
+            handler("let $k = 3; var $a = $k; $x = $a;"),
+            [Instr::AssignN(35, 3), Instr::AssignV(32, 35)]
+        );
+        // A branch's locals come after the flag an `if` chain keeps, and
+        // reuse the slots of its condition's temporaries, which are free
+        // once it has been tested.
+        assert_eq!(
+            handler(
+                "if $x + 1 == 2 { var $a = true; $c = $a; } \
+                 else if $b { var $n = 7; $x = $n; }"
+            ),
+            [
+                Instr::Reset(34),
+                Instr::AssignV(35, 32),
+                Instr::AddN(35, 1),
+                Instr::Reset(35),
+                Instr::If(Cond::EqualN(35, 2), vec![Instr::Set(35)]),
+                Instr::If(
+                    Cond::IsSet(35),
+                    vec![
+                        Instr::Set(34),
+                        Instr::Set(35),
+                        Instr::Reset(36),
+                        Instr::If(Cond::IsSet(35), vec![Instr::Set(36)]),
+                        Instr::Reset(33),
+                        Instr::If(Cond::IsSet(36), vec![Instr::Set(33)]),
+                    ]
+                ),
+                Instr::If(
+                    not(Cond::IsSet(34)),
+                    vec![Instr::If(
+                        Cond::IsSet(32),
+                        vec![
+                            Instr::Set(34),
+                            Instr::AssignN(35, 7),
+                            Instr::AssignV(32, 35)
+                        ]
+                    )]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn local_binding_semantics() {
+        let x = |body: &str, values: [u8; 3]| evaluate(body, values, [false; 2]).0;
+        // Initialized from the outer binding it shadows, which is unchanged
+        // after the block.
+        assert_eq!(
+            x(
+                "{ var $x = $x + 5; $x *= 2; $y = $x; } $x = $x + $y;",
+                [1, 0, 0]
+            ),
+            13
+        );
+        // A `let` keeps the value it was initialized with.
+        assert_eq!(x("let $s = $y; $y = 9; $x = $s * 10 + $y;", [0, 4, 0]), 49);
+        // Evaluating an expression does not overwrite a live local.
+        assert_eq!(
+            x(
+                "var $a = $y * 2; var $b = ($y + $a) * ($z - $a); $x = $b / $a + $a;",
+                [0, 3, 10]
+            ),
+            ((3 + 6) * (10 - 6)) / 6 + 6
+        );
+        // Each declaration that runs initializes its binding: a sibling
+        // block's local starts from its own initializer, not from what an
+        // earlier block left in the same slot.
+        assert_eq!(
+            x(
+                "{ var $a = 7; $a += 1; } { var $b = 0; $x = $b; }",
+                [5, 0, 0]
+            ),
+            0
+        );
+        assert_eq!(
+            x(
+                "if $y == 1 { var $a = 2; $x = $a; } else { var $c = $z; $x = $c + 1; }",
+                [0, 0, 4]
+            ),
+            5
+        );
+        // Booleans.
+        let (_, b, _) = evaluate(
+            "var $f = !$b && $c; { var $f = !$f; $c = $f; } $b = $f || $c;",
+            [0; 3],
+            [false, true],
+        );
+        assert!(b);
+    }
+
+    #[test]
+    fn local_bindings_at_the_limits() {
+        // 213 variables are left after the globals, enough for 213 locals at
+        // once, however many blocks there are.
+        let locals = |count: usize, ty: &str| -> String {
+            (0..count).map(|i| format!("var $l{i} = {ty};")).collect()
+        };
+        let siblings = format!("{{ {} }}", locals(213, "$x")).repeat(3);
+        assert!(lower("var $x = 1;", &format!("on enter {{ {siblings} }}")).is_ok());
+        let errors = lower(
+            "var $x = 1;",
+            &format!("on enter {{ {} }}", locals(218, "$x")),
+        )
+        .unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(
+            errors[0].message,
+            "not enough AGI variables for this integer"
+        );
+        let errors = lower(
+            "",
+            &format!("on enter {{ {{ var $n = 1; }} {} }}", locals(222, "true")),
+        )
+        .unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].message, "not enough AGI flags for this boolean");
+        // The rest of the handler is still checked, without errors caused
+        // by the missing binding.
+        let errors = lower(
+            "",
+            &format!(
+                "on enter {{ {} $l221 = !$l221; print(\"100%\"); }}",
+                locals(222, "true")
+            ),
+        )
+        .unwrap_err();
+        assert_eq!(
+            errors
+                .iter()
+                .map(|d| d.message.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "not enough AGI flags for this boolean",
+                "`%` cannot be used in an AGI 2 message"
+            ]
+        );
+        // A local that did not fit is out of scope after its block, so a
+        // sibling block that runs out of another kind of slot is reported.
+        let errors = lower(
+            "",
+            &format!(
+                "on enter {{ {{ {} $l0 = 1; }} {{ {} }} }}",
+                locals(219, "1"),
+                locals(222, "true")
+            ),
+        )
+        .unwrap_err();
+        assert_eq!(
+            errors
+                .iter()
+                .map(|d| d.message.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "not enough AGI variables for this integer",
+                "not enough AGI flags for this boolean"
+            ]
+        );
+        // A branch that cannot run needs no storage, but its values are
+        // still checked.
+        let dead = format!(
+            "on enter {{ if false {{ {} $x = $l0; }} }}",
+            locals(219, "$x")
+        );
+        assert!(lower("var $x = 1;", &dead).is_ok());
+        let dead = format!(
+            "on enter {{ if false {{ {} let $n = 250 + 10; }} }}",
+            locals(219, "$x")
+        );
+        let errors = lower("var $x = 1;", &dead).unwrap_err();
+        assert_eq!(
+            errors
+                .iter()
+                .map(|d| d.message.as_str())
+                .collect::<Vec<_>>(),
+            ["integer out of range for AGI"]
+        );
+        // A temporary that does not fit beside the live locals.
+        let errors = lower(
+            "var $x = 1;",
+            &format!(
+                "on enter {{ {} $x = ($x + 1) * ($x + 2); }}",
+                locals(216, "$x")
+            ),
+        )
+        .unwrap_err();
+        assert_eq!(
+            errors[0].message,
+            "not enough AGI variables to work out this value"
+        );
+    }
+
+    #[test]
     fn pools_avoid_reserved_slots() {
         let all = |ranges: &[RangeInclusive<u8>]| -> Vec<u8> {
             ranges.iter().flat_map(|r| r.clone()).collect()
@@ -941,7 +1258,8 @@ mod tests {
         assert_eq!(
             errors[0].notes[0].message,
             "Questive can use 218 of AGI's 256 variables, for the global bindings, the \
-             bindings of one room and the values an expression works out on the way"
+             bindings of one room, the live bindings of its handler and the values an \
+             expression works out on the way"
         );
         let flags: String = (0..222).map(|i| format!("var $f{i} = true;")).collect();
         let errors = lower(&flags, "").unwrap_err();
@@ -1371,6 +1689,12 @@ mod tests {
                 "{}{{ $x = 2; }}",
                 "if $x == 1 || $b { $x = $y / $z; } else ".repeat(2_000)
             ),
+            // 63 nested blocks, each shadowing `$x` with a local.
+            format!(
+                "{}$y = $x;{}",
+                "{ var $x = $x + 1; ".repeat(63),
+                "}".repeat(63)
+            ),
         ];
         for body in &bodies {
             let code = handler(body);
@@ -1382,6 +1706,8 @@ mod tests {
         // 10 - (1 - (1 - ... (1 - 1))) with 63 subtractions in the
         // parentheses: the innermost is 1, then 0, 1, ... so 10 - 1.
         assert_eq!(x, 9);
+        let (x, _, _) = evaluate(&format!("{} $x = $y;", bodies[7]), [1, 0, 0], [false; 2]);
+        assert_eq!(x, 64);
     }
 
     #[test]
