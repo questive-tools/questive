@@ -221,13 +221,14 @@ room beach {
 #[test]
 fn programs_at_the_parser_limits_are_checked() {
     // 256 binary operators in an expression, and 64 levels of blocks,
-    // parentheses and `!`, as the parser allows, with errors at the bottom.
+    // including standalone blocks, parentheses and `!`, as the parser
+    // allows, with errors at the bottom.
     let text = format!(
         "var $n = 1{sum};\n\
          object ego {{ location = r; }}\n\
          room r {{ on enter {{ {ifs}$n = {nots}true{parens};{braces} }} }}\n",
         sum = " + 1".repeat(256),
-        ifs = "if $n == 1 {".repeat(31),
+        ifs = "if $n == 1 { { ".repeat(15) + "if $n == 1 {",
         nots = "!(".repeat(16),
         parens = ")".repeat(16),
         braces = "}".repeat(31),

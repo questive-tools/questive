@@ -10,7 +10,7 @@
 //! binding    = ( "var" | "let" ) VAR "=" expr ";"
 //! handler    = "on" IDENT block
 //! block      = "{" stmt* "}"
-//! stmt       = call | assign | if
+//! stmt       = call | assign | if | binding | block
 //! call       = IDENT "(" [ expr ( "," expr )* ] ")" ";"
 //! assign     = VAR ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expr ";"
 //! if         = "if" expr block [ "else" ( if | block ) ]
@@ -33,8 +33,8 @@
 //! operators.
 
 use crate::ast::{
-    Assign, BinaryOp, Binding, Branch, Call, Expr, Handler, Ident, If, Item, ObjectDecl, Program,
-    Property, ResourceDecl, RoomDecl, Stmt,
+    Assign, BinaryOp, Binding, Block, Branch, Call, Expr, Handler, Ident, If, Item, ObjectDecl,
+    Program, Property, ResourceDecl, RoomDecl, Stmt,
 };
 use crate::diagnostic::Diagnostic;
 use crate::lexer::{Token, TokenKind};
@@ -375,6 +375,13 @@ impl<'a> Parser<'a> {
         if token.kind == TokenKind::Var {
             return Ok(Stmt::Assign(self.assign()?));
         }
+        if token.kind == TokenKind::LBrace {
+            let body = self.block()?;
+            return Ok(Stmt::Block(Block {
+                open: token.span,
+                body,
+            }));
+        }
         if token.kind == TokenKind::Ident {
             match self.text(token) {
                 "if" => return Ok(Stmt::If(self.if_stmt()?)),
@@ -383,13 +390,7 @@ impl<'a> Parser<'a> {
                         .with_span(token.span)
                         .with_note("`else` must follow the closing `}` of an `if`"));
                 }
-                "var" | "let" => {
-                    return Err(
-                        Diagnostic::error("variables cannot be declared in handlers yet")
-                            .with_span(token.span)
-                            .with_note("declare variables at the top level or directly in a room"),
-                    );
-                }
+                "var" | "let" => return Ok(Stmt::Binding(self.binding()?)),
                 _ => {}
             }
         }
@@ -948,6 +949,42 @@ mod tests {
     }
 
     #[test]
+    fn local_declarations_and_blocks() {
+        let text = "room r { on enter { \
+                        var $a = 1; \
+                        { let $b = $a + 1; $a = $b; } \
+                        if $a == 2 { var $c = true; { } } else { let $a = false; } \
+                    } }";
+        let program = parse_text(text).unwrap();
+        let Item::Room(room) = &program.items[0] else {
+            panic!("expected a room");
+        };
+        let [Stmt::Binding(a), Stmt::Block(block), Stmt::If(chain)] = &room.handlers[0].body[..]
+        else {
+            panic!("unexpected statements: {:?}", room.handlers[0].body);
+        };
+        assert!(a.mutable);
+        assert_eq!(a.name.name, "$a");
+        assert_eq!(&text[a.keyword.start..a.keyword.end], "var");
+        assert_eq!(&text[block.open.start..block.open.end], "{");
+        let [Stmt::Binding(b), Stmt::Assign(_)] = &block.body[..] else {
+            panic!("unexpected block: {:?}", block.body);
+        };
+        assert!(!b.mutable);
+        assert_eq!(show(&b.value), "($a + 1)");
+        let [Stmt::Binding(c), Stmt::Block(empty)] = &chain.branches[0].body[..] else {
+            panic!("unexpected branch: {:?}", chain.branches[0].body);
+        };
+        assert_eq!(c.name.name, "$c");
+        assert!(empty.body.is_empty());
+        let Some([Stmt::Binding(shadow)]) = chain.otherwise.as_deref() else {
+            panic!("unexpected else: {:?}", chain.otherwise);
+        };
+        assert_eq!(shadow.name.name, "$a");
+        assert!(!shadow.mutable);
+    }
+
+    #[test]
     fn long_else_if_chains() {
         let chain = "if $a == 1 {} else ".repeat(10_000);
         let text = format!("room r {{ on enter {{ {chain}{{}} }} }}");
@@ -1014,6 +1051,20 @@ mod tests {
             ("nesting is too deep".into(), "{")
         );
 
+        // So does each standalone block.
+        let blocks = |depth: usize| {
+            format!(
+                "room r {{ on enter {{ {}{} }} }}",
+                "{ var $b = 1; ".repeat(depth),
+                "}".repeat(depth)
+            )
+        };
+        parse_text(&blocks(MAX_NESTING - 1)).unwrap();
+        assert_eq!(
+            error_at(&blocks(MAX_NESTING)),
+            ("nesting is too deep".into(), "{")
+        );
+
         // Parentheses, `!` and blocks share the limit.
         let mixed = |depth: usize| {
             format!(
@@ -1037,6 +1088,7 @@ mod tests {
             format!("var $a = {}", "!".repeat(100_000)),
             format!("var $a = {}", "!(".repeat(50_000)),
             format!("room r {{ on enter {{ {}", "if $a {".repeat(100_000)),
+            format!("room r {{ on enter {{ {}", "{".repeat(100_000)),
             format!("room r {{ on enter {{ {}", "if ($a) {".repeat(100_000)),
         ] {
             assert_eq!(
@@ -1126,14 +1178,14 @@ mod tests {
                 "expected a statement or `}`, found end of file",
             ),
             (handler("else {}"), "`else` without `if`"),
+            (handler("var a = 1;"), "expected a variable name, found `a`"),
+            (handler("let $a;"), "expected `=`, found `;`"),
+            (handler("var $a = 1"), "expected `;`, found `}`"),
             (
-                handler("var $a = 1;"),
-                "variables cannot be declared in handlers yet",
+                "room r { on enter { { $a = 1; }".to_string(),
+                "expected a statement or `}`, found end of file",
             ),
-            (
-                handler("let $a = 1;"),
-                "variables cannot be declared in handlers yet",
-            ),
+            (handler("{ } else { }"), "`else` without `if`"),
             ("var $a = -1;".to_string(), "expected a value, found `-`"),
             (
                 "var $a = 1 - -1;".to_string(),
@@ -1179,8 +1231,12 @@ mod tests {
             ["every variable must be given a value when it is declared"]
         );
         assert_eq!(
-            notes(&handler("var $a = 1;")),
-            ["declare variables at the top level or directly in a room"]
+            notes(&handler("var a = 1;")),
+            ["variable names start with `$`, as in `$a`"]
+        );
+        assert_eq!(
+            notes(&handler("let $a;")),
+            ["every variable must be given a value when it is declared"]
         );
         assert_eq!(
             notes(&handler("else {}")),
