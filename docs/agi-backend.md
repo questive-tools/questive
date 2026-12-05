@@ -26,19 +26,31 @@ Logic messages are encrypted with the AGI key (`Avis Durgan`). The output contai
 
 ## Lowering
 
-Each room becomes a logic, numbered from 1 in declaration order. Logic 0 is the main logic, which the interpreter runs every cycle. It starts the game in `ego`'s starting room, lets the player quit with Alt+Z (see [Leaving a game](#leaving-a-game)), and runs the current room's logic:
+Each room becomes a logic, numbered from 1 in declaration order. Logic 0 is the main logic, which the interpreter runs every cycle. It starts the game in `ego`'s starting room, lets the player quit with Alt+Z (see [Leaving a game](#leaving-a-game)) and save, restore and restart with F5, F7 and F9 (see [Saving, restoring and restarting](#saving-restoring-and-restarting)), and runs the current room's logic:
 
 ```text
 if (!isset(f200)) {     // the first cycle of a new game
     set(f200);
     assignn(v10, 2);    // normal speed
     set.key(0, 44, c1); // Alt+Z sets controller 1
+    set.key(0, 63, c2); // F5
+    set.key(0, 65, c3); // F7
+    set.key(0, 67, c4); // F9
     set(f201);          // if ego has a view: place it when it is first drawn
     ...                 // initialize the global bindings
     new.room(START);    // ends this cycle
 }
 if (controller(c1)) {
     quit(0);            // asks the player first
+}
+if (controller(c2)) {
+    save.game();
+}
+if (controller(c3)) {
+    restore.game();
+}
+if (controller(c4)) {
+    restart.game();     // asks the player first
 }
 call.v(v0);             // v0 is the current room
 return();
@@ -164,6 +176,16 @@ The interpreter shows loop 0 of `ego`'s view whenever `ego` walks right. If the 
 
 Every game compiled for AGI can be left by pressing Alt+Z. The interpreter asks for confirmation ("Press ENTER to quit. Press ESC to keep playing." on 2.936), so a stray key press does not end the game. This is the AGI target's standard way out, like Sierra's own games, not a language feature: it needs no source code, and `quit()` still quits without asking. Logic 0 maps the key to a controller once per new game and tests it every cycle; while a message window is waiting for Enter, the key is not seen.
 
+## Saving, restoring and restarting
+
+Every game compiled for AGI can be saved with F5, restored with F7 and restarted with F9, as in Sierra's games, which bind the same keys with `set.key` (see [the design](DESIGN.md#saving-restoring-and-restarting)). Like Alt+Z, these need no source code. The interpreter provides the dialogs. On 2.936, saving asks for a directory, a slot and a description, and restoring for a directory and a slot; both then ask for confirmation. ScummVM shows its own save and load screens. Restarting asks for confirmation on both. Games do not yet set a game ID, so on 2.936 their saves are called `SG.1`, `SG.2` and so on (see #39).
+
+What each command does, from Sierra's recovered source (`RESTGAME.C`, `RESTART.C`, `RESTORE.C`, `MAIN.C` and `NEWROOM.C`):
+
+- Saving writes the variables, flags, animated objects, inventory and the script of resources loaded and pictures drawn since the last `new.room`, then carries on with the cycle.
+- Restoring reads them back, reloads the resources and redraws the picture and objects from the script, sets the restore flag, `f12`, and runs logic 0 again from the start in the same cycle. It does not call `new.room`, so the new room flag, `f5`, is not set. `f200` was saved set, so the new game block does not run either. Neither the bindings' initialization nor `on enter` runs again, and every global and room binding keeps its saved value. A saved game never has `f5` set: `new.room` clears the controllers and the interpreter clears `f5` at the end of the same cycle, so no key can save during it.
+- Restarting, once confirmed, clears the variables, flags and controllers, sets the restart flag, `f6`, and runs logic 0 again from the start. `f200` is clear, so the new game block initializes the global bindings and enters the starting room. Saved games are files, so they are kept.
+
 ## Message text
 
 M1 messages must be printable ASCII (U+0020 to U+007E), as the [design](DESIGN.md#source-encoding-and-text-repertoire) requires, and must not contain `%`. Other characters are source-located errors.
@@ -270,6 +292,17 @@ Bindings and expressions were checked with a test game, not part of the reposito
 - runs of two to five `!` on a boolean binding, and `!!` and `!!!` on comparisons. The compiler leaves at most one `!` marker (`0xFD`) on each test, since how Sierra's interpreter treats consecutive markers has not been established; they were not tested.
 
 Both showed only "ALL PASS". The room then divides by a variable holding 0: both showed `Questive runtime error: division by zero.`, and pressing Enter returned to DOS or closed ScummVM, without the message after the division.
+
+Saving, restoring and restarting were checked with a test game, not part of the repository, built from chapter 4's beach and cove, on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0. A global counts entries to the cove, and each room prints a message that depends on it. Each room also has a room binding whose value is checked in `on enter`. On both interpreters:
+
+- after a visit to the cove, the game was saved on the beach, and the cove was visited again, which showed "Cove: visit 2";
+- restoring showed the beach with `ego` where it was when saved, and no message: `on enter` did not run;
+- walking into the cove again showed "Cove: visit 2", not 3, so the global had its saved value;
+- restarting asked first, then showed the beach's new game message with `ego` at its starting position, and the cove then showed "Cove: visit 1";
+- the restore dialog still offered the save;
+- no room binding check failed.
+
+The test automation cannot deliver function keys to DOSBox-X (see [the investigation](research/agi-save-restore.md#physical-hardware)), so the run on 2.936 used a build that also bound Alt+S, Alt+R and Alt+T to the same commands, through controllers of their own. In an earlier build in which Alt+S and F5 set the same controller, 2.936 showed each save and restart dialog twice for one key press; the cause was not established. ScummVM was run with the generated game and F5, F7 and F9, using its option for Sierra's own save and restore dialogs so that the keyboard could drive them. With its default screens, F5 showed ScummVM's save screen.
 
 ### Physical hardware
 

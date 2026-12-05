@@ -11,6 +11,9 @@
 //!     set(f_started);
 //!     assignn(v10, 2);           // normal speed
 //!     set.key(0, 44, c_quit);    // Alt+Z
+//!     set.key(0, 63, c_save);    // F5
+//!     set.key(0, 65, c_restore); // F7
+//!     set.key(0, 67, c_restart); // F9
 //!     set(f_place_ego);          // if ego has a view
 //!     ...                        // initialize the global bindings
 //!     new.room(START_ROOM);      // ends this cycle
@@ -18,10 +21,24 @@
 //! if (controller(c_quit)) {
 //!     quit(0);                   // asks the player first
 //! }
+//! if (controller(c_save)) {
+//!     save.game();
+//! }
+//! if (controller(c_restore)) {
+//!     restore.game();            // runs logic 0 again if it restores
+//! }
+//! if (controller(c_restart)) {
+//!     restart.game();            // asks first; runs logic 0 again
+//! }
 //! call.v(v0);                    // run the current room's logic
 //! ...                            // if ego has a view: show it standing
 //! return();                      // while it is not moving (see below)
 //! ```
+//!
+//! Restoring a saved game runs logic 0 again from the start, with the saved
+//! values and without setting the new room flag, so neither the new game
+//! block nor a room's initialization and `on enter` run again. Restarting
+//! clears the flags, so the new game block runs again.
 //!
 //! A room logic runs its `on enter` handler when the interpreter's new room
 //! flag (f5) is set, which is during the first cycle in that room. Before
@@ -104,10 +121,19 @@ const STILL_FLAG: u8 = 202;
 const STANDING_CEL: u8 = 0;
 /// The animated object showing `ego`.
 const EGO: u8 = 0;
-/// Set when the player presses Alt+Z.
-const QUIT_CONTROLLER: u8 = 1;
-/// Alt+Z: no ASCII code, and the Z key's scan code.
-const QUIT_KEY: (u8, u8) = (0, 0x2C);
+/// The keys of the interpreter's standard interfaces, as Sierra's games
+/// bind them, each with the controller it sets and the command run when
+/// it is set. Each key has no ASCII code, and is given by its scan code.
+const KEYS: [((u8, u8), u8, Instr); 4] = [
+    // Alt+Z quits, asking the player first.
+    ((0, 0x2C), 1, Instr::Quit(0)),
+    // F5 saves.
+    ((0, 0x3F), 2, Instr::SaveGame),
+    // F7 restores.
+    ((0, 0x41), 3, Instr::RestoreGame),
+    // F9 restarts, asking the player first.
+    ((0, 0x43), 4, Instr::RestartGame),
+];
 /// A picture that fills the screen with black: `draw.pic` clears the
 /// screen to white, then the whole of it is filled.
 const BLACK_PICTURE: &[u8] = &[0xF0, 0x00, 0xF8, 0, 0, 0xFF];
@@ -271,8 +297,10 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     let mut new_game = vec![
         Instr::Set(STARTED_FLAG),
         Instr::AssignN(SPEED_VAR, NORMAL_SPEED),
-        Instr::SetKey(QUIT_KEY.0, QUIT_KEY.1, QUIT_CONTROLLER),
     ];
+    for ((ascii, scan), controller, _) in KEYS {
+        new_game.push(Instr::SetKey(ascii, scan, controller));
+    }
     if game.ego_view.is_some() {
         new_game.push(Instr::Set(PLACE_EGO_FLAG));
     }
@@ -280,11 +308,14 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     Code::new(&storage, None, &mut main_messages, &mut diagnostics)
         .initialize(&folded.globals, &mut new_game);
     new_game.push(Instr::NewRoom(start));
-    let mut main = vec![
-        Instr::If(Cond::Not(Box::new(Cond::IsSet(STARTED_FLAG))), new_game),
-        Instr::If(Cond::Controller(QUIT_CONTROLLER), vec![Instr::Quit(0)]),
-        Instr::CallV(ROOM_VAR),
-    ];
+    let mut main = vec![Instr::If(
+        Cond::Not(Box::new(Cond::IsSet(STARTED_FLAG))),
+        new_game,
+    )];
+    for (_, controller, command) in KEYS {
+        main.push(Instr::If(Cond::Controller(controller), vec![command]));
+    }
+    main.push(Instr::CallV(ROOM_VAR));
     if ego.is_some() {
         main.extend(standing());
     }
@@ -689,12 +720,18 @@ mod tests {
         assert_eq!(
             main,
             [
-                // A new game sets normal speed and Alt+Z to controller 1,
-                // and enters room 1.
-                0xFF, 0xFD, 0x07, 200, 0xFF, 11, 0, //
-                0x0C, 200, 0x03, 10, 2, 0x79, 0, 0x2C, 1, 0x12, 1, //
+                // A new game sets normal speed, binds Alt+Z, F5, F7 and F9
+                // to controllers 1 to 4, and enters room 1.
+                0xFF, 0xFD, 0x07, 200, 0xFF, 23, 0, //
+                0x0C, 200, 0x03, 10, 2, //
+                0x79, 0, 0x2C, 1, 0x79, 0, 0x3F, 2, 0x79, 0, 0x41, 3, 0x79, 0, 0x43, 4, //
+                0x12, 1, //
                 // Alt+Z quits, asking first.
                 0xFF, 0x0C, 1, 0xFF, 2, 0, 0x86, 0, //
+                // F5 saves, F7 restores and F9 restarts.
+                0xFF, 0x0C, 2, 0xFF, 1, 0, 0x7D, //
+                0xFF, 0x0C, 3, 0xFF, 1, 0, 0x7E, //
+                0xFF, 0x0C, 4, 0xFF, 1, 0, 0x80, //
                 0x17, 0, 0x00,
             ]
         );
@@ -745,16 +782,18 @@ mod tests {
         let logics = lowered(&game).unwrap().logics;
         let (main, _) = decode(&logics[0]);
         assert_eq!(
-            &main[..22],
+            &main[..34],
             [
-                0xFF, 0xFD, 0x07, 200, 0xFF, 13, 0, //
-                0x0C, 200, 0x03, 10, 2, 0x79, 0, 0x2C, 1, 0x0C, 201, 0x12, 2, //
+                0xFF, 0xFD, 0x07, 200, 0xFF, 25, 0, //
+                0x0C, 200, 0x03, 10, 2, //
+                0x79, 0, 0x2C, 1, 0x79, 0, 0x3F, 2, 0x79, 0, 0x41, 3, 0x79, 0, 0x43, 4, //
+                0x0C, 201, 0x12, 2, //
                 0xFF, 0x0C,
             ]
         );
         // After the room's logic, ego is shown standing while it is still.
         assert_eq!(
-            &main[28..],
+            &main[61..],
             [
                 0x17, 0, // call.v(v0)
                 0x27, 0, 201, 202, // get.posn(o0, v201, v202)
@@ -1109,7 +1148,7 @@ mod tests {
         let logics = lowered(&game).unwrap().logics;
         assert_eq!(logics.len(), 4);
         let (main, _) = decode(&logics[0]);
-        assert_eq!(&main[16..18], &[0x12, 3]);
+        assert_eq!(&main[28..30], &[0x12, 3]);
     }
 
     #[test]
