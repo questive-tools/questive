@@ -1,6 +1,6 @@
 # 5. The Turning Tide
 
-Until now, the island has been the same every time you came back. In this chapter it starts to remember. The game keeps track of the tide, which turns each time you come down to the cove, and of how often you have been on the beach, and each room describes what it finds.
+Until now, the island has been the same every time you came back. In this chapter it starts to remember. The game keeps track of the tide, which turns each time you come down to the cove, and of how often you have been on the beach, and each room describes what it finds. When the tide has turned far enough, a crab appears at the rock pool, the first thing on the island besides `ego` that moves.
 
 Target: AGI 2.
 
@@ -29,6 +29,15 @@ picture cove_picture {
 
 view ego_view {
     file = "art/ego.agv";
+}
+
+view crab_view {
+    file = "art/crab.agv";
+}
+
+// The crab in the rock pool. It is only shown when it is found.
+object crab {
+    view = crab_view;
 }
 
 // The tide goes round four stages: 0 is low, 1 rising, 2 high and 3
@@ -72,7 +81,8 @@ room cove {
 
         if $tide == 3 && !$found_crab {
             $found_crab = true;
-            print("Something moves in the rock pool: a small crab, which scuttles under a stone.");
+            crab.show(104, 128);
+            print("Something moves at the edge of the rock pool: a small crab, waving its claws.");
         }
 
         $tide = ($tide + 1) % $stages;
@@ -82,7 +92,7 @@ room cove {
 
 ## What's new
 
-Compared with chapter 4, the game declares bindings, which hold values, and its `on enter` handlers change them and test them.
+Compared with chapter 4, the game declares bindings, which hold values, and its `on enter` handlers change them and test them. It also declares a second object, the crab.
 
 ### Bindings
 
@@ -121,12 +131,20 @@ Conditions compare integers with `==` (equal), `!=` (not equal), `<`, `<=`, `>` 
 
 A boolean binding can be a condition on its own, as in `else if $pool_covered`.
 
+### Objects
+
+`ego` is not the only object. `crab` is declared with `object` too, with a view, `crab_view`, whose file holds the crab's drawings. Unlike `ego`, it has no `location`, `x` or `y`: it is nowhere until the game shows it.
+
+`crab.show(104, 128);` shows the crab in the room, with its left edge at column 104 and its bottom edge at row 128, on the sand at the edge of the rock pool. `show` is a method: it is called on the object named before the dot. The position must be known when the game is compiled, like `$stages`, and the whole crab must be on the screen there, or `qvc` reports an error.
+
+Once shown, the crab waves its claws on its own, over and over, and stays until you leave the room. It does not move from its place, and `ego` walks past it without bumping into it. Because `show` is in the `if` that finds the crab, the crab is only there on that one visit: on later visits, `$found_crab` is true, and the cove is empty.
+
 ## Saving, restoring and restarting
 
 Now that the game has something to remember, it is worth saving. Every game compiled for AGI has the keys of Sierra's own games, with no code needed:
 
 - **F5** saves the game. The interpreter asks where to save it and for a description.
-- **F7** restores a saved game. Everything is as it was when you saved: the room, where `ego` stood and every binding, global and room alike. Restoring does not start the room again, so its `on enter` does not run.
+- **F7** restores a saved game. Everything is as it was when you saved: the room, where `ego` stood, every binding, global and room alike, and the crab, if it was there. Restoring does not start the room again, so its `on enter` does not run.
 - **F9** restarts the game, after asking first. Every global binding gets its starting value again, and you are back on the beach. Your saved games are kept.
 
 With Sierra's original interpreter, give each game its own save directory when F5 asks for one. Questive games do not yet have names of their own for their save files, so they all use `SG.1`, `SG.2` and so on, and a game could find, and try to restore, another game's saves, including another chapter's (see [#39](https://github.com/questive-tools/questive/issues/39)). ScummVM, started as in [Play it](#play-it), calls the saves `agi-fanmade.001` and so on whatever the game, so give each game its own directory there too, by creating one and naming it with `--savepath`, as in `scummvm --savepath=island-saves -p island agi-fanmade`.
@@ -140,7 +158,7 @@ cd docs/tutorial/05-the-turning-tide
 qvc island.qv -o island
 ```
 
-[`art`](art) holds chapter 4's pictures and view, with their scripts, unchanged.
+[`art`](art) holds chapter 4's pictures and view, with their scripts, unchanged, and the crab's view, `crab.agv`, which [`crab.py`](art/crab.py) generates. Run `python3 art/crab.py --preview crab.png` to see its poses.
 
 ## Play it
 
@@ -156,7 +174,7 @@ or copy the interpreter files of an AGI 2 game you own into `island` and run `SI
 
 The beach appears as in chapter 4, with its message. Walk `ego` right, off the edge, into the cove: the tide is out. Walk back to the beach, and its message has changed, because you have been there before.
 
-Each time you go back to the cove, the tide has moved on: coming in, then high, with the rock pool covered, then going out. When it is going out for the first time, you find the crab. Then the tide is out again, and round it goes, but the crab only appears once: `$found_crab` remembers.
+Each time you go back to the cove, the tide has moved on: coming in, then high, with the rock pool covered, then going out. When it is going out for the first time, you find the crab, waving its claws at the edge of the rock pool. Walk `ego` past it. Then the tide is out again, and round it goes, but the crab only appears once: `$found_crab` remembers.
 
 Press F5 on the beach and save the game. Visit the cove, come back, and press F7 to restore it: the next visit to the cove shows the tide you saved, not the one after. Press F9 and Enter to restart, and the beach greets you as on your first visit.
 
@@ -168,14 +186,14 @@ Only a `var` binding can be assigned. Declare the tide with `let` instead, as `l
 
 ```text
 error: cannot assign to `$tide`
-  --> island.qv:67:9
+  --> island.qv:77:9
    |
-67 |         $tide = ($tide + 1) % $stages;
+77 |         $tide = ($tide + 1) % $stages;
    |         ^^^^^
 note: it is declared with `let`, so it is immutable
-  --> island.qv:26:1
+  --> island.qv:35:1
    |
-26 | let $tide = 0;
+35 | let $tide = 0;
    | ^^^
   = note: declare it with `var` to be able to assign to it
 ```
