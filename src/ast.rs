@@ -78,6 +78,8 @@ pub struct Handler {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stmt {
     Call(Call),
+    /// `OBJECT.METHOD(ARGUMENT, ...);`
+    Method(MethodCall),
     Assign(Assign),
     If(If),
     /// A `var` or `let` declaration in a block.
@@ -132,6 +134,16 @@ pub struct Call {
     pub callee: Ident,
     pub args: Vec<Expr>,
     /// From the function name to the closing parenthesis.
+    pub span: Span,
+}
+
+/// A call to a method of a named object, as a statement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MethodCall {
+    pub receiver: Ident,
+    pub method: Ident,
+    pub args: Vec<Expr>,
+    /// From the receiver to the closing parenthesis.
     pub span: Span,
 }
 

@@ -85,6 +85,11 @@ pub struct Checked {
     /// whenever an object walks right, since only loop 0 is ever selected
     /// for that.
     pub loop_0_widths: (u8, u8),
+    /// The width of the widest cel of loop 0, and the height of the
+    /// tallest, which an object cycling through loop 0 may show.
+    pub loop_0_size: (u8, u8),
+    /// The number of cels in loop 0.
+    pub loop_0_cels: u8,
 }
 
 /// Checks that a view file is a valid AGI view that fits in a resource,
@@ -94,6 +99,8 @@ pub fn check(view: &Resource) -> Result<Checked, Diagnostic> {
     Ok(Checked {
         first_cel: first_cel_size(&view.data),
         loop_0_widths: loop_0_widths(&view.data),
+        loop_0_size: loop_0_size(&view.data),
+        loop_0_cels: loop_0_cels(&view.data),
     })
 }
 
@@ -181,6 +188,24 @@ fn loop_0_widths(data: &[u8]) -> (u8, u8) {
         .map(|cel| data[first_loop + word(first_loop + 1 + 2 * cel)]);
     let narrowest = widths.clone().min().expect("a valid loop has cels");
     (narrowest, widths.max().expect("a valid loop has cels"))
+}
+
+/// The width of the widest cel of loop 0 of a valid view, and the height
+/// of the tallest.
+fn loop_0_size(data: &[u8]) -> (u8, u8) {
+    let word = |at: usize| usize::from(u16::from_le_bytes([data[at], data[at + 1]]));
+    let first_loop = word(HEADER_LEN);
+    (0..usize::from(data[first_loop]))
+        .map(|cel| first_loop + word(first_loop + 1 + 2 * cel))
+        .fold((0, 0), |(width, height), cel| {
+            (width.max(data[cel]), height.max(data[cel + 1]))
+        })
+}
+
+/// The number of cels in loop 0 of a valid view.
+fn loop_0_cels(data: &[u8]) -> u8 {
+    let word = |at: usize| usize::from(u16::from_le_bytes([data[at], data[at + 1]]));
+    data[word(HEADER_LEN)]
 }
 
 /// Validates a raw AGI view, simulating mirrored cels within `limits`.
@@ -1205,7 +1230,9 @@ mod tests {
             check(&resource(&MINIMAL)),
             Ok(Checked {
                 first_cel: (1, 1),
-                loop_0_widths: (1, 1)
+                loop_0_widths: (1, 1),
+                loop_0_size: (1, 1),
+                loop_0_cels: 1,
             })
         );
         // The widths are of loop 0's cels only.
@@ -1223,6 +1250,10 @@ mod tests {
         let checked = check(&resource(&data)).unwrap();
         assert_eq!(checked.first_cel, (2, 1));
         assert_eq!(checked.loop_0_widths, (1, 5));
+        // The widest and the tallest cels of loop 0, which need not be the
+        // same cel, and not loop 1's wider one.
+        assert_eq!(checked.loop_0_size, (5, 2));
+        assert_eq!(checked.loop_0_cels, 3);
         assert_eq!(
             notes(&MINIMAL[..14]),
             ["at byte offset 14 (0xE): cel 0 of loop 0 runs past the end of the file"]

@@ -15,11 +15,12 @@ use std::collections::HashMap;
 use std::io;
 
 use crate::ast::{
-    self, Call, Expr, Ident, Item, ObjectDecl, Program, Property, ResourceDecl, RoomDecl,
+    self, Call, Expr, Ident, Item, MethodCall, ObjectDecl, Program, Property, ResourceDecl,
+    RoomDecl,
 };
 use crate::diagnostic::Diagnostic;
 use crate::game::{
-    Branch, Coordinate, Direction, Exit, Game, Position, Resource, Room, Stmt, Type,
+    Branch, Coordinate, Direction, Exit, Game, Object, Position, Resource, Room, Stmt, Type,
 };
 use crate::source::Span;
 use scope::Scope;
@@ -58,6 +59,15 @@ impl Kind {
 
 type Names<'a> = HashMap<&'a str, (Kind, Span)>;
 
+/// What statements need to know about the world's declarations.
+struct World<'a> {
+    names: &'a Names<'a>,
+    /// The objects other than `ego` by name: each one's index in
+    /// [`Game::objects`], or `None` for one whose declaration has an error,
+    /// which has been reported.
+    objects: HashMap<&'a str, Option<usize>>,
+}
+
 /// Reads a resource file, given its path as written in the source. The
 /// caller resolves the path, which has already been checked to be a plain
 /// relative path using `/` separators.
@@ -89,19 +99,24 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
     }
 
     let mut ego = None;
+    let mut objects = Vec::new();
+    let mut world = World {
+        names: &names,
+        objects: HashMap::new(),
+    };
     for item in &program.items {
         let Item::Object(object) = item else { continue };
         if object.name.name == "ego" {
             ego.get_or_insert(object);
-        } else {
-            diagnostics.push(
-                Diagnostic::error(format!(
-                    "object `{}` is not supported yet",
-                    object.name.name
-                ))
-                .with_span(object.name.span)
-                .with_note("only the `ego` object is supported so far"),
-            );
+        } else if !world.objects.contains_key(object.name.name.as_str()) {
+            // A repeated name has been reported; the first declaration is
+            // the object.
+            let checked = check_object(object, &names, &mut views, &mut diagnostics);
+            let index = checked.map(|checked| {
+                objects.push(checked);
+                objects.len() - 1
+            });
+            world.objects.insert(&object.name.name, index);
         }
     }
     let ego = match ego {
@@ -213,7 +228,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                     continue;
                 }
                 first_enter = Some(handler_span);
-                on_enter = block(&handler.body, &mut scope, &mut diagnostics).0;
+                on_enter = block(&handler.body, &mut scope, &world, &mut diagnostics).0;
             }
             let locals = scope.room_locals();
             Room {
@@ -286,6 +301,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
             ego_view: ego.view,
             ego_position: ego.position,
             globals,
+            objects,
         }),
         diagnostics,
     )
@@ -396,6 +412,55 @@ fn resolve<'a>(
         Expr::Str { span, .. } => Err(wrong_kind(*span).with_label("this is a string literal")),
         Expr::Int { span, .. } => Err(wrong_kind(*span).with_label("this is an integer literal")),
         other => Err(wrong_kind(other.span())),
+    }
+}
+
+/// Checks an object other than `ego`, whose only property, for now, is its
+/// required `view`, which is marked as used.
+fn check_object(
+    object: &ObjectDecl,
+    names: &Names,
+    views: &mut Resources,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Object> {
+    let mut view: Option<&Property> = None;
+    for property in &object.properties {
+        if property.name.name != "view" {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "property `{}` is not supported yet",
+                    property.name.name
+                ))
+                .with_span(property.name.span)
+                .with_note("only `view` is supported on objects other than `ego` so far"),
+            );
+        } else if let Some(first) = view {
+            diagnostics.push(repeated(property, first));
+        } else {
+            view = Some(property);
+        }
+    }
+    let Some(view) = view else {
+        diagnostics.push(
+            Diagnostic::error(format!("object `{}` has no `view`", object.name.name))
+                .with_span(object.name.span)
+                .with_note(
+                    "an object other than `ego` must have a `view` for now: the view its \
+                     `show` method displays",
+                ),
+        );
+        return None;
+    };
+    match resolve(&view.value, "view", Kind::View, names) {
+        Ok(name) => Some(Object {
+            name: object.name.name.clone(),
+            span: object.name.span,
+            view: views.use_name(name),
+        }),
+        Err(diagnostic) => {
+            diagnostics.push(diagnostic);
+            None
+        }
     }
 }
 
@@ -623,13 +688,14 @@ fn path_problem(path: &str) -> Option<Diagnostic> {
 fn block<'a>(
     body: &'a [ast::Stmt],
     scope: &mut Scope<'a>,
+    world: &World,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> (Vec<Stmt>, bool) {
     scope.enter_block(body);
     let mut checked = Vec::new();
     let mut ok = true;
     for stmt in body {
-        match statement(stmt, scope, diagnostics) {
+        match statement(stmt, scope, world, diagnostics) {
             Some(stmt) => checked.push(stmt),
             None => ok = false,
         }
@@ -643,11 +709,12 @@ fn block<'a>(
 fn statement<'a>(
     stmt: &'a ast::Stmt,
     scope: &mut Scope<'a>,
+    world: &World,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Stmt> {
     match stmt {
         ast::Stmt::Block(inner) => {
-            let (body, ok) = block(&inner.body, scope, diagnostics);
+            let (body, ok) = block(&inner.body, scope, world, diagnostics);
             ok.then_some(Stmt::Block { body })
         }
         ast::Stmt::Binding(binding) => {
@@ -655,6 +722,7 @@ fn statement<'a>(
             Some(Stmt::Declare { local, value })
         }
         ast::Stmt::Call(call) => call_statement(call, diagnostics),
+        ast::Stmt::Method(call) => method_statement(call, scope, world, diagnostics),
         ast::Stmt::Assign(assign) => {
             let (var, value) = scope.assign(assign, diagnostics)?;
             Some(Stmt::Assign {
@@ -676,7 +744,7 @@ fn statement<'a>(
                      as in `$count != 0`",
                     diagnostics,
                 );
-                let (body, body_ok) = block(&branch.body, scope, diagnostics);
+                let (body, body_ok) = block(&branch.body, scope, world, diagnostics);
                 ok &= body_ok;
                 if let Some(condition) = condition {
                     branches.push(Branch { condition, body });
@@ -684,7 +752,7 @@ fn statement<'a>(
             }
             let otherwise = match &chain.otherwise {
                 Some(body) => {
-                    let (body, body_ok) = block(body, scope, diagnostics);
+                    let (body, body_ok) = block(body, scope, world, diagnostics);
                     ok &= body_ok;
                     body
                 }
@@ -740,6 +808,81 @@ fn call_statement(call: &Call, diagnostics: &mut Vec<Diagnostic>) -> Option<Stmt
         }
         _ => Some(Stmt::Quit { span: call.span }),
     }
+}
+
+/// Checks a method call. The only method so far is `show`, on objects
+/// other than `ego`.
+fn method_statement(
+    call: &MethodCall,
+    scope: &Scope,
+    world: &World,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Stmt> {
+    let method = call.method.name.as_str();
+    if method != "show" {
+        diagnostics.push(
+            Diagnostic::error(format!("cannot find method `{method}`"))
+                .with_span(call.method.span)
+                .with_note("the only method so far is `show`, on objects other than `ego`"),
+        );
+        return None;
+    }
+    let receiver = &call.receiver;
+    let object = match world.names.get(receiver.name.as_str()) {
+        Some(&(Kind::Object, _)) if receiver.name == "ego" => {
+            diagnostics.push(
+                Diagnostic::error("`show` cannot be called on `ego`")
+                    .with_span(receiver.span)
+                    .with_note("`ego` is shown by the target, wherever the player is"),
+            );
+            return None;
+        }
+        Some(&(Kind::Object, _)) => world.objects[receiver.name.as_str()],
+        Some(&(kind, declared)) => {
+            diagnostics.push(
+                Diagnostic::error("a method can only be called on an object")
+                    .with_span(receiver.span)
+                    .with_label(format!(
+                        "`{}` is {} {}",
+                        receiver.name,
+                        kind.article(),
+                        kind.noun()
+                    ))
+                    .with_note_at(declared, "declared here"),
+            );
+            return None;
+        }
+        None => {
+            diagnostics.push(
+                Diagnostic::error(format!("cannot find object `{}`", receiver.name))
+                    .with_span(receiver.span),
+            );
+            return None;
+        }
+    };
+    if call.args.len() != 2 {
+        let given = call.args.len();
+        diagnostics.push(
+            Diagnostic::error(format!(
+                "`show` takes 2 arguments but {given} {} given",
+                if given == 1 { "was" } else { "were" },
+            ))
+            .with_span(call.span)
+            .with_note(
+                "they are the column of the object's left edge and the row of its bottom edge",
+            ),
+        );
+        return None;
+    }
+    let why = "`show` takes the column of the object's left edge and the row of its bottom edge";
+    let x = scope.expect(&call.args[0], Type::Int, why, diagnostics);
+    let y = scope.expect(&call.args[1], Type::Int, why, diagnostics);
+    Some(Stmt::Show {
+        object: object?,
+        x: x?,
+        y: y?,
+        span: call.span,
+    })
 }
 
 #[cfg(test)]
@@ -1283,7 +1426,7 @@ mod tests {
         );
         assert_eq!(
             messages("object ego { location = r; } object key {} room r {}"),
-            ["object `key` is not supported yet"]
+            ["object `key` has no `view`"]
         );
     }
 
@@ -1802,6 +1945,10 @@ mod tests {
                         out.push(*var);
                     }
                     Stmt::Declare { value, .. } => expr(value, out),
+                    Stmt::Show { x, y, .. } => {
+                        expr(x, out);
+                        expr(y, out);
+                    }
                     Stmt::Block { body } => stmts(body, out),
                     Stmt::If {
                         branches,
@@ -2037,6 +2184,159 @@ mod tests {
         .unwrap();
     }
 
+    /// A game with a view `v`, the objects `crab` and `gull` shown with
+    /// it, `items` at the top level and `room` inside its room.
+    fn with_objects(items: &str, room: &str) -> String {
+        game(
+            &format!(
+                "view v {{ file = \"v.agv\"; }} object crab {{ view = v; }} \
+                 object gull {{ view = v; }} {items}"
+            ),
+            room,
+        )
+    }
+
+    #[test]
+    fn decorative_objects() {
+        use crate::game::Expr;
+        let text = with_objects(
+            "let $top = 4;",
+            "on enter { crab.show(1, 2); if true { gull.show($top * 2, 3); } }",
+        );
+        let checked = check_text(&text).unwrap();
+        let names: Vec<(&str, &str, usize)> = checked
+            .objects
+            .iter()
+            .map(|o| (o.name.as_str(), &text[o.span.start..o.span.end], o.view))
+            .collect();
+        assert_eq!(names, [("crab", "crab", 0), ("gull", "gull", 0)]);
+        assert!(checked.views[0].used);
+        let [
+            Stmt::Show {
+                object: 0,
+                x,
+                y,
+                span,
+            },
+            Stmt::If { branches, .. },
+        ] = &checked.rooms[0].on_enter[..]
+        else {
+            panic!("unexpected statements: {:?}", checked.rooms[0].on_enter);
+        };
+        assert!(matches!(x, Expr::Int { digits, .. } if digits == "1"));
+        assert!(matches!(y, Expr::Int { digits, .. } if digits == "2"));
+        assert_eq!(&text[span.start..span.end], "crab.show(1, 2)");
+        // Coordinates are integer expressions, folded later.
+        let [Stmt::Show { object: 1, x, .. }] = &branches[0].body[..] else {
+            panic!("unexpected branch: {:?}", branches[0].body);
+        };
+        assert!(matches!(x, Expr::Binary { .. }));
+    }
+
+    #[test]
+    fn object_declaration_errors() {
+        let declared = |object: &str| {
+            explain(&game(
+                &format!("view v {{ file = \"v.agv\"; }} {object}"),
+                "",
+            ))
+            .into_iter()
+            .map(|(message, at, notes)| (message, at.to_string(), notes))
+            .collect::<Vec<_>>()
+        };
+        let not_yet = |name: &str| {
+            (
+                format!("property `{name}` is not supported yet"),
+                name.to_string(),
+                vec!["only `view` is supported on objects other than `ego` so far".to_string()],
+            )
+        };
+        assert_eq!(
+            declared("object crab { }"),
+            [(
+                "object `crab` has no `view`".to_string(),
+                "crab".to_string(),
+                vec![
+                    "an object other than `ego` must have a `view` for now: the view its \
+                     `show` method displays"
+                        .to_string()
+                ]
+            )]
+        );
+        assert_eq!(
+            declared("object crab { view = v; location = r; x = 1; }"),
+            [not_yet("location"), not_yet("x")]
+        );
+        assert_eq!(
+            declared("object crab { view = v; view = v; }"),
+            [(
+                "`view` is set more than once".to_string(),
+                "view".to_string(),
+                vec!["first set here".to_string()]
+            )]
+        );
+        assert_eq!(
+            declared("object crab { view = r; }")[0].0,
+            "`view` must name a view"
+        );
+    }
+
+    #[test]
+    fn method_errors() {
+        let explained = |room: &str| -> Vec<(String, String)> {
+            let text = with_objects("", room);
+            explain(&text)
+                .into_iter()
+                .map(|(message, at, _)| (message, at.to_string()))
+                .collect()
+        };
+        let one = |message: &str, at: &str| vec![(message.to_string(), at.to_string())];
+        assert_eq!(
+            explained("on enter { crab.wave(); }"),
+            one("cannot find method `wave`", "wave")
+        );
+        assert_eq!(
+            explained("on enter { ego.show(1, 2); }"),
+            one("`show` cannot be called on `ego`", "ego")
+        );
+        assert_eq!(
+            explained("on enter { r.show(1, 2); }"),
+            one("a method can only be called on an object", "r")
+        );
+        assert_eq!(
+            explained("on enter { v.show(1, 2); }"),
+            one("a method can only be called on an object", "v")
+        );
+        assert_eq!(
+            explained("on enter { nobody.show(1, 2); }"),
+            one("cannot find object `nobody`", "nobody")
+        );
+        assert_eq!(
+            explained("on enter { crab.show(1); }"),
+            one("`show` takes 2 arguments but 1 was given", "crab.show(1)")
+        );
+        assert_eq!(
+            explained("on enter { crab.show(true, $nope); }"),
+            [
+                (
+                    "expected an integer, found a boolean".to_string(),
+                    "true".to_string()
+                ),
+                (
+                    "cannot find variable `$nope`".to_string(),
+                    "$nope".to_string()
+                ),
+            ]
+        );
+        // An object whose declaration has an error is not reported again
+        // where it is shown.
+        let text = game(
+            "view v { file = \"v.agv\"; } object crab { }",
+            "on enter { crab.show(1, 2); }",
+        );
+        assert_eq!(messages(&text), ["object `crab` has no `view`"]);
+    }
+
     #[test]
     fn type_errors() {
         let handler = |body: &str| {
@@ -2178,7 +2478,7 @@ mod tests {
         assert_eq!(
             messages("object key {} room r { on exit { f(); } on enter { g(); } }"),
             [
-                "object `key` is not supported yet",
+                "object `key` has no `view`",
                 "no `ego` object is declared",
                 "unknown event `exit`",
                 "cannot find function `g`",

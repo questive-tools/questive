@@ -45,6 +45,7 @@
 //! if (!isset(f_done)) { ... }    // else
 //! ```
 
+use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
 use crate::diagnostic::Diagnostic;
@@ -232,6 +233,9 @@ pub struct Code<'a> {
     /// The slot of each of the room's local bindings that has one, set when
     /// its declaration is generated.
     locals: Vec<Option<Slot>>,
+    /// The objects shown by this logic's code, by index into the game's
+    /// objects, which its room sets up when it is entered.
+    shown: BTreeSet<usize>,
     /// Whether a local binding in scope did not fit. No code is output
     /// after an error, so the statements that could use it, up to the end
     /// of its block, are only checked, which avoids errors caused by the
@@ -263,6 +267,7 @@ impl<'a> Code<'a> {
             room,
             pools,
             locals,
+            shown: BTreeSet::new(),
             out_of_storage: false,
             messages,
             diagnostics,
@@ -338,7 +343,24 @@ impl<'a> Code<'a> {
             } => self.statement(|code, out| code.if_chain(branches, otherwise, out), out),
             Stmt::Block { body } => self.stmts(body, out),
             Stmt::Declare { local, value } => self.declare(*local, value, out),
+            Stmt::Show { object, x, y, .. } => {
+                // `position` needs the object not to be drawn, and `erase`
+                // and `draw` leave its cel alone, so it keeps its phase.
+                let number = object_number(*object);
+                self.shown.insert(*object);
+                out.extend([
+                    Instr::Erase(number),
+                    Instr::Position(number, coordinate(x), coordinate(y)),
+                    Instr::Draw(number),
+                ]);
+            }
         }
+    }
+
+    /// The objects this logic's code shows, by index into the game's
+    /// objects, in order.
+    pub fn shown(&self) -> &BTreeSet<usize> {
+        &self.shown
     }
 
     /// Takes a slot for a local binding, which keeps it until the end of
@@ -541,7 +563,10 @@ impl<'a> Code<'a> {
                     self.check_messages(otherwise);
                 }
                 Stmt::Block { body } => self.check_messages(body),
-                Stmt::Quit { .. } | Stmt::Assign { .. } | Stmt::Declare { .. } => {}
+                Stmt::Quit { .. }
+                | Stmt::Assign { .. }
+                | Stmt::Declare { .. }
+                | Stmt::Show { .. } => {}
             }
         }
     }
@@ -779,6 +804,21 @@ impl<'a> Code<'a> {
             self.diagnostics.push(too_complex(span, "flags"));
         }
         flag
+    }
+}
+
+/// The AGI animated object showing the game's object `index`: `ego` is
+/// object 0, and the others follow in declaration order.
+pub fn object_number(index: usize) -> u8 {
+    u8::try_from(index + 1).expect("object count checked")
+}
+
+/// A coordinate given to `show`, which folding has made a literal, and
+/// lowering has checked.
+fn coordinate(expr: &Expr) -> u8 {
+    match expr {
+        Expr::Int { digits, .. } => digits.parse().expect("coordinates are checked"),
+        _ => unreachable!("coordinates are known"),
     }
 }
 

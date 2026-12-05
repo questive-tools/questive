@@ -27,6 +27,8 @@ pub enum TokenKind {
     Eq,
     Colon,
     Comma,
+    /// `.`, between an object and a method.
+    Dot,
     Plus,
     Minus,
     Star,
@@ -159,6 +161,7 @@ pub fn lex(file: &SourceFile) -> Result<Vec<Token>, Diagnostic> {
             ';' => tokens.push(punct(TokenKind::Semi)),
             ':' => tokens.push(punct(TokenKind::Colon)),
             ',' => tokens.push(punct(TokenKind::Comma)),
+            '.' => tokens.push(punct(TokenKind::Dot)),
             '"' => {
                 let end = string_end(start, &mut chars)?;
                 tokens.push(Token {
@@ -288,6 +291,12 @@ mod tests {
             ]
         );
         assert_eq!(kinds("ego:x=,"), [Ident, Colon, Ident, Eq, Comma, Eof]);
+        assert_eq!(
+            kinds("crab.show(1, 2);"),
+            [
+                Ident, Dot, Ident, LParen, Int, Comma, Int, RParen, Semi, Eof
+            ]
+        );
         assert_eq!(kinds("x = 80;"), [Ident, Eq, Int, Semi, Eof]);
     }
 

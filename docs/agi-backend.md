@@ -102,7 +102,7 @@ An error points at the `file` string and gives the byte offset of the problem. I
 
 ## Views
 
-A view file is a raw, uncompressed AGI view, as described in [Picture and view resources](DESIGN.md#picture-and-view-resources). Only `ego` can have a view so far. Its view is numbered 0 and packaged unchanged; a view that nothing uses is still read and validated, but left out, with a warning. How `ego` is shown is described in [Ego](#ego).
+A view file is a raw, uncompressed AGI view, as described in [Picture and view resources](DESIGN.md#picture-and-view-resources). `ego` and the other objects can have views. Each view used is numbered from 0 in declaration order and packaged unchanged; a view that nothing uses is still read and validated, but left out, with a warning. How `ego` is shown is described in [Ego](#ego), and the other objects in [Objects](#objects).
 
 Every view is validated strictly, following the [import contract](research/agi-resource-import.md#proposed-import-contract):
 
@@ -161,6 +161,34 @@ Either error points at the coordinate's literal and gives its valid range. A lit
 An `ego` without a view may still have a starting position. Nothing is drawn, and what an invisible, positioned `ego` means at run time is left open, but the position must still be on the picture: `x` from 0 to 159 and `y` from 0 to 167. The cel and horizon checks need a view, and are skipped if `ego`'s view is invalid, as that is reported on its own.
 
 `qvc` validates each view once. Lowering uses the first cel's size found while validating it, and does not read an invalid view.
+
+## Objects
+
+An object other than `ego` (see [Decorative animated objects](DESIGN.md#decorative-animated-objects)) is an animated object of its own, numbered from 1 in declaration order, after `ego`. The generated `OBJECT` file gives the interpreter 16 animated objects, so a 16th object other than `ego` is an error. Each view used by `ego` or another object is numbered from 0 in declaration order.
+
+A room logic sets up every object its `on enter` may show, right after drawing the picture and `ego` and before the handler runs:
+
+```text
+animate.obj(oN);
+load.view(VIEW);
+set.view(oN, VIEW);
+set.cel(oN, PHASE);        // N modulo the number of cels in loop 0
+ignore.objs(oN);
+ignore.horizon(oN);
+```
+
+`OBJECT.show(X, Y)` is then `erase(oN); position(oN, X, Y); draw(oN);`. `position` needs the object not to be drawn. `erase` does nothing if it is not drawn, and `draw` does nothing if it already is (`Erase` and `DrawObj` in Sierra's `DRAW.C`), so the same three commands show an object the first time and move it after that. Neither changes the object's cel. Setting the phase once on entry, rather than in `show`, is what lets a repeated `show` keep it, since AGI logic cannot test whether an object is drawn. An object is only set up if the handler's code can show it: one shown only in a branch that can never run is not.
+
+`animate.obj` gives the object normal cycling, through the cels of its loop, every interpreter cycle. It does nothing for an object that is already animated, and otherwise resets the object's control bits (`AnimateObj` in `ANIMATE.C`), so the other settings come after it. `set.view` keeps the object's loop and cel when they are valid for the new view (`SetView` and `_SetLoop` in `VIEW.C`), and an object other than `ego` never moves, so its loop stays 0.
+
+- An object with `ignore.objs` neither collides with other objects nor stops them (`Collide` in `COLLIDE.C`), so `ego` walks through it.
+- Without `ignore.horizon`, `FindPosn` (in `FINDPOSN.C`) moves an object below the horizon when it is drawn. With it, an object can be in the sky.
+- An object's priority comes from the band its bottom row is in, as for `ego`, so `ego` passes in front of an object it is lower on the screen than, and behind one it is higher than.
+- Only the object's bottom row is checked against the picture's control lines (`CanBHere` in `CMOBJSBR.ASM`). A priority 0 block line, which the tutorial's pictures use, stops every object whose priority is not 15. `ignore.blocks` only affects priority 1 lines, so it is not used. An object whose bottom row touches a block line is moved to a nearby position when it is drawn, along the spiral described in [Ego](#ego). `qvc` does not check positions against the picture.
+- `qvc` checks that the object is on the screen at its position whatever cel of loop 0 it shows: `X` is at most 160 minus the width of the widest cel, and `Y` is at least the height of the tallest cel minus 1 and at most 167.
+- Objects never set the variable that records `ego` reaching an edge, so they never take exits.
+
+`new.room` unanimates and erases every object, so each entry starts with none shown. Saving records the object table and the script buffer, and restoring reads them back, reloads the views the script lists and redraws the objects that were drawn, without running any logic. A restored scene shows the same objects, still cycling. The script buffer holds 50 entries by default, and `load.view` adds one only the first time a view is loaded in a room.
 
 ## Moving between rooms
 
@@ -317,6 +345,17 @@ Local bindings were checked the same way, with another test game on 2.936 under 
 Chapter 5's game (`docs/tutorial/05-the-turning-tide`), the first tutorial game with bindings and conditionals, was run on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, walking `ego` between the beach and the cove five times. On both, the beach showed its first message and then the returning one, and the cove showed the tide out, coming in, high and going out in turn, then out again. The crab's message appeared after the going-out message on the fourth visit, and not on the fifth.
 
 Chapter 6's game (`docs/tutorial/06-out-of-sight`), the first tutorial game with local bindings, a standalone block and shadowing, was run the same way on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, walking `ego` between the beach and the cove five times. On both, the beach's gull message went from a few gulls to crowded ledges, then a headland white with gulls at high tide on the third visit, crowded again on the fourth and white on the fifth. The cove's showed one gull drifting over the cliff, then gulls gliding over it on the next three visits, and a noisy cloud on the fifth. The tide and the crab were as in chapter 5.
+
+Decorative objects were checked with a test game, not part of the repository, on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0. Its view had three cels of different colours. On the beach, two objects were shown in the sky, above the horizon, and a third was shown in the sky and then shown again on the sand, which `ego` walked along. On both interpreters:
+- the sky objects appeared above the horizon;
+- the third object appeared only on the sand, with nothing left in the sky;
+- the three objects always showed three different cels;
+- `ego` walked through the object on the sand without stopping;
+- the cove showed none of them, and they were back on returning to the beach;
+- restoring a game saved on the beach brought the scene back with the objects cycling, after `ego` had walked off;
+- after a restart, the objects were set up again.
+
+On 2.936, the test used a build that also bound Alt+S, Alt+R and Alt+T, as described above.
 
 ### Physical hardware
 

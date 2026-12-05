@@ -2,8 +2,9 @@
 //!
 //! Each room becomes a logic, numbered from 1 in declaration order. Each
 //! picture that a room uses is numbered from 0 in declaration order, and so
-//! is `ego`'s view; unused pictures and views are left out. `ego` is
-//! animated object 0. Logic 0 is the main logic, which the interpreter runs
+//! is each view used by `ego` or another object; unused pictures and views
+//! are left out. `ego` is animated object 0, and the other objects follow in
+//! declaration order. Logic 0 is the main logic, which the interpreter runs
 //! every cycle:
 //!
 //! ```text
@@ -67,8 +68,14 @@
 //!     }
 //!     draw(o0);
 //!     show.pic();                // if a picture was drawn
-//!     ...
-//! }
+//!     animate.obj(oN);           // for each object shown in on enter
+//!     load.view(VIEW);
+//!     set.view(oN, VIEW);
+//!     set.cel(oN, PHASE);        // N modulo the cels of loop 0
+//!     ignore.objs(oN);           // never stops ego
+//!     ignore.horizon(oN);        // may be in the sky
+//!     ...                        // on enter, where OBJECT.show(X, Y) is
+//! }                              // erase(oN); position(oN, X, Y); draw(oN);
 //! if (equaln(v2, EDGE)) {        // for each exit: ego walked into its edge
 //!     new.room(ROOM);            // puts ego at the opposite edge
 //! }
@@ -77,7 +84,7 @@
 
 use crate::diagnostic::Diagnostic;
 use crate::fold;
-use crate::game::{Direction, Game, Position};
+use crate::game::{Direction, Expr, Game, Position, Stmt};
 use crate::source::Span;
 
 use super::code::{self, Code};
@@ -139,6 +146,10 @@ const KEYS: [((u8, u8), u8, Instr); 4] = [
 const BLACK_PICTURE: &[u8] = &[0xF0, 0x00, 0xF8, 0, 0, 0xFF];
 /// The width and height of the AGI picture.
 const SCREEN: (u64, u64) = (160, 168);
+
+/// The most objects other than `ego`: the OBJECT file gives the interpreter
+/// 16 animated objects, and `ego` is one of them.
+const MAX_OBJECTS: usize = 15;
 /// The interpreter's horizon at the start of a room. It moves an object at
 /// or above it to the row below.
 const HORIZON: u64 = 36;
@@ -263,6 +274,18 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         );
         return Err(diagnostics);
     }
+    if let Some(extra) = game.objects.get(MAX_OBJECTS) {
+        diagnostics.push(
+            Diagnostic::error("too many objects for AGI")
+                .with_span(extra.span)
+                .with_note(format!(
+                    "Questive's AGI games have 16 animated objects, and `ego` is one of them, \
+                     so there can be at most {MAX_OBJECTS} other objects"
+                ))
+                .with_note("this is a limit of the AGI backend, not of the language"),
+        );
+        return Err(diagnostics);
+    }
     // Values are checked before storage is allocated, which needs to know
     // which `let` bindings have known values.
     let storage = fold::fold(game, LIMITS).and_then(|folded| {
@@ -277,6 +300,24 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         }
     };
 
+    for room in &folded.rooms {
+        check_shows(&room.on_enter, game, views, &mut diagnostics);
+    }
+
+    // The views used, by `ego` or another object, numbered in declaration
+    // order. There are at most 16.
+    let mut view_data = Vec::new();
+    let view_numbers: Vec<Option<u8>> = game
+        .views
+        .iter()
+        .map(|view| {
+            view.used.then(|| {
+                view_data.push(view.data.clone());
+                u8::try_from(view_data.len() - 1).expect("object count checked")
+            })
+        })
+        .collect();
+
     // `ego`'s view number and starting position, if it is drawn. A starting
     // position is checked even without a view.
     let first_cel = game
@@ -289,7 +330,10 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             .ok()
     });
     let ego = match (first_cel, position) {
-        (Some(_), Some((x, y))) => Some((0, x, y)),
+        (Some(_), Some((x, y))) => game
+            .ego_view
+            .and_then(|index| view_numbers[index])
+            .map(|view| (view, x, y)),
         _ => None,
     };
 
@@ -397,8 +441,26 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         if picture.is_some() {
             on_enter.push(Instr::ShowPic);
         }
-        Code::new(&storage, Some(index), &mut messages, &mut diagnostics)
-            .stmts(&folded_room.on_enter, &mut on_enter);
+        let mut handler = Vec::new();
+        let mut code = Code::new(&storage, Some(index), &mut messages, &mut diagnostics);
+        code.stmts(&folded_room.on_enter, &mut handler);
+        // Every object the handler may show is set up first, so that `show`
+        // only has to place it, and showing it again keeps its phase.
+        for &object in code.shown() {
+            let number = code::object_number(object);
+            let view_index = game.objects[object].view;
+            let view = view_numbers[view_index].expect("an object's view is used");
+            let cels = views[view_index].map_or(1, |view| view.loop_0_cels);
+            on_enter.extend([
+                Instr::AnimateObj(number),
+                Instr::LoadView(view),
+                Instr::SetView(number, view),
+                Instr::SetCel(number, number % cels),
+                Instr::IgnoreObjs(number),
+                Instr::IgnoreHorizon(number),
+            ]);
+        }
+        on_enter.extend(handler);
         let mut code = vec![Instr::If(Cond::IsSet(NEW_ROOM_FLAG), on_enter)];
         // Walking off an edge with an exit goes to its room. `new.room`
         // puts `ego` at the opposite edge.
@@ -433,17 +495,10 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     }
 
     if diagnostics.is_empty() {
-        // Only `ego` uses a view, so there is at most one.
-        let views = game
-            .views
-            .iter()
-            .filter(|view| view.used)
-            .map(|view| view.data.clone())
-            .collect();
         Ok(Resources {
             logics,
             pictures,
-            views,
+            views: view_data,
         })
     } else {
         Err(diagnostics)
@@ -511,6 +566,85 @@ fn ego_position(
         )),
         _ => Err(errors),
     }
+}
+
+/// Checks the position given to each `show` in `stmts`, including those
+/// that can never run, against every cel of loop 0 of the object's view,
+/// which it cycles through. Checks for an object with an invalid view,
+/// which has been reported, are skipped.
+fn check_shows(
+    stmts: &[Stmt],
+    game: &Game,
+    views: &[Option<view::Checked>],
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Show { object, x, y, .. } => {
+                let object = &game.objects[*object];
+                if let Some(view) = views[object.view] {
+                    diagnostics.extend(show_position(&object.name, x, y, view.loop_0_size));
+                }
+            }
+            Stmt::If {
+                branches,
+                otherwise,
+            } => {
+                for branch in branches {
+                    check_shows(&branch.body, game, views, diagnostics);
+                }
+                check_shows(otherwise, game, views, diagnostics);
+            }
+            Stmt::Block { body } => check_shows(body, game, views, diagnostics),
+            Stmt::Print { .. } | Stmt::Quit { .. } | Stmt::Assign { .. } | Stmt::Declare { .. } => {
+            }
+        }
+    }
+}
+
+/// Checks that `name`, whose cels are up to `size` wide and high, is on the
+/// screen at the folded coordinates `x` and `y`. There is no horizon check:
+/// objects other than `ego` may be above it.
+fn show_position(name: &str, x: &Expr, y: &Expr, size: (u8, u8)) -> Vec<Diagnostic> {
+    let (width, height) = (u64::from(size.0), u64::from(size.1));
+    let value = |expr: &Expr| match expr {
+        Expr::Int { digits, .. } => digits.parse::<u64>().ok(),
+        _ => None,
+    };
+    let size_note = format!(
+        "`{name}` cycles through the cels of loop 0 of its view, which are up to {width} \
+         pixels wide and {height} pixels high"
+    );
+    let max_x = SCREEN.0 - width;
+    let (min_y, max_y) = (height - 1, SCREEN.1 - 1);
+    let mut errors = Vec::new();
+    if !value(x).is_some_and(|x| x <= max_x) {
+        errors.push(
+            Diagnostic::error("the column given to `show` is out of range for AGI")
+                .with_span(x.span())
+                .with_label(format!("must be from 0 to {max_x}"))
+                .with_note(format!(
+                    "on AGI, it is the column of the object's left edge, and the screen is {} \
+                     pixels wide",
+                    SCREEN.0
+                ))
+                .with_note(size_note.clone()),
+        );
+    }
+    if !value(y).is_some_and(|y| (min_y..=max_y).contains(&y)) {
+        errors.push(
+            Diagnostic::error("the row given to `show` is out of range for AGI")
+                .with_span(y.span())
+                .with_label(format!("must be from {min_y} to {max_y}"))
+                .with_note(format!(
+                    "on AGI, it is the row of the object's bottom edge, and the screen is {} \
+                     pixels high",
+                    SCREEN.1
+                ))
+                .with_note(size_note),
+        );
+    }
+    errors
 }
 
 fn cel_note(width: u64, height: u64) -> String {
@@ -703,6 +837,167 @@ mod tests {
         (code, messages)
     }
 
+    /// A valid view whose loop 0 has cels of these widths and heights.
+    fn cels_view(cels: &[(u8, u8)]) -> Vec<u8> {
+        let mut table = vec![u8::try_from(cels.len()).unwrap()];
+        let mut bodies = Vec::new();
+        let mut offset = 1 + 2 * cels.len();
+        for &(width, height) in cels {
+            table.extend(u16::try_from(offset).unwrap().to_le_bytes());
+            let mut cel = vec![width, height, 0];
+            cel.extend([0x40 | width, 0].repeat(usize::from(height)));
+            offset += cel.len();
+            bodies.extend(cel);
+        }
+        let mut data = vec![1, 1, 1, 0, 0, 7, 0];
+        data.extend(table);
+        data.extend(bodies);
+        assert_eq!(view::validate(&data), Ok(()));
+        data
+    }
+
+    /// Checks and lowers `text`, whose view declarations may use the files
+    /// in `files`, as `qvc` does.
+    fn compile(text: &str, files: &[(&str, Vec<u8>)]) -> Result<Resources, Vec<Diagnostic>> {
+        use crate::source::SourceFile;
+        let file = SourceFile::new("t.qv", text);
+        let tokens = crate::lexer::lex(&file).unwrap();
+        let program = crate::parser::parse(&file, &tokens).unwrap();
+        let mut read = |path: &str| match files.iter().find(|(name, _)| *name == path) {
+            Some((_, data)) => Ok(data.clone()),
+            None => Err(std::io::Error::other("no such file")),
+        };
+        let (game, diagnostics) = crate::check::check(&program, &mut read);
+        match game {
+            Some(game) => lowered(&game),
+            None => Err(diagnostics),
+        }
+    }
+
+    /// Whether `code` contains the encoding of `instrs`.
+    fn contains(code: &[u8], instrs: &[Instr]) -> bool {
+        let wanted = logic::encode(instrs).unwrap();
+        code.windows(wanted.len()).any(|window| window == wanted)
+    }
+
+    #[test]
+    fn decorative_objects() {
+        let text = "object ego { location = r; }\n\
+                    view v { file = \"v.agv\"; }\n\
+                    view w { file = \"w.agv\"; }\n\
+                    object a { view = w; }\n\
+                    object b { view = v; }\n\
+                    object c { view = v; }\n\
+                    let $top = 40;\n\
+                    room r { on enter { b.show(10, $top + 10); a.show(20, 60); \
+                    b.show(30, 70); if false { c.show(1, 5); } } }\n\
+                    room s { }";
+        let three = cels_view(&[(2, 2), (3, 2), (2, 3)]);
+        let resources =
+            compile(text, &[("v.agv", three.clone()), ("w.agv", DOT.to_vec())]).unwrap();
+        // Both views are used, and numbered in declaration order.
+        assert_eq!(resources.views, [three, DOT.to_vec()]);
+        let (code, _) = decode(&resources.logics[1]);
+        // Each object the handler shows is set up on entry, in declaration
+        // order, starting at its object number modulo its loop's cels: `a`
+        // is object 1, with one cel, and `b` object 2, with three. Then
+        // each `show` places its object, and showing `b` again moves it.
+        assert!(contains(
+            &code,
+            &[
+                Instr::AnimateObj(1),
+                Instr::LoadView(1),
+                Instr::SetView(1, 1),
+                Instr::SetCel(1, 0),
+                Instr::IgnoreObjs(1),
+                Instr::IgnoreHorizon(1),
+                Instr::AnimateObj(2),
+                Instr::LoadView(0),
+                Instr::SetView(2, 0),
+                Instr::SetCel(2, 2),
+                Instr::IgnoreObjs(2),
+                Instr::IgnoreHorizon(2),
+                Instr::Erase(2),
+                Instr::Position(2, 10, 50),
+                Instr::Draw(2),
+                Instr::Erase(1),
+                Instr::Position(1, 20, 60),
+                Instr::Draw(1),
+                Instr::Erase(2),
+                Instr::Position(2, 30, 70),
+                Instr::Draw(2),
+            ]
+        ));
+        // `c` is only shown where it never can be, so it is not set up.
+        assert!(!contains(&code, &[Instr::AnimateObj(3)]));
+        // A room that shows nothing sets nothing up.
+        let (code, _) = decode(&resources.logics[2]);
+        assert!(!contains(&code, &[Instr::IgnoreObjs(1)]));
+    }
+
+    #[test]
+    fn show_positions_are_checked_against_every_cel() {
+        // Loop 0's widest cel is 5 pixels wide and its tallest 4 pixels
+        // high, in different cels.
+        let data = cels_view(&[(5, 2), (1, 4)]);
+        let errors = |shows: &str| -> Vec<(String, Option<String>)> {
+            let text = format!(
+                "object ego {{ location = r; }}\nview v {{ file = \"v.agv\"; }}\n\
+                 object o {{ view = v; }}\nroom r {{ on enter {{ {shows} }} }}"
+            );
+            match compile(&text, &[("v.agv", data.clone())]) {
+                Ok(_) => Vec::new(),
+                Err(errors) => errors.into_iter().map(|e| (e.message, e.label)).collect(),
+            }
+        };
+        assert!(errors("o.show(155, 3); o.show(0, 167); o.show(10, 20);").is_empty());
+        let column = |label: &str| {
+            (
+                "the column given to `show` is out of range for AGI".to_string(),
+                Some(label.to_string()),
+            )
+        };
+        let row = |label: &str| {
+            (
+                "the row given to `show` is out of range for AGI".to_string(),
+                Some(label.to_string()),
+            )
+        };
+        assert_eq!(errors("o.show(156, 3);"), [column("must be from 0 to 155")]);
+        assert_eq!(errors("o.show(0, 2);"), [row("must be from 3 to 167")]);
+        // Above the horizon is fine, but not off the bottom of the screen,
+        // and positions are checked even where they can never be used.
+        assert_eq!(
+            errors("if false { o.show(200, 168); }"),
+            [
+                column("must be from 0 to 155"),
+                row("must be from 3 to 167")
+            ]
+        );
+    }
+
+    #[test]
+    fn too_many_objects() {
+        let objects: String = (0..16)
+            .map(|i| format!("object o{i} {{ view = v; }}\n"))
+            .collect();
+        let text = format!(
+            "object ego {{ location = r; }}\nview v {{ file = \"v.agv\"; }}\n{objects}room r {{ }}"
+        );
+        let errors = compile(&text, &[("v.agv", DOT.to_vec())]).unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].message, "too many objects for AGI");
+        let span = errors[0].span.unwrap();
+        assert_eq!(&text[span.start..span.end], "o15");
+        assert_eq!(
+            errors[0].notes[1].message,
+            "this is a limit of the AGI backend, not of the language"
+        );
+        // Fifteen fit.
+        let fifteen = text.replace("object o15 { view = v; }\n", "");
+        assert!(compile(&fifteen, &[("v.agv", DOT.to_vec())]).is_ok());
+    }
+
     #[test]
     fn hello_world() {
         let game = Game {
@@ -713,6 +1008,7 @@ mod tests {
             ego_view: None,
             ego_position: None,
             globals: Vec::new(),
+            objects: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         assert_eq!(logics.len(), 2);
@@ -763,6 +1059,7 @@ mod tests {
             ego_view: Some(1),
             ego_position: at(0, 37),
             globals: Vec::new(),
+            objects: Vec::new(),
         };
         assert_eq!(lowered(&game).unwrap().views, [DOT]);
     }
@@ -779,6 +1076,7 @@ mod tests {
             ego_view: Some(0),
             ego_position: at(80, 140),
             globals: Vec::new(),
+            objects: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         let (main, _) = decode(&logics[0]);
@@ -851,6 +1149,7 @@ mod tests {
             ego_view: Some(0),
             ego_position: at(x, y),
             globals: Vec::new(),
+            objects: Vec::new(),
         };
         errors_and_labels(&game)
     }
@@ -926,6 +1225,7 @@ mod tests {
             ego_view: None,
             ego_position: at(x, y),
             globals: Vec::new(),
+            objects: Vec::new(),
         };
         // Without a view, only the screen's bounds apply: no horizon.
         assert!(errors_and_labels(&game("0", "0")).is_empty());
@@ -984,6 +1284,7 @@ mod tests {
             ego_view: Some(0),
             ego_position: at(10, 36),
             globals: Vec::new(),
+            objects: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -1018,6 +1319,7 @@ mod tests {
             ego_view: None,
             ego_position: None,
             globals: Vec::new(),
+            objects: Vec::new(),
         };
         let resources = lowered(&game).unwrap();
         // Used pictures are numbered from 0 in declaration order, then the
@@ -1068,6 +1370,7 @@ mod tests {
             ego_view: None,
             ego_position: None,
             globals: Vec::new(),
+            objects: Vec::new(),
         };
         let resources = lowered(&game).unwrap();
         assert!(resources.pictures.is_empty());
@@ -1111,6 +1414,7 @@ mod tests {
             ego_view: None,
             ego_position: None,
             globals: Vec::new(),
+            objects: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         // After the entry block, every cycle: if ego has just walked into
@@ -1145,6 +1449,7 @@ mod tests {
             ego_view: None,
             ego_position: None,
             globals: Vec::new(),
+            objects: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         assert_eq!(logics.len(), 4);
@@ -1162,6 +1467,7 @@ mod tests {
             ego_view: None,
             ego_position: None,
             globals: Vec::new(),
+            objects: Vec::new(),
         };
         let (code, messages) = decode(&lowered(&game).unwrap().logics[1]);
         assert_eq!(messages, [b"a", b"b"]);
@@ -1185,6 +1491,7 @@ mod tests {
                 ego_view: None,
                 ego_position: None,
                 globals: Vec::new(),
+                objects: Vec::new(),
             };
             let errors = lowered(&game).unwrap_err();
             assert_eq!(errors.len(), 1, "{text}");
@@ -1200,6 +1507,7 @@ mod tests {
             ego_view: None,
             ego_position: None,
             globals: Vec::new(),
+            objects: Vec::new(),
         };
         assert_eq!(lowered(&game).unwrap_err().len(), 2);
     }
@@ -1215,6 +1523,7 @@ mod tests {
             ego_view: None,
             ego_position: None,
             globals: Vec::new(),
+            objects: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -1237,6 +1546,7 @@ mod tests {
                 ego_view: None,
                 ego_position: None,
                 globals: Vec::new(),
+                objects: Vec::new(),
             };
             assert!(lowered(&game).is_err(), "{text:?}");
         }
@@ -1253,6 +1563,7 @@ mod tests {
             ego_view: None,
             ego_position: None,
             globals: Vec::new(),
+            objects: Vec::new(),
         };
         assert!(lowered(&game).is_ok());
     }
@@ -1268,6 +1579,7 @@ mod tests {
             ego_view: None,
             ego_position: None,
             globals: Vec::new(),
+            objects: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
         assert_eq!(
@@ -1286,6 +1598,7 @@ mod tests {
             ego_view: None,
             ego_position: None,
             globals: Vec::new(),
+            objects: Vec::new(),
         };
         assert_eq!(
             lowered(&game).unwrap_err()[0].message,

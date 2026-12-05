@@ -33,8 +33,8 @@
 //! operators.
 
 use crate::ast::{
-    Assign, BinaryOp, Binding, Block, Branch, Call, Expr, Handler, Ident, If, Item, ObjectDecl,
-    Program, Property, ResourceDecl, RoomDecl, Stmt,
+    Assign, BinaryOp, Binding, Block, Branch, Call, Expr, Handler, Ident, If, Item, MethodCall,
+    ObjectDecl, Program, Property, ResourceDecl, RoomDecl, Stmt,
 };
 use crate::diagnostic::Diagnostic;
 use crate::lexer::{Token, TokenKind};
@@ -394,11 +394,35 @@ impl<'a> Parser<'a> {
                 _ => {}
             }
         }
-        Ok(Stmt::Call(self.call()?))
+        let name = self.ident("a statement or `}`")?;
+        if self.peek().kind == TokenKind::Dot {
+            self.bump();
+            let method = self.ident("a method name")?;
+            let (args, close) = self.args()?;
+            return Ok(Stmt::Method(MethodCall {
+                span: Span::new(name.span.start, close.end),
+                receiver: name,
+                method,
+                args,
+            }));
+        }
+        let (args, close) = self.args()?;
+        Ok(Stmt::Call(Call {
+            span: Span::new(name.span.start, close.end),
+            callee: name,
+            args,
+        }))
     }
 
     fn assign(&mut self) -> Result<Assign, Diagnostic> {
         let token = self.bump();
+        if self.peek().kind == TokenKind::Dot {
+            return Err(
+                Diagnostic::error("a method can only be called on an object's name")
+                    .with_span(token.span)
+                    .with_note("variables cannot hold objects yet"),
+            );
+        }
         let target = Ident {
             name: self.text(token).to_string(),
             span: token.span,
@@ -445,8 +469,9 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn call(&mut self) -> Result<Call, Diagnostic> {
-        let callee = self.ident("a statement or `}`")?;
+    /// The parenthesized arguments of a call and the statement's `;`,
+    /// returning the arguments and the closing parenthesis.
+    fn args(&mut self) -> Result<(Vec<Expr>, Span), Diagnostic> {
         self.expect(TokenKind::LParen, "`(`")?;
         let mut args = Vec::new();
         let close = if self.peek().kind == TokenKind::RParen {
@@ -461,11 +486,7 @@ impl<'a> Parser<'a> {
             }
         };
         self.expect(TokenKind::Semi, "`;`")?;
-        Ok(Call {
-            span: Span::new(callee.span.start, close.span.end),
-            callee,
-            args,
-        })
+        Ok((args, close.span))
     }
 
     /// A whole expression. Parenthesized expressions inside it are part of
@@ -946,6 +967,47 @@ mod tests {
         assert_eq!(plain.branches.len(), 1);
         assert!(plain.otherwise.is_none());
         assert_eq!(body.len(), 8);
+    }
+
+    #[test]
+    fn method_calls() {
+        let text = "room r { on enter { crab.show(1 + 2, $y); gull.wave(); } }";
+        let program = parse_text(text).unwrap();
+        let Item::Room(room) = &program.items[0] else {
+            panic!("expected a room");
+        };
+        let [Stmt::Method(show_call), Stmt::Method(wave)] = &room.handlers[0].body[..] else {
+            panic!("unexpected statements: {:?}", room.handlers[0].body);
+        };
+        assert_eq!(show_call.receiver, ident("crab", 20));
+        assert_eq!(show_call.method, ident("show", 25));
+        assert_eq!(
+            show_call.args.iter().map(show).collect::<Vec<_>>(),
+            ["(1 + 2)", "$y"]
+        );
+        assert_eq!(
+            &text[show_call.span.start..show_call.span.end],
+            "crab.show(1 + 2, $y)"
+        );
+        assert_eq!(wave.method.name, "wave");
+        assert!(wave.args.is_empty());
+        for (body, message) in [
+            ("crab.(1);", "expected a method name, found `(`"),
+            ("crab.show;", "expected `(`, found `;`"),
+            ("crab.show(1, 2)", "expected `;`, found `}`"),
+            ("crab.show.now(1);", "expected `(`, found `.`"),
+        ] {
+            let text = format!("room r {{ on enter {{ {body} }} }}");
+            assert_eq!(parse_text(&text).unwrap_err().message, message, "{body}");
+        }
+        // Variables cannot hold objects.
+        let error = parse_text("room r { on enter { $crab.show(1, 2); } }").unwrap_err();
+        assert_eq!(
+            error.message,
+            "a method can only be called on an object's name"
+        );
+        assert_eq!(error.span, Some(Span::new(20, 25)));
+        assert_eq!(error.notes[0].message, "variables cannot hold objects yet");
     }
 
     #[test]

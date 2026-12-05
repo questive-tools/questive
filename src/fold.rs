@@ -195,7 +195,35 @@ impl Folder {
             Stmt::Block { body } => Stmt::Block {
                 body: self.stmts(body),
             },
+            Stmt::Show { object, x, y, span } => Stmt::Show {
+                object: *object,
+                x: self.coordinate(x),
+                y: self.coordinate(y),
+                span: *span,
+            },
         }
+    }
+
+    /// Folds a coordinate given to `show`, which must be known.
+    fn coordinate(&mut self, written: &Expr) -> Expr {
+        let errors = self.diagnostics.len();
+        let value = self.expr(written);
+        // An error in the expression, such as a value out of range, has
+        // been reported, and leaves it unknown.
+        if self.diagnostics.len() == errors && self.limits.known(&value).is_none() {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "the position given to `show` must be known when the game is compiled",
+                )
+                .with_span(written.span())
+                .with_note(
+                    "use integer literals, `let` bindings with known values, and \
+                         arithmetic on them",
+                )
+                .with_note("a position worked out as the game runs is not supported yet"),
+            );
+        }
+        value
     }
 
     // Expressions are folded recursively, as deeply as the parser allows,
@@ -694,6 +722,64 @@ mod tests {
         // A local `var` is never known.
         let (_, result) = folded("", "on enter { var $k = 250; var $x = $k + 10; }");
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn show_coordinates_must_be_known() {
+        let objects = "view v { file = \"v.agv\"; } object crab { view = v; }";
+        let with_objects = |items: &str, room: &str| {
+            let text =
+                format!("{objects}\n{items}\nobject ego {{ location = r; }}\nroom r {{ {room} }}");
+            let file = SourceFile::new("t.qv", &text);
+            let tokens = lex(&file).unwrap();
+            let program = parse(&file, &tokens).unwrap();
+            let mut read = |_: &str| Ok(b"view data".to_vec());
+            let (game, diagnostics) = crate::check::check(&program, &mut read);
+            let game = game.unwrap_or_else(|| panic!("{diagnostics:?}"));
+            (text, fold(&game, AGI))
+        };
+        // Literals, known `let`s, local ones too, and arithmetic on them.
+        let (text, result) = with_objects(
+            "let $pool_x = 100;",
+            "on enter { let $dy = 3; crab.show($pool_x + 4, 125 + $dy); }",
+        );
+        let room = &result.unwrap().rooms[0];
+        let Stmt::Show { x, y, .. } = &room.on_enter[1] else {
+            panic!("unexpected statements: {:?}", room.on_enter);
+        };
+        assert_eq!(describe(&text, x), "104 <- $pool_x + 4");
+        assert_eq!(describe(&text, y), "128 <- 125 + $dy");
+        // A `var`, or a `let` from one, is not known.
+        let errors = |items: &str, room: &str| -> Vec<(String, String)> {
+            let (text, result) = with_objects(items, room);
+            result
+                .unwrap_err()
+                .into_iter()
+                .map(|d| {
+                    let span = d.span.unwrap();
+                    (d.message, text[span.start..span.end].to_string())
+                })
+                .collect()
+        };
+        let unknown = "the position given to `show` must be known when the game is compiled";
+        assert_eq!(
+            errors(
+                "var $x = 1;",
+                "on enter { let $y = $x; crab.show($x, $y + 1); }"
+            ),
+            [
+                (unknown.to_string(), "$x".to_string()),
+                (unknown.to_string(), "$y + 1".to_string()),
+            ]
+        );
+        // A value out of range is reported once.
+        assert_eq!(
+            errors("", "on enter { crab.show(200 + 100, 1); }"),
+            [(
+                "integer out of range for AGI".to_string(),
+                "200 + 100".to_string()
+            )]
+        );
     }
 
     #[test]
