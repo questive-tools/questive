@@ -121,7 +121,7 @@ Bindings are lexically scoped, following Perl and Rust in spirit. Nested scopes 
 Accepted for M4 (#37), as a first step:
 
 - Every `var` and `let` declaration has an initializer, which fixes the binding's type.
-- Declarations are game-global, at the top level of a source file, or directly in a room. Handlers and conditional blocks may read and assign the bindings they can see, but cannot declare their own, and a room binding cannot have the name of a global binding visible at its declaration. Different rooms may declare bindings with the same name. M5 adds local declarations and shadowing, which lift both restrictions (see below).
+- Declarations are game-global, at the top level of a source file, or directly in a room. Handlers and conditional blocks may read and assign the bindings they can see, but cannot declare their own, and a room binding cannot have the name of a global binding visible at its declaration. Different rooms may declare bindings with the same name. M5 adds local declarations and shadowing, which lift both restrictions (see below), and M6 adds area bindings (see [Areas and runtime lifetime](#areas-and-runtime-lifetime)).
 - An initializer may refer only to bindings declared before it that it can see. A `var` initializer may use earlier `var` and `let` bindings; a `let` initializer may use only earlier `let` bindings. So `let $a = 1; var $b = $a + 1;` and `let $a = 1; let $b = $a + 1;` are valid, and `var $a = 1; let $b = $a + 1;` is an error. This does not make `let` a compile-time constant: run-time values for immutable bindings remain possible later. M5 lifts this restriction (see below).
 - Assignment uses `=`, and the compound assignments `+=`, `-=`, `*=`, `/=` and `%=`, which have the typing and division rules of their operators.
 - Global bindings are initialized in declaration order when a game starts or restarts. Room bindings are initialized in declaration order on every entry to their room, including self-transitions, before its `on enter` runs (see [Room bindings](#room-bindings)). Restoring a saved game restores the saved values, without initializing anything or running `on enter`.
@@ -183,11 +183,30 @@ Moving between cave rooms preserves both island and cave bindings. Moving from a
 
 Area reentry resets area bindings, not necessarily every world object associated with the area.
 
+Accepted for M6 (#74):
+
+- **Contents.** An area may contain `var` and `let` bindings, rooms, nested areas, and `on enter` and `on exit` handlers. Areas may appear at the top level and inside other areas. Objects, pictures and views stay top-level declarations: declaring them in an area is not supported yet. Area handlers follow the existing rules for handlers: they can read and assign the bindings visible to them, and declare locals and blocks of their own.
+- **Declaration order.** The M5 rules apply throughout the area chain, including nested areas. A room, nested area or handler sees the bindings of its enclosing areas declared before it, and the globals. A room, nested area or handler declared before an area binding cannot see that binding; if an earlier enclosing binding of the same name is visible, the name refers to it. An area binding may shadow a global or an enclosing area's binding, and room, handler and block bindings may shadow area bindings. Redeclaring a name in the same area is an error.
+- **Room names.** Rooms keep one game-wide namespace, wherever they are declared, and an exit names a room in another area by its bare name, as in `east = cave_entrance;`. Areas are lexical and lifetime scopes, not namespaces for world entities.
+- **Area names.** An area's name is unique in the game, and shares the namespace of the other named world declarations. Declaring an area twice is a source-located error saying that reopening areas is not supported yet; reopening belongs to open declarations (M7, #75).
+- **Empty areas and top-level rooms.** Rooms outside every area are valid, with only the globals around them. An area with no rooms in it or in its nested areas is valid, and is never active. Empty areas and unreachable rooms may later be reported by warnings or linting, but are not errors, and M6 needs no warning subsystem.
+- **Initializers.** An area binding's initializer may refer to earlier visible globals, bindings of enclosing areas and earlier bindings of the same area. It cannot refer to sibling or nested scopes, including the room being left, as none of them is in scope. It is evaluated on each entry to the area, and a run-time-computed `let` keeps its value as a snapshot, as M5 describes.
+- **Start, restart and restore.** At the start of a game and on restart, the whole area chain of the starting room is entered, outermost to innermost: each area's bindings are initialized and then its `on enter` runs. Then the starting room's bindings are initialized and its `on enter` runs. Restoring a saved game initializes nothing and runs no handlers.
+
+A transition between rooms computes the common prefix of the source and destination area chains, then:
+
+1. Each area being left runs its `on exit` handler, innermost to outermost, while the old room is still displayed. The handler can use the area's own bindings, which are still live, and the enclosing bindings it can see. The area's bindings end when its handler completes.
+2. The target performs the room change, and shows the destination room's picture and `ego`.
+3. Each newly entered area, outermost to innermost, initializes its bindings and then runs its `on enter` handler.
+4. The destination room initializes its bindings and then runs its `on enter` handler.
+
+Common ancestors keep their bindings and run neither handler, so transitions within one area and self-transitions run no area handlers. Start and restart run only the entry steps, and restore runs neither. An area's `on enter` runs before the room's, so on targets where a message is modal, such as AGI, a message printed by an area's `on enter` is dismissed before the room's own `on enter` shows anything. M6 adds no room exit handlers and no statement to change rooms.
+
 ### Room bindings
 
 Accepted (#27): room-scoped binding lifetimes and self-transition semantics.
 
-A room is the innermost re-enterable world scope. Bindings declared directly in a room (both `var` and `let`) are initialized afresh on each entry, retained while the player remains in that room, and discarded on exit. Initialization occurs on initial game entry as well as subsequent entries, after any newly entered enclosing area scopes have been initialized and before the room's `on enter` handler runs. This lifetime does not alter lexical visibility or declaration-before-use rules.
+A room is the innermost re-enterable world scope. Bindings declared directly in a room (both `var` and `let`) are initialized afresh on each entry, retained while the player remains in that room, and discarded on exit. Initialization occurs on initial game entry as well as subsequent entries, after any newly entered enclosing area scopes have been initialized and their `on enter` handlers have run (see the [transition lifecycle](#areas-and-runtime-lifetime) accepted for M6), and before the room's `on enter` handler runs. This lifetime does not alter lexical visibility or declaration-before-use rules.
 
 ```text
 area island {
@@ -220,11 +239,13 @@ Room bindings are distinct from room properties. Reentry resets lexical bindings
 
 Sibling area lifetimes and separate room-visit lifetimes do not overlap during ordinary room transitions, allowing the AGI backend to overlay physical variable and flag storage where safe. A conservative allocator can initially reserve separate slots without changing language semantics.
 
-Restoring a saved game must restore the saved active area and room scopes and their binding values rather than treating restoration as ordinary entry or rerunning entry initialization. Restarting a game initializes fresh scopes as on a new game. Beyond the initialization-before-room-entry guarantee above, exact room and area handler ordering, initializer evaluation details, escaping references, and the lifetime of objects or properties carried between areas require further design.
+Restoring a saved game must restore the saved active area and room scopes and their binding values rather than treating restoration as ordinary entry or rerunning entry initialization. Restarting a game initializes fresh scopes as on a new game. Beyond the initialization order and area transition lifecycle above, initializer evaluation details, escaping references, and the lifetime of objects or properties carried between areas require further design.
 
 These are language lifetime semantics for future binding support, not a requirement to implement bindings in M2 (#23) or a change to the existing feature freeze.
 
 Accepted for M5 (#49): the AGI backend allocates bindings conservatively and deterministically by lexical lifetime, without liveness analysis or spilling. Globals live for the game, room bindings for the current visit, handler locals for the invocation, block locals for each execution of their block, and temporaries only while needed. Slots are reused between sibling scopes whose lifetimes do not overlap, and after a block ends. A shadowed outer binding keeps its value and its storage while its own lifetime continues: shadowing it does not make it dead. Locals, live temporaries and live conditional bookkeeping are kept apart from each other and from the slots the interpreter and the backend reserve, and running out is a source-located error. A saved game may physically hold stale values in slots that locals used, but they must never be observable as live bindings: saving and restoring happen between handler invocations, and every later local declaration initializes its binding afresh.
+
+Accepted for M6 (#74): the AGI backend may give every area binding storage of its own for the game, without overlaying sibling areas, which remains an allowed optimization. Allocation stays deterministic, apart from the slots of live bindings, temporaries, interpreter-reserved slots and the backend's own bookkeeping, and running out is a source-located error. Any state the backend keeps to follow the active area chain must survive saving and restoring, be reset on restart, and stay apart from those slots too.
 
 ## Open named declarations
 
