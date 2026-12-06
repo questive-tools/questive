@@ -366,6 +366,17 @@ A second test game had no pictures, and its `ego` had no view, so the black pict
 
 Built before rooms without a picture drew the black picture in such a game, the same game showed nothing on 2.936. Without a view for `ego`, the player cannot leave the room, so in such a game the black picture matters only for showing objects; changing rooms with objects was checked in the first game. A column of 153 is reported as an error.
 
+Chapters 5 and 6 with the crab and the gulls, compiled from commit `570095a`, were run on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, with ScummVM using the original save and load dialogs. A script drove each chapter through two runs, the same on both interpreters. On 2.936 it used a scratch build that also bound Alt+S, Alt+R and Alt+T, as described above. Both interpreters behaved the same, in both chapters:
+- The crab first appeared on the fourth visit to the cove, with the tide going out, behind the tide's message. Its own message followed, and once the messages were closed it waved its claws. It was not there on the first three visits or on the fifth, and the fifth visit left nothing behind.
+- Walking `ego` along a row just above the crab's took it through the crab without stopping, with the crab drawn over `ego`'s legs, since `ego` was higher on the screen. The rock pool keeps `ego` from being lower than the crab beside it, so the other order could not be seen.
+- In chapter 6, the beach showed 2, 4, 4, 4 and 6 gulls on its first five visits, for populations of 5, 8, 9, 11 and 14, and the cove 1, 2, 2, 2 and 3. Every gull was on the screen behind the room's first message. Gulls shown together were at different points of their flapping, and some shared a pose at times.
+- A game saved on the beach just before the fourth visit to the cove, and one saved in the cove with the crab showing, after its messages, were restored after a fifth visit. The crab save brought back the cove with the crab, waving, and in chapter 6 its two gulls, without any message or the discovery running again. The other brought back the beach, with its four gulls in chapter 6, and walking into the cove then found the crab again, with both messages.
+- Restarting with the crab showing went back to the beach with its first message and no crab, and after four more visits to the cove, the crab was found again. In chapter 6, the beach showed two gulls again after the restart.
+
+Showing an object again in the same room, which neither chapter does, was checked with the first test game above.
+
+The slot list of both interpreters' save and restore dialogs starts at the most recently saved slot, not at the first.
+
 ### Physical hardware
 
 The tutorial games, compiled from commit `ccbdf8e`, were run on interpreter 2.936 on:
@@ -382,6 +393,8 @@ Chapter 4 and the test game were also run with two switches that make 2.936 use 
 Chapter 5, compiled from commit `ba6e770`, was run on the same NuXT, with the game and the interpreter files on a floppy image, and checked by the maintainer. The cove showed its four tide messages in turn on each entry, with the crab's message once, on the fourth visit. The beach showed its first message at the start and its returning message on every later visit. Restarting with F9, and cancelling a restart, worked, and a game saved with F5 and restored with F7 came back as saved. After three restarts in a row, F5 and F7 still each opened their dialog, as before the restarts.
 
 Chapter 6, compiled from commit `1496de1`, was run on the same NuXT, with the game and the interpreter files on a floppy image, and checked by the maintainer. Its messages on five visits to each room were as on 2.936 and ScummVM, and saving with F5, restoring with F7 and restarting with F9 worked.
+
+Chapters 5 and 6 with the crab and the gulls, compiled from commit `8eae7e5`, whose game sources are those of `570095a`, were run on the same NuXT, with both chapters on one floppy image, each in its own directory, and checked by the maintainer. Everything worked as on 2.936 and ScummVM, with the crab and the gulls on the screen as soon as each room appeared, before its first message. `ego` stayed responsive with the gulls animating, and loading every view a room may show did not run out of memory. An earlier build, from commit `dfc1b46`, also worked, but there the animals only appeared once the room's first message had been closed, because the tutorial printed it before showing them; #72 moved the `show`s before the first message.
 
 No 286 or other machine has been tested yet.
 
