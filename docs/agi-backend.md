@@ -400,6 +400,17 @@ Showing an object again in the same room, which neither chapter does, was checke
 
 The slot list of both interpreters' save and restore dialogs starts at the most recently saved slot, not at the first.
 
+Areas were checked with a test game, not part of the repository, on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, with ScummVM using the original save and load dialogs. Its rooms have no pictures, and `ego` has chapter 3's view. Room `top` is in no area; `a1` is in area `outer`; `b1` and `b2` are in area `inner`, nested in `outer`; and `c1` is in area `other`. The game starts in `b1`. Every handler prints a message, which says whether the values it sees are the expected ones: `inner`'s `let $snap = $visits` takes the value `outer`'s `on enter` has just given `$visits`, `b2` adds 1 to `inner`'s `var $n = 10`, `inner`'s `on exit` sets a global to 5 and reports `$n`, and `outer`'s `on exit` and `top`'s initializer report the global. On 2.936, saving, restoring and restarting were bound to Alt+S, Alt+R and Alt+T for the test, because the function keys did not reach the interpreter from the driving script; the game was otherwise the same. A script drove two runs, the same on both interpreters, which showed the same messages:
+
+- Starting in `b1` showed "Enter outer.", then "Enter inner." with `$snap` 1, then `b1`'s message with `$n` 10.
+- `b1` to `b2`, within `inner`, showed only `b2`'s message, with `$n` now 11, and `b2` back to `b1` only `b1`'s, with `$n` 11.
+- `b2` to `c1`, across two levels into a sibling area, showed "Exit inner." with `$n` 11, "Exit outer." seeing the global set to 5, "Enter other." and `c1`'s message. During "Exit inner.", `ego` was still at the right edge of `b2`, where it walked off; during "Enter other.", it was at the left edge of `c1`.
+- `c1` back to `b2` showed "Exit other.", "Enter outer.", "Enter inner." with `$snap` 1 again, and `b2`'s message with `$n` 11: both areas' bindings were initialized afresh.
+- `b1` to `a1` showed "Exit inner." and `a1`'s message; walking off `a1`'s top edge, which leads back to `a1`, showed only `a1`'s message.
+- `a1` to `top` showed "Exit outer." and `top`'s message, both seeing the global set to 5 by an earlier exit from `inner`. `top` to `a1` showed "Enter outer." and `a1`'s message, and `a1` to `b1` "Enter inner." with `$snap` 1 and `b1`'s message with `$n` 10.
+- A game saved in `b2`, after `$n` became 11, with `ego` standing, was restored after walking on to `c1`. The restore showed `b2` with no message. Walking to `b1` then showed only `b1`'s message, with `$n` 11, and on to `a1` "Exit inner." with `$n` 11 and `a1`'s message: the area chain and its bindings were restored, and nothing was entered again.
+- Restarting from `a1`, which is in `outer` like the starting room, showed "Enter outer.", "Enter inner." with `$snap` 1 and `b1`'s message with `$n` 10: after a restart, `v1` is 0, so every area of the starting room is entered.
+
 ### Physical hardware
 
 The tutorial games, compiled from commit `ccbdf8e`, were run on interpreter 2.936 on:
