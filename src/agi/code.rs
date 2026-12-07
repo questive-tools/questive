@@ -4,7 +4,8 @@
 //! allocated in declaration order from the slots neither the interpreter
 //! nor the backend's own bookkeeping uses (see [`VARS`] and [`FLAGS`]).
 //! Global bindings have their own slots, and so does every area's bindings,
-//! after them, for the whole game. Only one room's bindings are live at a
+//! after them, for the whole game, except those of an area with no rooms,
+//! which is never entered. Only one room's bindings are live at a
 //! time, so every room's bindings start at the same slot, after the areas'.
 //! A `let` binding whose value is known needs no storage: its uses have
 //! been replaced by its value.
@@ -51,7 +52,7 @@ use std::ops::RangeInclusive;
 
 use crate::diagnostic::Diagnostic;
 use crate::fold::Folded;
-use crate::game::{BinaryOp, Binding, Branch, Expr, Local, Stmt, Type, Var};
+use crate::game::{BinaryOp, Binding, Branch, Expr, Game, Local, Stmt, Type, Var};
 use crate::source::Span;
 
 use super::logic::{Cond, Instr};
@@ -126,7 +127,8 @@ pub struct Storage {
     /// What is free after the global bindings, for temporaries in the main
     /// logic.
     after_globals: Pools,
-    /// For each area, its bindings' slots, which follow the globals'.
+    /// For each area, its bindings' slots, which follow the globals'. An
+    /// area with no rooms has none.
     areas: Vec<Vec<Option<Slot>>>,
     /// For each area, its local bindings, which get their slots during
     /// code generation.
@@ -139,16 +141,30 @@ pub struct Storage {
     locals: Vec<Vec<Local>>,
 }
 
-/// Allocates storage for the bindings in `folded`.
-pub fn allocate(folded: &Folded) -> Result<Storage, Vec<Diagnostic>> {
+/// Allocates storage for the bindings in `folded`, which is `game` folded.
+pub fn allocate(game: &Game, folded: &Folded) -> Result<Storage, Vec<Diagnostic>> {
     let mut diagnostics = Vec::new();
     let mut pools = Pools::default();
     let globals = slots(&folded.globals, &mut pools, &mut diagnostics);
     let after_globals = pools;
+    // An area with no rooms is never entered, so its bindings never live.
+    let mut entered = vec![false; game.areas.len()];
+    for room in &game.rooms {
+        for area in game.chain(room.area) {
+            entered[area] = true;
+        }
+    }
     let areas = folded
         .areas
         .iter()
-        .map(|area| slots(&area.bindings, &mut pools, &mut diagnostics))
+        .zip(entered)
+        .map(|(area, entered)| {
+            if entered {
+                slots(&area.bindings, &mut pools, &mut diagnostics)
+            } else {
+                vec![None; area.bindings.len()]
+            }
+        })
         .collect();
     let after_areas = pools;
     let rooms = folded
@@ -348,6 +364,8 @@ impl<'a> Code<'a> {
     /// Generates `body` to run only if variable `var` is outside `range`.
     /// AGI has no `||`, but its arithmetic wraps, so `var - start` is
     /// greater than `end - start` exactly when `var` is outside the range.
+    /// If `body` generates no code, nothing is generated, not even the
+    /// test, so it needs no temporary.
     pub fn unless_in(
         &mut self,
         var: u8,
@@ -357,17 +375,23 @@ impl<'a> Code<'a> {
         out: &mut Vec<Instr>,
     ) {
         let (start, end) = range.into_inner();
+        let mut inner = Vec::new();
+        body(self, &mut inner);
+        if inner.is_empty() {
+            return;
+        }
+        // The condition is tested before the body runs, so the temporary
+        // may be one the body uses too.
         let pools = self.pools;
         let Some(temp) = self.temp_var(span) else {
             return;
         };
-        out.extend([Instr::AssignV(temp, var), Instr::SubN(temp, start)]);
-        // The condition is tested before the body runs, so the body may
-        // reuse the temporary.
         self.pools = pools;
-        let mut inner = Vec::new();
-        body(self, &mut inner);
-        out.push(Instr::If(Cond::GreaterN(temp, end - start), inner));
+        out.extend([
+            Instr::AssignV(temp, var),
+            Instr::SubN(temp, start),
+            Instr::If(Cond::GreaterN(temp, end - start), inner),
+        ]);
     }
 
     /// Generates the code of a handler or a block. The slots of the local
@@ -993,7 +1017,7 @@ mod tests {
         let (game, diagnostics) = crate::check::check(&program, &mut read);
         let game = game.unwrap_or_else(|| panic!("{diagnostics:?}"));
         let folded = crate::fold::fold(&game, AGI)?;
-        let storage = allocate(&folded)?;
+        let storage = allocate(&game, &folded)?;
         let mut diagnostics = Vec::new();
         let mut messages = Messages::default();
         let mut main = Vec::new();
@@ -1065,7 +1089,7 @@ mod tests {
         let program = parse(&file, &lex(&file).unwrap()).unwrap();
         let mut read = |_: &str| Err(std::io::Error::other("no files"));
         let game = crate::check::check(&program, &mut read).0.unwrap();
-        let storage = allocate(&crate::fold::fold(&game, AGI).unwrap()).unwrap();
+        let storage = allocate(&game, &crate::fold::fold(&game, AGI).unwrap()).unwrap();
         assert_eq!(storage.globals, [Some(Slot::Var(32))]);
         assert_eq!(storage.rooms[0].0, [Some(Slot::Var(33))]);
         assert_eq!(
@@ -1080,7 +1104,7 @@ mod tests {
         let mut read = |_: &str| Err(std::io::Error::other("no files"));
         let (game, diagnostics) = crate::check::check(&program, &mut read);
         let game = game.unwrap_or_else(|| panic!("{diagnostics:?}"));
-        allocate(&crate::fold::fold(&game, AGI)?)
+        allocate(&game, &crate::fold::fold(&game, AGI)?)
     }
 
     #[test]
@@ -1127,6 +1151,32 @@ mod tests {
     }
 
     #[test]
+    fn areas_without_rooms_have_no_storage() {
+        // An area with no rooms is never entered, so its bindings need no
+        // slots, however many there are, and the rooms' bindings start
+        // right after the globals.
+        let vars: String = (0..219).map(|i| format!("var $v{i} = 0;")).collect();
+        let storage = allocated(&format!(
+            "var $g = 0;\nobject ego {{ location = r; }}\n\
+             area empty {{ {vars} area nested {{ var $n = true; }} }}\n\
+             room r {{ var $r = 1; }}"
+        ))
+        .unwrap();
+        assert_eq!(storage.areas[0], vec![None; 219]);
+        assert_eq!(storage.areas[1], [None]);
+        assert_eq!(storage.rooms[0].0, [Some(Slot::Var(33))]);
+        // Its bindings are still checked and folded.
+        let file = SourceFile::new(
+            "t.qv",
+            "object ego { location = r; } area empty { let $x = 200 + 100; } room r {}",
+        );
+        let program = parse(&file, &lex(&file).unwrap()).unwrap();
+        let mut read = |_: &str| Err(std::io::Error::other("no files"));
+        let game = crate::check::check(&program, &mut read).0.unwrap();
+        assert_eq!(crate::fold::fold(&game, AGI).unwrap_err().len(), 1);
+    }
+
+    #[test]
     fn run_time_let_bindings() {
         // A `let` with a run-time value has storage, and keeps the value it
         // was initialized with when the bindings it used change. A `let`
@@ -1139,7 +1189,7 @@ mod tests {
         let program = parse(&file, &lex(&file).unwrap()).unwrap();
         let mut read = |_: &str| Err(std::io::Error::other("no files"));
         let game = crate::check::check(&program, &mut read).0.unwrap();
-        let storage = allocate(&crate::fold::fold(&game, AGI).unwrap()).unwrap();
+        let storage = allocate(&game, &crate::fold::fold(&game, AGI).unwrap()).unwrap();
         assert_eq!(
             storage.globals,
             [Some(Slot::Var(32)), Some(Slot::Var(33)), None, None]

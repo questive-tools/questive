@@ -17,8 +17,12 @@ use super::logic::xor;
 pub enum Event {
     /// A message is printed.
     Print(String),
-    /// A picture is drawn, by number.
+    /// A picture is drawn into the picture buffer, by number.
     Picture(u8),
+    /// The picture buffer is shown.
+    ShowPic,
+    /// An animated object is drawn, by number.
+    Draw(u8),
 }
 
 /// A saved game: the variables and flags.
@@ -135,7 +139,7 @@ impl Machine {
             .into_iter()
             .filter_map(|event| match event {
                 Event::Print(text) => Some(text),
-                Event::Picture(_) => None,
+                Event::Picture(_) | Event::ShowPic | Event::Draw(_) => None,
             })
             .collect()
     }
@@ -226,6 +230,14 @@ impl Machine {
                     self.events.push(Event::Picture(self.vars[var(0)]));
                     2
                 }
+                0x1A => {
+                    self.events.push(Event::ShowPic);
+                    1
+                }
+                0x23 => {
+                    self.events.push(Event::Draw(arg(0)));
+                    2
+                }
                 0x65 => {
                     let text = messages[usize::from(arg(0)) - 1].clone();
                     self.events.push(Event::Print(text));
@@ -234,8 +246,8 @@ impl Machine {
                 0x86 => return Some(Stop::Quit),
                 // Graphics, keys, saving and restoring, which the tests do
                 // themselves.
-                0x18 | 0x1B | 0x1E | 0x21 | 0x23 | 0x24 | 0x3D | 0x43 | 0x46 | 0x47 => 2,
-                0x1A | 0x7D | 0x7E | 0x80 => 1,
+                0x18 | 0x1B | 0x1E | 0x21 | 0x24 | 0x3D | 0x43 | 0x46 | 0x47 => 2,
+                0x7D | 0x7E | 0x80 => 1,
                 0x29 | 0x2F => 3,
                 0x25 | 0x27 | 0x79 => 4,
                 0xFF => {

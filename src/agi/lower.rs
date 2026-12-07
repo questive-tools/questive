@@ -309,7 +309,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     // Values are checked before storage is allocated, which needs to know
     // which `let` bindings have known values.
     let storage = fold::fold(game, LIMITS).and_then(|folded| {
-        let storage = code::allocate(&folded)?;
+        let storage = code::allocate(game, &folded)?;
         Ok((folded, storage))
     });
     let (folded, storage) = match storage {
@@ -757,16 +757,17 @@ fn cel_note(width: u64, height: u64) -> String {
 pub(super) struct Messages(Vec<Vec<u8>>);
 
 impl Messages {
-    /// The 1-based number of a message, adding it if it is new.
+    /// The 1-based number of a message, adding it if it is new, or `None`
+    /// if it is new and the table is full.
     pub(super) fn number(&mut self, text: Vec<u8>) -> Option<u8> {
-        let index = match self.0.iter().position(|m| *m == text) {
-            Some(index) => index,
-            None => {
-                self.0.push(text);
-                self.0.len() - 1
-            }
-        };
-        u8::try_from(index + 1).ok()
+        if let Some(index) = self.0.iter().position(|m| *m == text) {
+            return u8::try_from(index + 1).ok();
+        }
+        // A message that does not fit is left out, so that the error is
+        // reported once, and not again as a logic too large to encode.
+        let number = u8::try_from(self.0.len() + 1).ok()?;
+        self.0.push(text);
+        Some(number)
     }
 }
 
@@ -1111,6 +1112,69 @@ mod tests {
     }
 
     #[test]
+    fn area_transitions_and_drawing() {
+        use super::super::sim::Event::{Draw, Picture, Print, ShowPic};
+        // The order of what is drawn and printed: exit handlers run before
+        // the destination's picture is drawn; the destination's picture and
+        // `ego` are shown before an area's `on enter`, which comes before
+        // the room's.
+        let text = "object ego { location = a; view = v; x = 70; y = 100; }\n\
+                    view v { file = \"v.agv\"; }\n\
+                    object crab { view = v; }\n\
+                    picture pa { file = \"a.agp\"; }\n\
+                    picture pb { file = \"b.agp\"; }\n\
+                    area shore { \
+                        on enter { crab.show(10, 50); print(\"enter shore\"); } \
+                        on exit { print(\"exit shore\"); } \
+                        room a { picture = pa; east = b; on enter { print(\"room a\"); } } \
+                    }\n\
+                    room b { picture = pb; west = a; on enter { print(\"room b\"); } }";
+        let files = [
+            ("v.agv", DOT.to_vec()),
+            ("a.agp", vec![0xF0, 1, 0xFF]),
+            ("b.agp", vec![0xF0, 2, 0xFF]),
+        ];
+        let resources = compile(text, &files).unwrap();
+        let mut game = super::super::sim::Machine::new(resources.logics);
+        game.settle();
+        let print = |text: &str| Print(text.into());
+        assert_eq!(
+            game.take(),
+            [
+                Picture(0),
+                Draw(0),
+                ShowPic,
+                Draw(1),
+                print("enter shore"),
+                print("room a")
+            ]
+        );
+        game.walk(2);
+        assert_eq!(
+            game.take(),
+            [
+                print("exit shore"),
+                Picture(1),
+                Draw(0),
+                ShowPic,
+                print("room b")
+            ]
+        );
+        game.walk(4);
+        assert_eq!(
+            game.take(),
+            [
+                Picture(0),
+                Draw(0),
+                ShowPic,
+                Draw(1),
+                print("enter shore"),
+                print("room a")
+            ]
+        );
+    }
+
+    #[test]
     fn area_lifetimes_with_saving_and_restarting() {
         let (north, east, south, west) = (1, 2, 3, 4);
         let mut game = machine("b2");
@@ -1230,6 +1294,35 @@ mod tests {
         assert!(contains(&code, &shown));
         let (code, _) = decode(&resources.logics[2]);
         assert!(contains(&code, &black));
+    }
+
+    #[test]
+    fn areas_with_nothing_to_run_are_not_tested() {
+        // An area with nothing to initialize and no entry handler, such as
+        // one that only organizes rooms or holds known `let` bindings,
+        // needs no test of the previous room, and so no temporary: the room
+        // can use every variable.
+        let vars: String = (0..218).map(|i| format!("var $v{i} = {i};")).collect();
+        let text = format!(
+            "object ego {{ location = r; }}\n\
+             area org {{ let $k = 5; on exit {{}} \
+                 area inner {{ on enter {{}} room r {{ {vars} on enter {{ $v0 = $k; }} }} }} \
+             }}"
+        );
+        let resources = compile(&text, &[]).unwrap();
+        let (code, _) = decode(&resources.logics[1]);
+        let tests_previous_room = |code: &[u8]| {
+            code.windows(3)
+                .any(|w| w[0] == 0x04 && w[2] == PREVIOUS_ROOM_VAR)
+        };
+        assert!(!tests_previous_room(&code));
+        // An area with something to run is still tested.
+        let resources = compile(
+            "object ego { location = r; } area a { var $n = 1; room r {} }",
+            &[],
+        )
+        .unwrap();
+        assert!(tests_previous_room(&decode(&resources.logics[1]).0));
     }
 
     #[test]
@@ -1976,6 +2069,49 @@ mod tests {
     }
 
     #[test]
+    fn inlined_area_handlers_are_limited_like_rooms() {
+        // An area's handlers are generated into each room logic that can
+        // run them, and an `on exit` into every exit that leaves the area,
+        // so a room's logic can outgrow AGI's limits through them. That is
+        // reported at the room, as for a room's own code.
+        let body = "$a += 1; ".repeat(6000);
+        let text = format!(
+            "object ego {{ location = r; }}\n\
+             area big {{ var $a = 0; on exit {{ {body} }} \
+                 room r {{ north = s; south = s; east = s; west = s; }} }}\n\
+             room s {{}}"
+        );
+        let errors = compile(&text, &[]).unwrap_err();
+        let messages: Vec<&str> = errors
+            .iter()
+            .filter(|d| d.is_error())
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(messages, ["room `r` is too large for an AGI logic"]);
+        // One copy fits.
+        let text = text.replace("north = s; south = s; east = s; ", "");
+        compile(&text, &[]).unwrap();
+
+        // Messages are counted per logic, and reported at the message in
+        // the area's handler that does not fit, in each room it overflows.
+        let prints: String = (0..256).map(|i| format!("print(\"m{i}\"); ")).collect();
+        let text = format!(
+            "object ego {{ location = r; }}\n\
+             area chatty {{ on enter {{ {prints} }} room r {{}} room q {{}} }}"
+        );
+        let errors = compile(&text, &[]).unwrap_err();
+        assert_eq!(errors.len(), 2);
+        for error in &errors {
+            assert_eq!(
+                error.message,
+                "too many different messages in one room for AGI"
+            );
+            let span = error.span.unwrap();
+            assert_eq!(&text[span.start..span.end], "\"m255\"");
+        }
+    }
+
+    #[test]
     fn too_many_messages() {
         let prints = (0..256).map(|n| print(&n.to_string(), 0)).collect();
         let game = Game {
@@ -1990,6 +2126,7 @@ mod tests {
             objects: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
+        assert_eq!(errors.len(), 1);
         assert_eq!(
             errors[0].message,
             "too many different messages in one room for AGI"
