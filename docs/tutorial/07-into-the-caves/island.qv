@@ -1,0 +1,274 @@
+// Chapter 7 of the tutorial: into the caves. A cave at the foot of the cliff
+// in the cove leads to an underground pool, and a candle lights the way.
+
+object ego {
+    location = beach;
+    view = ego_view;
+    x = 80;
+    y = 140;
+}
+
+picture beach_picture {
+    file = "art/beach.agp";
+}
+
+picture cove_picture {
+    file = "art/cove.agp";
+}
+
+picture cave_mouth_picture {
+    file = "art/cave_mouth.agp";
+}
+
+picture pool_picture {
+    file = "art/underground_pool.agp";
+}
+
+view ego_view {
+    file = "art/ego.agv";
+}
+
+view crab_view {
+    file = "art/crab.agv";
+}
+
+view gull_view {
+    file = "art/gull.agv";
+}
+
+// The crab in the rock pool. It is only shown when it is found.
+object crab {
+    view = crab_view;
+}
+
+// Gulls in the sky. They share a view, and start their flapping at
+// different points, so the flock does not flap in unison.
+object gull_1 {
+    view = gull_view;
+}
+
+object gull_2 {
+    view = gull_view;
+}
+
+object gull_3 {
+    view = gull_view;
+}
+
+object gull_4 {
+    view = gull_view;
+}
+
+object gull_5 {
+    view = gull_view;
+}
+
+object gull_6 {
+    view = gull_view;
+}
+
+// The tide goes round four stages: 0 is low, 1 rising, 2 high and 3
+// falling. This is true everywhere, so it is a global binding.
+let $stages = 4;
+
+// Gull Island. Its bindings are kept while you are anywhere on the island.
+area island {
+    var $tide = 0;
+    var $beach_visits = 0;
+    var $found_crab = false;
+
+    // The gulls nesting on the headland.
+    var $gulls = 3;
+
+    // How many times you have been into the caves.
+    var $cave_trips = 0;
+
+    room beach {
+        picture = beach_picture;
+        east = cove;
+
+        on enter {
+            $beach_visits += 1;
+
+            // A few more gulls come back to the headland each time, up to
+            // 20. $returning is only needed here, so it lives in a block of
+            // its own.
+            {
+                let $returning = $beach_visits % 3 + 1;
+                if $gulls < 18 {
+                    $gulls += $returning;
+                }
+            }
+
+            // The more gulls there are, the more you see over the headland.
+            // They are shown before any message, so that they are there as
+            // soon as you arrive.
+            gull_1.show(110, 28);
+            gull_2.show(148, 20);
+            if $gulls >= 6 {
+                gull_3.show(96, 16);
+                gull_4.show(116, 10);
+            }
+            if $gulls >= 12 {
+                gull_5.show(100, 38);
+                gull_6.show(147, 34);
+            }
+
+            if $beach_visits == 1 {
+                print("You are on a sandy beach on Gull Island. Above you, the old lighthouse stands on its headland.");
+            } else {
+                print("You are back on the beach. Above you, the lighthouse keeps watch from its headland.");
+            }
+
+            // At high tide the waves drive the gulls up onto the headland, and
+            // they make twice the noise.
+            var $noise = $gulls;
+            if $tide == 2 {
+                $noise *= 2;
+            }
+            if $noise < 6 {
+                print("A few gulls wheel over the headland.");
+            } else if $noise < 12 {
+                print("Gulls crowd the ledges of the headland, calling to each other.");
+            } else {
+                print("The headland is white with gulls, and their cries drown out the sea.");
+            }
+        }
+    }
+
+    room cove {
+        picture = cove_picture;
+        west = beach;
+        east = cave_mouth;
+
+        // The cliff hides half of the headland from the cove. In the cove,
+        // $gulls means the gulls you can see from here: this binding hides
+        // the island's $gulls, which its initializer uses and does not
+        // change.
+        let $gulls = $gulls / 2;
+
+        // Worked out afresh each time you come into the cove.
+        var $pool_covered = $tide == 2;
+        let $crab_appears = $tide == 3 && !$found_crab;
+
+        on enter {
+            // The crab and the gulls are shown first, so that they are there
+            // as soon as you arrive, before any message.
+            if $crab_appears {
+                $found_crab = true;
+                crab.show(104, 128);
+            }
+
+            // The same gulls as on the beach, over the cliff. Here, $gulls is
+            // the cove's: the ones you can see from the cove.
+            gull_1.show(30, 26);
+            if $gulls >= 3 {
+                gull_2.show(60, 16);
+            }
+            if $gulls >= 6 {
+                gull_3.show(80, 30);
+            }
+
+            if $tide == 0 {
+                print("The tide is out. The cove is wide and quiet, and the rock pool is full and still.");
+            } else if $tide == 1 {
+                print("The tide is coming in. Waves run up the sand towards the rock pool.");
+            } else if $pool_covered {
+                print("The tide is high. The sea has covered the rock pool, and laps at the foot of the steps.");
+            } else {
+                print("The tide is going out. The rock pool shows again, brimming with fresh water.");
+            }
+
+            if $crab_appears {
+                print("Something moves at the edge of the rock pool: a small crab, waving its claws.");
+            }
+
+            if $gulls < 3 {
+                print("A gull drifts over the top of the cliff.");
+            } else if $gulls < 6 {
+                print("Gulls glide over the top of the cliff, from the headland beyond.");
+            } else {
+                print("Gulls stream over the top of the cliff in a noisy cloud.");
+            }
+
+            $tide = ($tide + 1) % $stages;
+        }
+    }
+
+    // The caves under the headland, reached from the cove. They are in the
+    // island, so they can use its bindings.
+    area caves {
+        // A new candle for every trip into the caves. It burns down as you
+        // explore them, and the next trip starts with a new one.
+        var $candle = 3;
+
+        // Runs each time you go into the caves from the cove, before the
+        // room's own on enter.
+        on enter {
+            $cave_trips += 1;
+            if $cave_trips == 1 {
+                print("You light the candle you brought with you, and step into the dark.");
+            } else {
+                print("You light a new candle, and step into the dark again.");
+            }
+        }
+
+        // Runs each time you leave the caves, while you are still in the
+        // cave.
+        on exit {
+            if $candle > 0 {
+                print("You blow out your candle, and step out into the daylight.");
+            } else {
+                print("You stumble out into the daylight, blinking.");
+            }
+        }
+
+        room cave_mouth {
+            picture = cave_mouth_picture;
+            west = cove;
+            east = underground_pool;
+
+            on enter {
+                if $candle > 0 {
+                    print("Daylight from the cove falls on the walls of the cave. A passage leads on into the dark.");
+                } else {
+                    print("Without your candle, only the daylight from the cove shows you the way out.");
+                }
+            }
+        }
+
+        room underground_pool {
+            picture = pool_picture;
+            west = cave_mouth;
+
+            on enter {
+                // Whether the candle was still burning when you came in. It
+                // keeps this value even after the candle burns down.
+                let $was_lit = $candle > 0;
+
+                // The candle burns down each time you come to the pool.
+                if $was_lit {
+                    $candle -= 1;
+                }
+
+                if $candle == 0 {
+                    if $was_lit {
+                        print("Your candle gutters and goes out. In the dark, you hear water lapping.");
+                    } else {
+                        print("It is pitch dark. Somewhere in front of you, water laps against the rock.");
+                    }
+                } else {
+                    // The pool is joined to the sea, and rises with the tide.
+                    if $tide == 2 {
+                        print("The sea has found a way in: the pool is brimming, and rises and falls with the waves.");
+                    } else {
+                        print("A still, black pool fills the cavern. Drops of water fall into it from the roof.");
+                    }
+                    if $candle == 1 {
+                        print("Your candle is burning low.");
+                    }
+                }
+            }
+        }
+    }
+}

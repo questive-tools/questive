@@ -335,6 +335,23 @@ fn block_scope_mistake_matches_qvc() {
     );
 }
 
+/// The error shown in chapter 7's "Mistakes" section is what `qvc` reports.
+#[test]
+fn area_scope_mistake_matches_qvc() {
+    mistake_matches_qvc(
+        "07-into-the-caves",
+        "island.qv",
+        "        $tide = ($tide + 1) % $stages;\n",
+        "        $tide = ($tide + 1) % $stages;\n        $candle = 3;\n",
+    );
+}
+
+/// Chapter 7's views are chapter 6's, packaged unchanged.
+#[test]
+fn chapter_7_views_are_packaged_unchanged() {
+    views_are_packaged_unchanged("07-into-the-caves", &["ego.agv", "crab.agv", "gull.agv"]);
+}
+
 /// The tutorial's generated art matches the scripts that generate it.
 #[test]
 fn generated_art_is_up_to_date() {
