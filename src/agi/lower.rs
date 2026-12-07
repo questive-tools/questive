@@ -1175,6 +1175,94 @@ mod tests {
     }
 
     #[test]
+    fn tutorial_chapter_7_plays_as_described() {
+        // Chapter 7 of the tutorial demonstrates area lifetimes with a
+        // candle in the caves; this plays it as its README describes.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("docs/tutorial/07-into-the-caves");
+        let text = std::fs::read_to_string(dir.join("island.qv")).unwrap();
+        let files: Vec<(&str, Vec<u8>)> = [
+            "art/beach.agp",
+            "art/cove.agp",
+            "art/cave_mouth.agp",
+            "art/underground_pool.agp",
+            "art/ego.agv",
+            "art/crab.agv",
+            "art/gull.agv",
+        ]
+        .into_iter()
+        .map(|file| (file, std::fs::read(dir.join(file)).unwrap()))
+        .collect();
+        let resources = compile(&text, &files).unwrap();
+        let mut game = super::super::sim::Machine::new(resources.logics);
+        game.settle();
+        const RIGHT: u8 = 2;
+        const LEFT: u8 = 4;
+        const MOUTH: &str = "Daylight from the cove falls on the walls of the cave. \
+                             A passage leads on into the dark.";
+        const DARK_MOUTH: &str =
+            "Without your candle, only the daylight from the cove shows you the way out.";
+        const STILL: &str =
+            "A still, black pool fills the cavern. Drops of water fall into it from the roof.";
+        const BRIMMING: &str = "The sea has found a way in: the pool is brimming, \
+                                and rises and falls with the waves.";
+        let mut walk = |edge: u8| {
+            game.walk(edge);
+            game.printed()
+        };
+        // The beach, then the cove, which turns the tide from out to
+        // coming in.
+        walk(RIGHT);
+
+        // The first trip: the candle lasts three visits to the pool, and
+        // moving between the cave rooms runs none of the caves' handlers.
+        assert_eq!(
+            walk(RIGHT),
+            [
+                "You light the candle you brought with you, and step into the dark.",
+                MOUTH
+            ]
+        );
+        assert_eq!(walk(RIGHT), [STILL]);
+        assert_eq!(walk(LEFT), [MOUTH]);
+        assert_eq!(walk(RIGHT), [STILL, "Your candle is burning low."]);
+        assert_eq!(walk(LEFT), [MOUTH]);
+        assert_eq!(
+            walk(RIGHT),
+            ["Your candle gutters and goes out. In the dark, you hear water lapping."]
+        );
+        assert_eq!(walk(LEFT), [DARK_MOUTH]);
+        assert_eq!(
+            walk(RIGHT),
+            ["It is pitch dark. Somewhere in front of you, water laps against the rock."]
+        );
+        assert_eq!(walk(LEFT), [DARK_MOUTH]);
+        // Leaving with the candle out; the cove turns the tide to high.
+        let cove = walk(LEFT);
+        assert_eq!(cove[0], "You stumble out into the daylight, blinking.");
+        assert!(cove[1].starts_with("The tide is coming in."));
+
+        // The second trip: the island still counts trips, the candle is
+        // new, and the pool sees the island's tide, now high.
+        assert_eq!(
+            walk(RIGHT),
+            [
+                "You light a new candle, and step into the dark again.",
+                MOUTH
+            ]
+        );
+        assert_eq!(walk(RIGHT), [BRIMMING]);
+        assert_eq!(walk(LEFT), [MOUTH]);
+        // Leaving with the candle still lit.
+        let cove = walk(LEFT);
+        assert_eq!(
+            cove[0],
+            "You blow out your candle, and step out into the daylight."
+        );
+        assert!(cove[1].starts_with("The tide is high."));
+    }
+
+    #[test]
     fn area_lifetimes_with_saving_and_restarting() {
         let (north, east, south, west) = (1, 2, 3, 4);
         let mut game = machine("b2");
