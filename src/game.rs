@@ -10,8 +10,10 @@ use crate::source::Span;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Game {
-    /// Rooms in declaration order.
+    /// Rooms in declaration order, including those in areas.
     pub rooms: Vec<Room>,
+    /// Areas in declaration order, each before the areas nested in it.
+    pub areas: Vec<Area>,
     /// Pictures in declaration order, including unused ones.
     pub pictures: Vec<Resource>,
     /// Views in declaration order, including unused ones.
@@ -66,10 +68,45 @@ impl Coordinate {
     }
 }
 
+impl Game {
+    /// The areas a room in `area` is in, outermost first: `area` and the
+    /// areas enclosing it.
+    pub fn chain(&self, area: Option<usize>) -> Vec<usize> {
+        let mut chain: Vec<usize> =
+            std::iter::successors(area, |&index| self.areas[index].parent).collect();
+        chain.reverse();
+        chain
+    }
+}
+
+/// An area: a scope shared by the rooms declared in it and in the areas
+/// nested in it. Its bindings live while the player is in one of those
+/// rooms.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Area {
+    pub name: String,
+    pub span: Span,
+    /// Index into [`Game::areas`] of the area enclosing it, if any, which
+    /// comes before it.
+    pub parent: Option<usize>,
+    /// The area's bindings, in declaration order, which is the order they
+    /// are initialized in on every entry to the area, before `on enter`.
+    pub bindings: Vec<Binding>,
+    /// Statements of the `on enter` handler, run on entering the area.
+    pub on_enter: Vec<Stmt>,
+    /// Statements of the `on exit` handler, run on leaving the area.
+    pub on_exit: Vec<Stmt>,
+    /// The bindings declared in the area's handlers and their blocks, in
+    /// declaration order.
+    pub locals: Vec<Local>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Room {
     pub name: String,
     pub span: Span,
+    /// Index into [`Game::areas`] of the innermost area the room is in.
+    pub area: Option<usize>,
     /// Index into `pictures` of the picture shown when the room is entered.
     pub picture: Option<usize>,
     /// Where `ego` goes when it walks off each edge of the room that has an
@@ -180,7 +217,8 @@ pub enum Stmt {
         branches: Vec<Branch>,
         otherwise: Vec<Stmt>,
     },
-    /// Declares a local binding, an index into [`Room::locals`], and
+    /// Declares a local binding, an index into the [`Room::locals`] or
+    /// [`Area::locals`] of the room or area whose handler it is in, and
     /// initializes it with `value`. It lives until the end of the
     /// enclosing block.
     Declare { local: usize, value: Expr },
@@ -230,9 +268,12 @@ pub enum Var {
     /// An index into the [`Room::bindings`] of the room containing the
     /// reference.
     Room(usize),
-    /// An index into the [`Room::locals`] of the room containing the
-    /// reference.
+    /// An index into the [`Room::locals`] or [`Area::locals`] of the room
+    /// or area whose handler contains the reference.
     Local(usize),
+    /// An area, an index into [`Game::areas`], and an index into its
+    /// [`Area::bindings`].
+    Area(usize, usize),
 }
 
 /// The type of a value.

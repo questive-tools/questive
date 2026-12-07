@@ -2,19 +2,22 @@
 //! expressions that use them.
 //!
 //! A binding is visible from the end of its declaration to the end of its
-//! scope: the game for a global binding, its room for a room binding, and
-//! the enclosing block for a local binding, declared in a handler or a
-//! block. Source positions decide visibility, so a binding is not visible
-//! in a handler written before it, or in its own initializer.
+//! scope: the game for a global binding, its area for an area binding, its
+//! room for a room binding, and the enclosing block for a local binding,
+//! declared in a handler or a block. Source positions decide visibility,
+//! so a binding is not visible in a handler, room or area written before
+//! it, or in its own initializer.
 //!
-//! A binding may shadow one of the same name in an enclosing scope: a room
-//! binding a global, and a local any binding outside its block. A name is
-//! looked up in the innermost block first, then outwards, then in the room
-//! and the game. Declaring a name twice in the same scope is an error.
+//! A binding may shadow one of the same name in an enclosing scope: an
+//! area binding a global or a binding of an enclosing area, a room binding
+//! any of those, and a local any binding outside its block. A name is
+//! looked up in the innermost block first, then outwards, then in the room,
+//! the areas from the innermost outwards, and the game. Declaring a name
+//! twice in the same scope is an error.
 
 use std::collections::HashMap;
 
-use crate::ast::{self, BinaryOp, Ident, Item, Program};
+use crate::ast::{self, AreaDecl, BinaryOp, Ident, Item, Program, RoomDecl};
 use crate::diagnostic::Diagnostic;
 use crate::game::{Binding, Expr, Local, Type, Var};
 use crate::source::Span;
@@ -116,10 +119,22 @@ struct Frame<'a> {
     declared: HashMap<&'a str, Span>,
 }
 
-/// The bindings declared so far: the game's, and those of the room being
-/// checked, if any, and of the blocks being checked in its handler.
+/// The bindings declared so far: the game's and the areas', and those of
+/// the room being checked, if any, and of the blocks being checked in its
+/// handler or in an area's handler.
 pub struct Scope<'a> {
     globals: Bindings<'a>,
+    /// The bindings of each area, by index into the game's areas.
+    areas: Vec<Bindings<'a>>,
+    /// The name of each area.
+    area_names: Vec<&'a str>,
+    /// The areas enclosing the room or area handler being checked,
+    /// outermost first. While an area's bindings and handlers are checked,
+    /// it is the last.
+    chain: Vec<usize>,
+    /// For each area binding name, the areas declaring it, and where, for
+    /// notes about a binding used outside its area.
+    area_vars: HashMap<&'a str, Vec<(usize, Span)>>,
     /// The bindings of the room being checked.
     room: Bindings<'a>,
     /// The name of the room being checked.
@@ -128,8 +143,8 @@ pub struct Scope<'a> {
     /// where, for notes about a binding used outside its room. Two are
     /// enough to find one that is not the current room.
     rooms: HashMap<&'a str, [Option<(&'a str, Span)>; 2]>,
-    /// The local bindings of the room being checked, in declaration order,
-    /// and their names.
+    /// The local bindings of the room or area being checked, in
+    /// declaration order, and their names.
     locals: Vec<Decl>,
     local_names: Vec<&'a str>,
     /// The blocks being checked, outermost first.
@@ -140,17 +155,23 @@ pub struct Scope<'a> {
 }
 
 impl<'a> Scope<'a> {
-    /// A scope for checking `program`, which has no bindings declared yet.
-    pub fn new(program: &'a Program) -> Self {
-        let globals = program.items.iter().filter_map(|item| match item {
-            Item::Binding(binding) => Some(binding),
-            Item::Object(_) | Item::Room(_) | Item::Picture(_) | Item::View(_) | Item::Area(_) => {
-                None
+    /// A scope for checking `program`, whose areas and rooms, in
+    /// declaration order, are `areas` and `rooms`. No bindings are declared
+    /// yet.
+    pub fn new(program: &'a Program, areas: &[&'a AreaDecl], rooms: &[&'a RoomDecl]) -> Self {
+        let globals = bindings(&program.items);
+        let mut area_vars: HashMap<&str, Vec<(usize, Span)>> = HashMap::new();
+        for (index, area) in areas.iter().enumerate() {
+            for binding in bindings(&area.items) {
+                area_vars
+                    .entry(&binding.name.name)
+                    .or_default()
+                    .push((index, binding.name.span));
             }
-        });
+        }
+        let room_decls = rooms;
         let mut rooms: HashMap<&str, [Option<(&str, Span)>; 2]> = HashMap::new();
-        for item in &program.items {
-            let Item::Room(room) = item else { continue };
+        for room in room_decls {
             for binding in &room.bindings {
                 let found = rooms.entry(&binding.name.name).or_default();
                 let place = Some((room.name.name.as_str(), binding.name.span));
@@ -163,6 +184,13 @@ impl<'a> Scope<'a> {
         }
         Scope {
             globals: Bindings::new(globals),
+            areas: areas
+                .iter()
+                .map(|area| Bindings::new(bindings(&area.items)))
+                .collect(),
+            area_names: areas.iter().map(|area| area.name.name.as_str()).collect(),
+            chain: Vec::new(),
+            area_vars,
             room: Bindings::default(),
             room_name: None,
             rooms,
@@ -190,20 +218,35 @@ impl<'a> Scope<'a> {
         checked.map(|(value, ty)| new_binding(binding, ty, value))
     }
 
-    /// Starts checking `room`, whose bindings are then declared with
-    /// [`Scope::room_binding`].
-    pub fn enter_room(&mut self, room: &'a ast::RoomDecl) {
+    /// Starts checking `room`, in the areas `chain`, outermost first. Its
+    /// bindings are then declared with [`Scope::room_binding`].
+    pub fn enter_room(&mut self, room: &'a RoomDecl, chain: Vec<usize>) {
         self.room = Bindings::new(&room.bindings);
         self.room_name = Some(&room.name.name);
+        self.enter(chain);
+    }
+
+    /// Starts checking the last area of `chain`, the areas enclosing it
+    /// and the area itself, outermost first. Its bindings are then
+    /// declared with [`Scope::area_binding`], and its handlers checked.
+    /// Its areas must have been checked first.
+    pub fn enter_area(&mut self, chain: Vec<usize>) {
+        self.room = Bindings::default();
+        self.room_name = None;
+        self.enter(chain);
+    }
+
+    fn enter(&mut self, chain: Vec<usize>) {
+        self.chain = chain;
         self.locals.clear();
         self.local_names.clear();
         self.ended.clear();
     }
 
-    /// The local bindings of the current room, in declaration order. A
-    /// binding whose initializer has an error is given a type anyway: the
-    /// error means that there is no game.
-    pub fn room_locals(&self) -> Vec<Local> {
+    /// The local bindings of the current room or area, in declaration
+    /// order. A binding whose initializer has an error is given a type
+    /// anyway: the error means that there is no game.
+    pub fn locals(&self) -> Vec<Local> {
         self.locals
             .iter()
             .zip(&self.local_names)
@@ -284,6 +327,23 @@ impl<'a> Scope<'a> {
         }
         let checked = self.initializer(binding, diagnostics);
         self.room.set_last_type(checked.as_ref().map(|(_, ty)| *ty));
+        checked.map(|(value, ty)| new_binding(binding, ty, value))
+    }
+
+    /// Checks a binding of the current area and declares it. An area's
+    /// bindings must be declared in source order.
+    pub fn area_binding(
+        &mut self,
+        binding: &'a ast::Binding,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Option<Binding> {
+        let area = *self.chain.last().expect("an area being checked");
+        // An area binding may shadow a global or an enclosing area's.
+        if let Some(first) = self.areas[area].declare(binding) {
+            diagnostics.push(redeclared(&binding.name, first));
+        }
+        let checked = self.initializer(binding, diagnostics);
+        self.areas[area].set_last_type(checked.as_ref().map(|(_, ty)| *ty));
         checked.map(|(value, ty)| new_binding(binding, ty, value))
     }
 
@@ -374,9 +434,20 @@ impl<'a> Scope<'a> {
             None => match self.room.visible(&name.name, at) {
                 Some(index) => Some((Var::Room(index), &self.room.list[index])),
                 None => self
-                    .globals
-                    .visible(&name.name, at)
-                    .map(|index| (Var::Global(index), &self.globals.list[index])),
+                    .chain
+                    .iter()
+                    .rev()
+                    .find_map(|&area| {
+                        let bindings = &self.areas[area];
+                        bindings
+                            .visible(&name.name, at)
+                            .map(|index| (Var::Area(area, index), &bindings.list[index]))
+                    })
+                    .or_else(|| {
+                        self.globals
+                            .visible(&name.name, at)
+                            .map(|index| (Var::Global(index), &self.globals.list[index]))
+                    }),
             },
         };
         let Some((var, decl)) = found else {
@@ -406,6 +477,12 @@ impl<'a> Scope<'a> {
         }
         let declared = declared
             .or_else(|| self.room.declared.get(key))
+            .or_else(|| {
+                self.chain
+                    .iter()
+                    .rev()
+                    .find_map(|&area| self.areas[area].declared.get(key))
+            })
             .or_else(|| self.globals.declared.get(key));
         if let Some(&span) = declared {
             // A binding declared before the use, but not visible there, is
@@ -425,13 +502,33 @@ impl<'a> Scope<'a> {
             .flatten()
             .flatten()
             .find(|(room, _)| Some(*room) != self.room_name);
-        match elsewhere {
-            Some((room, span)) => error
+        if let Some((room, span)) = elsewhere {
+            return error
                 .with_note_at(
                     *span,
                     format!("a variable `{}` is declared in room `{room}`", name.name),
                 )
-                .with_note("a room variable can only be used in its own room"),
+                .with_note("a room variable can only be used in its own room");
+        }
+        let area = self
+            .area_vars
+            .get(key)
+            .into_iter()
+            .flatten()
+            .find(|(area, _)| !self.chain.contains(area));
+        match area {
+            Some(&(area, span)) => error
+                .with_note_at(
+                    span,
+                    format!(
+                        "a variable `{}` is declared in area `{}`",
+                        name.name, self.area_names[area]
+                    ),
+                )
+                .with_note(
+                    "an area variable can only be used in its area, and in the rooms and \
+                     areas declared in it",
+                ),
             None => error,
         }
     }
@@ -632,6 +729,14 @@ fn not_a_value(diagnostics: &mut Vec<Diagnostic>, span: Span, name: Option<&str>
                 "values are integers, `true`, `false` and variables, whose names start with `$`",
             ),
     });
+}
+
+/// The bindings among `items`, in order.
+fn bindings(items: &[Item]) -> impl Iterator<Item = &ast::Binding> {
+    items.iter().filter_map(|item| match item {
+        Item::Binding(binding) => Some(binding),
+        Item::Object(_) | Item::Room(_) | Item::Picture(_) | Item::View(_) | Item::Area(_) => None,
+    })
 }
 
 fn new_binding(binding: &ast::Binding, ty: Type, value: Expr) -> Binding {

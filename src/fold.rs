@@ -32,8 +32,19 @@ pub struct Limits {
 pub struct Folded {
     /// The game's global bindings, in the same order.
     pub globals: Vec<Binding>,
+    /// For each area, in the same order.
+    pub areas: Vec<FoldedArea>,
     /// For each room, in the same order.
     pub rooms: Vec<FoldedRoom>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoldedArea {
+    pub bindings: Vec<Binding>,
+    pub on_enter: Vec<Stmt>,
+    pub on_exit: Vec<Stmt>,
+    /// The area's local bindings, unchanged.
+    pub locals: Vec<Local>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +62,7 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
     let mut folder = Folder {
         limits,
         globals: Vec::new(),
+        areas: Vec::new(),
         room: Vec::new(),
         locals: Vec::new(),
         immutable: Vec::new(),
@@ -65,13 +77,39 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
             binding
         })
         .collect();
+    // An area comes before the areas nested in it and before its rooms,
+    // which can use its bindings.
+    let areas = game
+        .areas
+        .iter()
+        .map(|area| {
+            folder.enter(&area.locals);
+            folder.areas.push(Vec::new());
+            let bindings = area
+                .bindings
+                .iter()
+                .map(|binding| {
+                    let (binding, known) = folder.binding(binding);
+                    folder.areas.last_mut().expect("the area").push(known);
+                    binding
+                })
+                .collect();
+            let on_enter = folder.stmts(&area.on_enter);
+            let on_exit = folder.stmts(&area.on_exit);
+            FoldedArea {
+                bindings,
+                on_enter,
+                on_exit,
+                locals: area.locals.clone(),
+            }
+        })
+        .collect();
     let rooms = game
         .rooms
         .iter()
         .map(|room| {
             folder.room.clear();
-            folder.locals = vec![None; room.locals.len()];
-            folder.immutable = room.locals.iter().map(|local| !local.mutable).collect();
+            folder.enter(&room.locals);
             let bindings = room
                 .bindings
                 .iter()
@@ -90,7 +128,11 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
         })
         .collect();
     if folder.diagnostics.is_empty() {
-        Ok(Folded { globals, rooms })
+        Ok(Folded {
+            globals,
+            areas,
+            rooms,
+        })
     } else {
         Err(folder.diagnostics)
     }
@@ -107,17 +149,26 @@ struct Folder {
     /// The known values of the global bindings folded so far: `None` for a
     /// `var`, or a `let` whose value is not known.
     globals: Vec<Option<Value>>,
+    /// The same for the bindings of each area folded so far.
+    areas: Vec<Vec<Option<Value>>>,
     /// The same for the bindings of the room being folded.
     room: Vec<Option<Value>>,
-    /// The same for the room's local bindings, set as their declarations
-    /// are folded, which is before any use.
+    /// The same for the local bindings of the room or area being folded,
+    /// set as their declarations are folded, which is before any use.
     locals: Vec<Option<Value>>,
-    /// Whether each of the room's local bindings is a `let`.
+    /// Whether each of those local bindings is a `let`.
     immutable: Vec<bool>,
     diagnostics: Vec<Diagnostic>,
 }
 
 impl Folder {
+    /// Starts folding the handlers of a room or area whose local bindings
+    /// are `locals`.
+    fn enter(&mut self, locals: &[Local]) {
+        self.locals = vec![None; locals.len()];
+        self.immutable = locals.iter().map(|local| !local.mutable).collect();
+    }
+
     /// Folds a binding's initializer, and returns the binding's value if it
     /// is a `let` with a known value.
     fn binding(&mut self, binding: &Binding) -> (Binding, Option<Value>) {
@@ -244,6 +295,7 @@ impl Folder {
                     Var::Global(index) => self.globals[*index],
                     Var::Room(index) => self.room[*index],
                     Var::Local(index) => self.locals[*index],
+                    Var::Area(area, index) => self.areas[*area][*index],
                 };
                 match known {
                     Some(value) => literal(value, *span),
@@ -469,6 +521,56 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn areas() {
+        let (text, result) = folded(
+            "area island {\n\
+                 let $k = 2 + 3;\n\
+                 var $v = $k * 2;\n\
+                 let $run = $v + $k;\n\
+                 on enter { $v = $k + $run; }\n\
+                 area caves {\n\
+                     let $w = $k * 10;\n\
+                     on exit { let $x = $w + 1; $v = $x; }\n\
+                     room pool { on enter { $v = $w + $k; } }\n\
+                 }\n\
+             }",
+            "",
+        );
+        let folded = result.unwrap();
+        let bindings = |area: usize| -> Vec<String> {
+            folded.areas[area]
+                .bindings
+                .iter()
+                .map(|binding| describe(&text, &binding.value))
+                .collect()
+        };
+        // `$run` is a `let` worked out as the game runs, so it is not known.
+        assert_eq!(bindings(0), ["5 <- 2 + 3", "10 <- $k * 2", "? <- $v + $k"]);
+        assert_eq!(bindings(1), ["50 <- $k * 10"]);
+        let assigned = |stmts: &[Stmt]| -> String {
+            let Some(Stmt::Assign { value, .. }) = stmts.last() else {
+                panic!("unexpected statements: {stmts:?}");
+            };
+            describe(&text, value)
+        };
+        let [Stmt::Assign { value, .. }] = &folded.areas[0].on_enter[..] else {
+            panic!("unexpected statements: {:?}", folded.areas[0].on_enter);
+        };
+        let Expr::Binary { lhs, .. } = value else {
+            panic!("expected a sum: {value:?}");
+        };
+        assert_eq!(describe(&text, lhs), "5 <- $k");
+        // A local `let` in an area handler is known too.
+        assert_eq!(assigned(&folded.areas[1].on_exit), "51 <- $x");
+        // Rooms use their areas' known values.
+        assert_eq!(assigned(&folded.rooms[0].on_enter), "55 <- $w + $k");
+
+        let errors = errors("area a { let $big = 200 * 2; room s {} }", "");
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].1, "200 * 2");
     }
 
     #[test]

@@ -275,6 +275,13 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         );
         return Err(diagnostics);
     }
+    if let Some(area) = game.areas.first() {
+        diagnostics.push(
+            Diagnostic::error("areas are not supported by the AGI backend yet")
+                .with_span(area.span),
+        );
+        return Err(diagnostics);
+    }
     if let Some(extra) = game.objects.get(MAX_OBJECTS) {
         diagnostics.push(
             Diagnostic::error("too many objects for AGI")
@@ -766,6 +773,7 @@ mod tests {
         Room {
             name: name.to_string(),
             span: Span::new(0, 0),
+            area: None,
             picture: None,
             exits: Vec::new(),
             bindings: Vec::new(),
@@ -1079,6 +1087,7 @@ mod tests {
     #[test]
     fn hello_world() {
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("hello", vec![print("Hello, World!", 0), quit()])],
             pictures: Vec::new(),
             views: Vec::new(),
@@ -1130,6 +1139,7 @@ mod tests {
     #[test]
     fn only_used_views_are_packaged() {
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("r", vec![])],
             pictures: Vec::new(),
             views: vec![view(b"unused", false), view(DOT, true)],
@@ -1147,6 +1157,7 @@ mod tests {
         let mut beach = room("beach", vec![print("Hi", 0)]);
         beach.picture = Some(0);
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("plain", vec![]), beach],
             pictures: vec![picture("p", true)],
             views: vec![view(DOT, true)],
@@ -1220,6 +1231,7 @@ mod tests {
     ) -> Vec<(String, String)> {
         let data = cel_view(width, height);
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("r", vec![])],
             pictures: Vec::new(),
             views: vec![view(&data, true)],
@@ -1296,6 +1308,7 @@ mod tests {
     #[test]
     fn positions_without_a_view_must_be_on_the_screen() {
         let game = |x: &str, y: &str| Game {
+            areas: Vec::new(),
             rooms: vec![room("r", vec![])],
             pictures: Vec::new(),
             views: Vec::new(),
@@ -1355,6 +1368,7 @@ mod tests {
     fn position_notes() {
         let data = cel_view(12, 30);
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("r", vec![])],
             pictures: Vec::new(),
             views: vec![view(&data, true)],
@@ -1386,6 +1400,7 @@ mod tests {
         let mut cove = room("cove", vec![]);
         cove.picture = Some(0);
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![beach, room("plain", vec![]), cove],
             pictures: vec![
                 picture("a", true),
@@ -1441,6 +1456,7 @@ mod tests {
     fn games_without_pictures_or_ego_need_no_black_picture() {
         // As in M1: no picture commands at all.
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("a", vec![]), room("b", vec![])],
             pictures: Vec::new(),
             views: Vec::new(),
@@ -1485,6 +1501,7 @@ mod tests {
         let mut cove = room("cove", vec![]);
         cove.exits = vec![exit(Direction::West, 0), exit(Direction::South, 1)];
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![beach, cove],
             pictures: Vec::new(),
             views: Vec::new(),
@@ -1520,6 +1537,7 @@ mod tests {
     #[test]
     fn rooms_are_numbered_from_one_in_order() {
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("a", vec![]), room("b", vec![]), room("c", vec![])],
             pictures: Vec::new(),
             views: Vec::new(),
@@ -1538,6 +1556,7 @@ mod tests {
     #[test]
     fn messages_are_shared_within_a_room() {
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("r", vec![print("a", 0), print("b", 0), print("a", 0)])],
             pictures: Vec::new(),
             views: Vec::new(),
@@ -1562,6 +1581,7 @@ mod tests {
     fn percent_is_rejected() {
         for (text, index) in [("%v42", 0), ("100%", 3), ("a %x b %", 2)] {
             let game = Game {
+                areas: Vec::new(),
                 rooms: vec![room("r", vec![print(text, 10)])],
                 pictures: Vec::new(),
                 views: Vec::new(),
@@ -1578,6 +1598,7 @@ mod tests {
         }
         // Both problems are reported.
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("r", vec![print("é%", 0)])],
             pictures: Vec::new(),
             views: Vec::new(),
@@ -1594,6 +1615,7 @@ mod tests {
     fn unsupported_characters_are_source_located() {
         // The literal "café…" starts at offset 10, so `é` is at 14.
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("r", vec![print("café…", 10)])],
             pictures: Vec::new(),
             views: Vec::new(),
@@ -1617,6 +1639,7 @@ mod tests {
 
         for text in ["tab\there", "\u{7f}"] {
             let game = Game {
+                areas: Vec::new(),
                 rooms: vec![room("r", vec![print(text, 0)])],
                 pictures: Vec::new(),
                 views: Vec::new(),
@@ -1634,6 +1657,7 @@ mod tests {
     fn printable_ascii_is_accepted() {
         let all: String = (' '..='~').filter(|&c| c != '%').collect();
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("r", vec![print(&all, 0)])],
             pictures: Vec::new(),
             views: Vec::new(),
@@ -1650,6 +1674,7 @@ mod tests {
     fn too_many_messages() {
         let prints = (0..256).map(|n| print(&n.to_string(), 0)).collect();
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("r", prints)],
             pictures: Vec::new(),
             views: Vec::new(),
@@ -1669,6 +1694,7 @@ mod tests {
     #[test]
     fn too_many_rooms() {
         let game = Game {
+            areas: Vec::new(),
             rooms: (0..256).map(|n| room(&format!("r{n}"), vec![])).collect(),
             pictures: Vec::new(),
             views: Vec::new(),

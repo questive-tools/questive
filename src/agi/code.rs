@@ -395,6 +395,7 @@ impl<'a> Code<'a> {
                 self.storage.rooms[self.room.expect("room bindings are used in rooms")].0[index]
             }
             Var::Local(index) => self.locals[index],
+            Var::Area(..) => unreachable!("areas are rejected before code is generated"),
         };
         slot.expect("a binding whose value is not known has storage")
     }
