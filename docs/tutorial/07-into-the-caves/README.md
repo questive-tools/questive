@@ -1,6 +1,6 @@
 # 7. Into the Caves
 
-At the foot of the cliff in the cove, under the steps, there is the mouth of a cave. A passage leads from it to an underground pool, deep in the headland. Bring a candle: it burns down as you explore, and you will need a new one for each trip.
+At the foot of the cliff in the cove, under the steps, there is the mouth of a cave. A passage leads from it to an underground pool, deep in the headland. Bring a candle: it burns down a little each time you come to the pool, and you will need a new one for each trip. The game does not keep time, so the candle does not burn while you stand still or walk around a room: it only burns at the pool, which keeps it simple.
 
 This chapter is about areas: groups of rooms with bindings and handlers of their own, which last while you are in any of their rooms.
 
@@ -255,13 +255,21 @@ area island {
             west = cave_mouth;
 
             on enter {
+                // Whether the candle was still burning when you came in. It
+                // keeps this value even after the candle burns down.
+                let $was_lit = $candle > 0;
+
                 // The candle burns down each time you come to the pool.
-                if $candle > 0 {
+                if $was_lit {
                     $candle -= 1;
                 }
 
                 if $candle == 0 {
-                    print("Your candle gutters and goes out. In the dark, you hear water lapping.");
+                    if $was_lit {
+                        print("Your candle gutters and goes out. In the dark, you hear water lapping.");
+                    } else {
+                        print("It is pitch dark. Somewhere in front of you, water laps against the rock.");
+                    }
                 } else {
                     // The pool is joined to the sea, and rises with the tide.
                     if $tide == 2 {
@@ -301,7 +309,7 @@ An area's bindings get their starting values when you come into the area, from a
 
 Every room is on the island, so you never leave it, and the island's bindings last the whole game, like global ones. They would start again if you could leave the island and come back.
 
-Saving a game keeps every binding, and restoring it puts you back where you were, with the same candle.
+Saving a game keeps every live binding: the globals, the bindings of the areas you are in, and those of the room you are in. Restoring it puts you back where you were, with the same candle. Bindings of areas you have left, and the locals of handlers and blocks, are gone, and restoring does not bring them back: if you save in the cove, burn a candle down in the caves and then restore, you are back in the cove, and your next trip starts with a new candle.
 
 ### Entering and leaving an area
 
@@ -343,9 +351,9 @@ after creating the `island-saves` directory, or copy the interpreter files of an
 
 The game starts on the beach, as in chapter 6. Walk right into the cove, then up past the rock pool, and right along the foot of the cliff, into the cave. You light your candle, and when you close that message, the cave mouth is described. Walk right into the passage to reach the underground pool.
 
-Walk back and forth between the cave mouth and the pool. Each time you come to the pool, your candle burns down: on the second visit it is burning low, and on the third, it goes out. Walk left out of the cave: you stumble into the daylight, and then the cove greets you. Go back into the cave, and you light a new candle, which lasts as long as the first. Leave before it goes out, and you blow it out instead.
+Walk back and forth between the cave mouth and the pool. Each time you come to the pool, your candle burns down: on the second visit it is burning low, and on the third, it goes out. After that, the pool is pitch dark. Walking between the two rooms runs neither of the caves' handlers. Walk left out of the cave: you stumble into the daylight, and then the cove greets you. Go back into the cave, and you light a new candle, which lasts as long as the first. Leave before it goes out, and you blow it out instead.
 
-The underground pool is joined to the sea. When the tide is high, it is brimming.
+The underground pool is joined to the sea, and the pool uses the island's `$tide` to know it. On the first trip, the tide is coming in, as the cove turned it on your first visit, and the pool is still. Coming out of the caves enters the cove, which turns the tide to high. Go straight back into the caves: with your new candle, the pool is brimming. The candle started again, but the tide did not, because it belongs to the island.
 
 Coming back out of the caves takes you into the cove again, and the tide turns each time you come into the cove, so trips into the caves bring the crab's visit sooner. The gulls are as in chapter 6. Press Alt+Z to leave.
 

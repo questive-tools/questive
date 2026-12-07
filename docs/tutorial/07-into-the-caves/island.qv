@@ -242,13 +242,21 @@ area island {
             west = cave_mouth;
 
             on enter {
+                // Whether the candle was still burning when you came in. It
+                // keeps this value even after the candle burns down.
+                let $was_lit = $candle > 0;
+
                 // The candle burns down each time you come to the pool.
-                if $candle > 0 {
+                if $was_lit {
                     $candle -= 1;
                 }
 
                 if $candle == 0 {
-                    print("Your candle gutters and goes out. In the dark, you hear water lapping.");
+                    if $was_lit {
+                        print("Your candle gutters and goes out. In the dark, you hear water lapping.");
+                    } else {
+                        print("It is pitch dark. Somewhere in front of you, water laps against the rock.");
+                    }
                 } else {
                     // The pool is joined to the sea, and rises with the tide.
                     if $tide == 2 {
