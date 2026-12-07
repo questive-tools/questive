@@ -219,6 +219,52 @@ room beach {
 }
 
 #[test]
+fn areas_compile() {
+    let text = "\
+var $trips = 0;
+
+object ego { location = beach; }
+
+area island {
+    var $tide = 0;
+
+    on enter {
+        $trips += 1;
+    }
+
+    room beach {
+        east = cove;
+    }
+
+    area caves {
+        var $candle = 10;
+
+        on exit {
+            print(\"You blow out the candle.\");
+        }
+
+        room cove {
+            west = beach;
+            on enter {
+                $candle -= 1;
+            }
+        }
+    }
+}
+";
+    let path = source("areas_compile", "game.qv", text.as_bytes());
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(path.parent().unwrap())
+        .args(["game.qv", "-o", "game", "--force"])
+        .output()
+        .expect("run qvc");
+    // `ego` has no view, so the exits are warned about.
+    assert!(stderr(&out).starts_with("warning:"), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(0));
+    assert!(path.parent().unwrap().join("game/LOGDIR").exists());
+}
+
+#[test]
 fn programs_at_the_parser_limits_are_checked() {
     // 256 binary operators in an expression, and 64 levels of blocks,
     // including standalone blocks, parentheses and `!`, as the parser
