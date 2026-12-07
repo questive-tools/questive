@@ -144,7 +144,9 @@ impl<'a> Scope<'a> {
     pub fn new(program: &'a Program) -> Self {
         let globals = program.items.iter().filter_map(|item| match item {
             Item::Binding(binding) => Some(binding),
-            Item::Object(_) | Item::Room(_) | Item::Picture(_) | Item::View(_) => None,
+            Item::Object(_) | Item::Room(_) | Item::Picture(_) | Item::View(_) | Item::Area(_) => {
+                None
+            }
         });
         let mut rooms: HashMap<&str, [Option<(&str, Span)>; 2]> = HashMap::new();
         for item in &program.items {

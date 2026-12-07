@@ -94,6 +94,8 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
             Item::Picture(decl) => pictures.add(decl, Kind::Picture, read, &mut diagnostics),
             Item::View(decl) => views.add(decl, Kind::View, read, &mut diagnostics),
             Item::Binding(binding) => globals.extend(scope.global(binding, &mut diagnostics)),
+            Item::Area(area) => diagnostics
+                .push(Diagnostic::error("`area` is not supported yet").with_span(area.name.span)),
             Item::Object(_) | Item::Room(_) => {}
         }
     }
@@ -133,7 +135,11 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
         .iter()
         .filter_map(|item| match item {
             Item::Room(room) => Some(room),
-            Item::Object(_) | Item::Picture(_) | Item::View(_) | Item::Binding(_) => None,
+            Item::Object(_)
+            | Item::Picture(_)
+            | Item::View(_)
+            | Item::Binding(_)
+            | Item::Area(_) => None,
         })
         .collect();
     // Rooms by name. A duplicate name keeps the first room, as for
@@ -269,7 +275,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 next_view += 1;
                 (decl, Kind::View, &views.list[next_view - 1])
             }
-            Item::Object(_) | Item::Room(_) | Item::Binding(_) => continue,
+            Item::Object(_) | Item::Room(_) | Item::Binding(_) | Item::Area(_) => continue,
         };
         if !resource.used {
             diagnostics.push(
@@ -316,7 +322,7 @@ fn declare<'a>(program: &'a Program, diagnostics: &mut Vec<Diagnostic>) -> Names
             Item::Room(room) => (Kind::Room, &room.name),
             Item::Picture(picture) => (Kind::Picture, &picture.name),
             Item::View(view) => (Kind::View, &view.name),
-            Item::Binding(_) => continue,
+            Item::Binding(_) | Item::Area(_) => continue,
         };
         match names.get(name.name.as_str()) {
             Some(&(first_kind, first_span)) => {

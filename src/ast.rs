@@ -11,6 +11,7 @@ pub struct Program {
 pub enum Item {
     Object(ObjectDecl),
     Room(RoomDecl),
+    Area(AreaDecl),
     Picture(ResourceDecl),
     View(ResourceDecl),
     /// A game-global binding.
@@ -43,6 +44,15 @@ pub struct RoomDecl {
     pub properties: Vec<Property>,
     /// Bindings declared directly in the room, in order.
     pub bindings: Vec<Binding>,
+    pub handlers: Vec<Handler>,
+}
+
+/// `area NAME { ... }`: a scope shared by the rooms declared in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AreaDecl {
+    pub name: Ident,
+    /// The area's bindings, rooms and nested areas, in declaration order.
+    pub items: Vec<Item>,
     pub handlers: Vec<Handler>,
 }
 
