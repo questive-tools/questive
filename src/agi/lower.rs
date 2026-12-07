@@ -1,9 +1,9 @@
 //! Lowers a checked [`Game`] to AGI resources.
 //!
-//! Each room becomes a logic, numbered from 1 in declaration order. Each
-//! picture that a room uses is numbered from 0 in declaration order, and so
-//! is each view used by `ego` or another object; unused pictures and views
-//! are left out. `ego` is animated object 0, and the other objects follow in
+//! Each room, including those in areas, becomes a logic, numbered from 1 in
+//! declaration order. Each picture that a room uses is numbered from 0 in
+//! declaration order, and so is each view used by `ego` or another object;
+//! unused pictures and views are left out. `ego` is animated object 0, and the other objects follow in
 //! declaration order. Logic 0 is the main logic, which the interpreter runs
 //! every cycle:
 //!
@@ -55,7 +55,6 @@
 //!
 //! ```text
 //! if (isset(f5)) {
-//!     ...                        // initialize the room's bindings
 //!     assignn(v200, PICTURE);    // picture commands take a variable
 //!     load.pic(v200);
 //!     draw.pic(v200);
@@ -69,19 +68,36 @@
 //!     }
 //!     draw(o0);
 //!     show.pic();                // if a picture was drawn
-//!     animate.obj(oN);           // for each object shown in on enter
+//!     animate.obj(oN);           // for each object this logic may show
 //!     load.view(VIEW);
 //!     set.view(oN, VIEW);
 //!     set.cel(oN, PHASE);        // N modulo the cels of loop 0
 //!     ignore.objs(oN);           // never stops ego
 //!     ignore.horizon(oN);        // may be in the sky
+//!     assignv(vT, v1);           // for each area the room is in,
+//!     subn(vT, FIRST);           // outermost first: unless the previous
+//!     if (greatern(vT, LAST - FIRST)) {  // room, v1, is one of the
+//!         ...                    // area's, FIRST to LAST, initialize its
+//!         ...                    // bindings and run its on enter
+//!     }
+//!     ...                        // initialize the room's bindings
 //!     ...                        // on enter, where OBJECT.show(X, Y) is
 //! }                              // erase(oN); position(oN, X, Y); draw(oN);
 //! if (equaln(v2, EDGE)) {        // for each exit: ego walked into its edge
-//!     new.room(ROOM);            // puts ego at the opposite edge
+//!     ...                        // on exit of each area left, innermost
+//!     new.room(ROOM);            // first; puts ego at the opposite edge
 //! }
 //! return();
 //! ```
+//!
+//! An area's rooms, including those of the areas nested in it, are declared
+//! together, so their numbers are a range. `new.room` sets v1 to the room
+//! being left, and to 0 at the start of a game, so a room knows which of
+//! its areas are newly entered without bookkeeping of its own: those whose
+//! range does not include v1. AGI's arithmetic wraps, so `v1 - FIRST` is
+//! greater than `LAST - FIRST` exactly when v1 is outside the range, which
+//! needs no `||`. Which areas an exit leaves is known when the game is
+//! compiled: those its room is in and the exit's room is not.
 
 use crate::diagnostic::Diagnostic;
 use crate::fold;
@@ -96,6 +112,9 @@ use super::view;
 const NEW_ROOM_FLAG: u8 = 5;
 /// The current room number, set by `new.room`.
 const ROOM_VAR: u8 = 0;
+/// The room number before the last `new.room`, which sets it: 0 when the
+/// game starts or restarts, as the main logic is logic 0.
+const PREVIOUS_ROOM_VAR: u8 = 1;
 /// The edge `ego` has just walked into, during the cycle it does so: 1 for
 /// the top (or the horizon), 2 the right, 3 the bottom and 4 the left, as
 /// in Sierra's `MOVEOBJS.C`; otherwise 0.
@@ -290,7 +309,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     // Values are checked before storage is allocated, which needs to know
     // which `let` bindings have known values.
     let storage = fold::fold(game, LIMITS).and_then(|folded| {
-        let storage = code::allocate(&folded)?;
+        let storage = code::allocate(game, &folded)?;
         Ok((folded, storage))
     });
     let (folded, storage) = match storage {
@@ -301,6 +320,10 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         }
     };
 
+    for area in &folded.areas {
+        check_shows(&area.on_enter, game, views, &mut diagnostics);
+        check_shows(&area.on_exit, game, views, &mut diagnostics);
+    }
     for room in &folded.rooms {
         check_shows(&room.on_enter, game, views, &mut diagnostics);
     }
@@ -402,7 +425,26 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             .iter()
             .any(|room| room.picture.is_some() == picture)
     };
-    let shows = folded.rooms.iter().any(|room| has_show(&room.on_enter));
+    let shows = folded.rooms.iter().any(|room| has_show(&room.on_enter))
+        || folded
+            .areas
+            .iter()
+            .any(|area| has_show(&area.on_enter) || has_show(&area.on_exit));
+
+    // The rooms in each area, and the areas nested in it, are declared
+    // together, so their numbers are a range: the first and last room's.
+    // An area without rooms is never entered.
+    let mut area_rooms: Vec<Option<(u8, u8)>> = vec![None; game.areas.len()];
+    for (index, room) in game.rooms.iter().enumerate() {
+        let number = room_number(index);
+        for area in game.chain(room.area) {
+            let range = area_rooms[area].get_or_insert((number, number));
+            if range.1 != number {
+                debug_assert_eq!(range.1 + 1, number, "an area's rooms are consecutive");
+                range.1 = number;
+            }
+        }
+    }
     let black = ((has_picture(true) || ego.is_some() || shows) && has_picture(false)).then(|| {
         pictures.push(BLACK_PICTURE.to_vec());
         u8::try_from(pictures.len() - 1).expect("room count checked")
@@ -410,9 +452,58 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
 
     for (index, (room, folded_room)) in game.rooms.iter().zip(&folded.rooms).enumerate() {
         let mut messages = Messages::default();
+        let chain = game.chain(room.area);
+        let mut handler = Vec::new();
+        let mut exits = Vec::new();
+        let shown = {
+            let mut code = Code::new(&storage, Some(index), &mut messages, &mut diagnostics);
+            // Each area the room is in is newly entered unless the previous
+            // room was in it too, outermost first: its bindings are
+            // initialized, then its `on enter` runs. Then the room's.
+            for &area in &chain {
+                let (first, last) = area_rooms[area].expect("an area with a room");
+                let folded_area = &folded.areas[area];
+                code.unless_in(
+                    PREVIOUS_ROOM_VAR,
+                    first..=last,
+                    |code, out| {
+                        code.initialize_area(area, &folded_area.bindings, out);
+                        code.area_handler(area, &folded_area.on_enter, out);
+                    },
+                    game.areas[area].span,
+                    &mut handler,
+                );
+            }
+            code.initialize(&folded_room.bindings, &mut handler);
+            code.stmts(&folded_room.on_enter, &mut handler);
+            // Walking off an edge with an exit leaves the areas the exit's
+            // room is not in, innermost first, running their `on exit`
+            // while this room is still shown, then goes to the room.
+            // `new.room` puts `ego` at the opposite edge.
+            for exit in &room.exits {
+                let edge = match exit.direction {
+                    Direction::North => 1,
+                    Direction::East => 2,
+                    Direction::South => 3,
+                    Direction::West => 4,
+                };
+                let target = game.chain(game.rooms[exit.room].area);
+                let common = chain
+                    .iter()
+                    .zip(&target)
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                let mut body = Vec::new();
+                for &area in chain[common..].iter().rev() {
+                    code.area_handler(area, &folded.areas[area].on_exit, &mut body);
+                }
+                body.push(Instr::NewRoom(room_number(exit.room)));
+                exits.push(Instr::If(Cond::EqualN(EGO_EDGE_VAR, edge), body));
+            }
+            code.shown().clone()
+        };
+
         let mut on_enter = Vec::new();
-        Code::new(&storage, Some(index), &mut messages, &mut diagnostics)
-            .initialize(&folded_room.bindings, &mut on_enter);
         let picture = match room.picture {
             Some(index) => Some(numbers[index].expect("a room's picture is used")),
             None => black,
@@ -444,12 +535,10 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         if picture.is_some() {
             on_enter.push(Instr::ShowPic);
         }
-        let mut handler = Vec::new();
-        let mut code = Code::new(&storage, Some(index), &mut messages, &mut diagnostics);
-        code.stmts(&folded_room.on_enter, &mut handler);
-        // Every object the handler may show is set up first, so that `show`
-        // only has to place it, and showing it again keeps its phase.
-        for &object in code.shown() {
+        // Every object this logic may show, in an area's handler or the
+        // room's, is set up first, so that `show` only has to place it, and
+        // showing it again keeps its phase.
+        for &object in &shown {
             let number = code::object_number(object);
             let view_index = game.objects[object].view;
             let view = view_numbers[view_index].expect("an object's view is used");
@@ -465,21 +554,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         }
         on_enter.extend(handler);
         let mut code = vec![Instr::If(Cond::IsSet(NEW_ROOM_FLAG), on_enter)];
-        // Walking off an edge with an exit goes to its room. `new.room`
-        // puts `ego` at the opposite edge.
-        for exit in &room.exits {
-            let edge = match exit.direction {
-                Direction::North => 1,
-                Direction::East => 2,
-                Direction::South => 3,
-                Direction::West => 4,
-            };
-            let target = u8::try_from(exit.room + 1).expect("room count checked");
-            code.push(Instr::If(
-                Cond::EqualN(EGO_EDGE_VAR, edge),
-                vec![Instr::NewRoom(target)],
-            ));
-        }
+        code.extend(exits);
         code.push(Instr::Return);
         let resource = logic::encode(&code)
             .and_then(|code| logic::resource(&code, &messages.0))
@@ -506,6 +581,11 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     } else {
         Err(diagnostics)
     }
+}
+
+/// The logic number of the room at `index` in the game's rooms.
+fn room_number(index: usize) -> u8 {
+    u8::try_from(index + 1).expect("room count checked")
 }
 
 /// Checks `ego`'s starting position, returning the coordinates. They must
@@ -677,16 +757,17 @@ fn cel_note(width: u64, height: u64) -> String {
 pub(super) struct Messages(Vec<Vec<u8>>);
 
 impl Messages {
-    /// The 1-based number of a message, adding it if it is new.
+    /// The 1-based number of a message, adding it if it is new, or `None`
+    /// if it is new and the table is full.
     pub(super) fn number(&mut self, text: Vec<u8>) -> Option<u8> {
-        let index = match self.0.iter().position(|m| *m == text) {
-            Some(index) => index,
-            None => {
-                self.0.push(text);
-                self.0.len() - 1
-            }
-        };
-        u8::try_from(index + 1).ok()
+        if let Some(index) = self.0.iter().position(|m| *m == text) {
+            return u8::try_from(index + 1).ok();
+        }
+        // A message that does not fit is left out, so that the error is
+        // reported once, and not again as a logic too large to encode.
+        let number = u8::try_from(self.0.len() + 1).ok()?;
+        self.0.push(text);
+        Some(number)
     }
 }
 
@@ -766,6 +847,7 @@ mod tests {
         Room {
             name: name.to_string(),
             span: Span::new(0, 0),
+            area: None,
             picture: None,
             exits: Vec::new(),
             bindings: Vec::new(),
@@ -898,6 +980,239 @@ mod tests {
         code.windows(wanted.len()).any(|window| window == wanted)
     }
 
+    /// A game for the area transition matrix. Rooms are numbered from 1:
+    /// `top` 1, `a1` 2, `b1` 3, `b2` 4, `a2` 5 and `c1` 6. Exits go north
+    /// (1), east (2), south (3) and west (4).
+    const AREAS: &str = "object ego { location = START; }
+        var $g = 0;
+        room top {
+            east = a1;
+            let $seen = $g;
+            on enter { print(\"top\"); if $seen == 5 { print(\"top sees 5\"); } }
+        }
+        area outer {
+            var $visits = 0;
+            on enter { $visits += 1; print(\"enter outer\"); }
+            on exit { if $g == 5 { print(\"exit outer sees 5\"); } print(\"exit outer\"); }
+            room a1 { north = a1; east = b1; south = a2; west = top; on enter { print(\"a1\"); } }
+            area inner {
+                var $n = 10;
+                let $snap = $visits;
+                on enter {
+                    print(\"enter inner\");
+                    if $snap == 1 { print(\"snap 1\"); }
+                }
+                on exit {
+                    if $n == 11 { print(\"exit inner n 11\"); }
+                    $g = 5;
+                    print(\"exit inner\");
+                }
+                room b1 {
+                    north = b2; east = c1; south = top; west = a1;
+                    on enter { print(\"b1\"); if $n == 10 { print(\"n 10\"); } }
+                }
+                room b2 { south = b1; on enter { $n += 1; print(\"b2\"); } }
+            }
+            room a2 { north = a1; on enter { print(\"a2\"); } }
+        }
+        area other {
+            on enter { print(\"enter other\"); }
+            on exit { $g = 0; print(\"exit other\"); }
+            room c1 { west = b1; on enter { print(\"c1\"); } }
+        }
+        area empty { on enter { print(\"never\"); } }";
+
+    fn machine(start: &str) -> super::super::sim::Machine {
+        let resources = compile(&AREAS.replace("START", start), &[]).unwrap();
+        let mut machine = super::super::sim::Machine::new(resources.logics);
+        machine.settle();
+        machine
+    }
+
+    #[test]
+    fn area_transitions() {
+        use super::super::sim::Event;
+        let (north, east, south, west) = (1, 2, 3, 4);
+        // Starting in nested areas enters each, outermost first, then the
+        // room. The outer area's `on enter` runs before the inner area's
+        // bindings are initialized, which see its effect.
+        let mut game = machine("b1");
+        assert_eq!(
+            game.printed(),
+            ["enter outer", "enter inner", "snap 1", "b1", "n 10"]
+        );
+        // Within an area, no area handlers run, and its bindings are kept.
+        game.walk(north);
+        assert_eq!(game.printed(), ["b2"]);
+        game.walk(south);
+        assert_eq!(game.printed(), ["b1"]);
+        // Leaving the inner area runs its `on exit`, which sees its live
+        // bindings, while the old room is still shown: before the next
+        // picture is drawn.
+        game.walk(west);
+        assert_eq!(
+            game.take(),
+            [
+                Event::Print("exit inner n 11".into()),
+                Event::Print("exit inner".into()),
+                Event::Print("a1".into())
+            ]
+        );
+        // A self-transition runs no area handlers.
+        game.walk(north);
+        assert_eq!(game.printed(), ["a1"]);
+        // Entering the inner area again initializes its bindings afresh;
+        // the outer area's are kept, so its `on enter` does not run.
+        game.walk(east);
+        assert_eq!(game.printed(), ["enter inner", "snap 1", "b1", "n 10"]);
+        // Across nesting depths, into a sibling area: exits innermost
+        // first, each seeing the effects of the one before, then enters.
+        game.walk(east);
+        assert_eq!(
+            game.printed(),
+            [
+                "exit inner",
+                "exit outer sees 5",
+                "exit outer",
+                "enter other",
+                "c1"
+            ]
+        );
+        // And back: the outer area is entered afresh, so `$visits` is 1
+        // again.
+        game.walk(west);
+        assert_eq!(
+            game.printed(),
+            [
+                "exit other",
+                "enter outer",
+                "enter inner",
+                "snap 1",
+                "b1",
+                "n 10"
+            ]
+        );
+        // Leaving every area for a top-level room, whose initializer sees
+        // what the exit handlers did.
+        game.walk(south);
+        assert_eq!(
+            game.printed(),
+            [
+                "exit inner",
+                "exit outer sees 5",
+                "exit outer",
+                "top",
+                "top sees 5"
+            ]
+        );
+        game.walk(east);
+        assert_eq!(game.printed(), ["enter outer", "a1"]);
+        game.walk(south);
+        assert_eq!(game.printed(), ["a2"]);
+    }
+
+    #[test]
+    fn area_transitions_and_drawing() {
+        use super::super::sim::Event::{Draw, Picture, Print, ShowPic};
+        // The order of what is drawn and printed: exit handlers run before
+        // the destination's picture is drawn; the destination's picture and
+        // `ego` are shown before an area's `on enter`, which comes before
+        // the room's.
+        let text = "object ego { location = a; view = v; x = 70; y = 100; }\n\
+                    view v { file = \"v.agv\"; }\n\
+                    object crab { view = v; }\n\
+                    picture pa { file = \"a.agp\"; }\n\
+                    picture pb { file = \"b.agp\"; }\n\
+                    area shore { \
+                        on enter { crab.show(10, 50); print(\"enter shore\"); } \
+                        on exit { print(\"exit shore\"); } \
+                        room a { picture = pa; east = b; on enter { print(\"room a\"); } } \
+                    }\n\
+                    room b { picture = pb; west = a; on enter { print(\"room b\"); } }";
+        let files = [
+            ("v.agv", DOT.to_vec()),
+            ("a.agp", vec![0xF0, 1, 0xFF]),
+            ("b.agp", vec![0xF0, 2, 0xFF]),
+        ];
+        let resources = compile(text, &files).unwrap();
+        let mut game = super::super::sim::Machine::new(resources.logics);
+        game.settle();
+        let print = |text: &str| Print(text.into());
+        assert_eq!(
+            game.take(),
+            [
+                Picture(0),
+                Draw(0),
+                ShowPic,
+                Draw(1),
+                print("enter shore"),
+                print("room a")
+            ]
+        );
+        game.walk(2);
+        assert_eq!(
+            game.take(),
+            [
+                print("exit shore"),
+                Picture(1),
+                Draw(0),
+                ShowPic,
+                print("room b")
+            ]
+        );
+        game.walk(4);
+        assert_eq!(
+            game.take(),
+            [
+                Picture(0),
+                Draw(0),
+                ShowPic,
+                Draw(1),
+                print("enter shore"),
+                print("room a")
+            ]
+        );
+    }
+
+    #[test]
+    fn area_lifetimes_with_saving_and_restarting() {
+        let (north, east, south, west) = (1, 2, 3, 4);
+        let mut game = machine("b2");
+        assert_eq!(
+            game.printed(),
+            ["enter outer", "enter inner", "snap 1", "b2"]
+        );
+        // `$n` is 11 after entering `b2`.
+        let saved = game.save();
+        game.walk(south);
+        game.walk(west);
+        game.walk(west);
+        assert_eq!(game.room(), 1);
+        game.take();
+        // Restoring runs no handlers, and brings back the area chain and
+        // its bindings.
+        game.restore(&saved);
+        assert_eq!(game.room(), 4);
+        assert!(game.take().is_empty());
+        game.walk(south);
+        assert_eq!(game.printed(), ["b1"]);
+        game.walk(west);
+        assert_eq!(game.printed(), ["exit inner n 11", "exit inner", "a1"]);
+        // Restarting runs the starting room's whole chain again, even from
+        // a room in the same areas.
+        game.walk(east);
+        game.walk(north);
+        game.take();
+        game.restart();
+        assert_eq!(
+            game.printed(),
+            ["enter outer", "enter inner", "snap 1", "b2"]
+        );
+        // A top-level starting room enters no areas.
+        let mut game = machine("top");
+        assert_eq!(game.printed(), ["top"]);
+    }
+
     #[test]
     fn decorative_objects() {
         let text = "object ego { location = r; }\n\
@@ -979,6 +1294,97 @@ mod tests {
         assert!(contains(&code, &shown));
         let (code, _) = decode(&resources.logics[2]);
         assert!(contains(&code, &black));
+    }
+
+    #[test]
+    fn areas_with_nothing_to_run_are_not_tested() {
+        // An area with nothing to initialize and no entry handler, such as
+        // one that only organizes rooms or holds known `let` bindings,
+        // needs no test of the previous room, and so no temporary: the room
+        // can use every variable.
+        let vars: String = (0..218).map(|i| format!("var $v{i} = {i};")).collect();
+        let text = format!(
+            "object ego {{ location = r; }}\n\
+             area org {{ let $k = 5; on exit {{}} \
+                 area inner {{ on enter {{}} room r {{ {vars} on enter {{ $v0 = $k; }} }} }} \
+             }}"
+        );
+        let resources = compile(&text, &[]).unwrap();
+        let (code, _) = decode(&resources.logics[1]);
+        let tests_previous_room = |code: &[u8]| {
+            code.windows(3)
+                .any(|w| w[0] == 0x04 && w[2] == PREVIOUS_ROOM_VAR)
+        };
+        assert!(!tests_previous_room(&code));
+        // An area with something to run is still tested.
+        let resources = compile(
+            "object ego { location = r; } area a { var $n = 1; room r {} }",
+            &[],
+        )
+        .unwrap();
+        assert!(tests_previous_room(&decode(&resources.logics[1]).0));
+    }
+
+    #[test]
+    fn objects_shown_by_areas() {
+        // Objects shown by an area's handlers are set up in every room
+        // logic that may run them: on entering the area, or leaving it by
+        // an exit. Showing one needs the black picture, as in a room.
+        let text = "object ego { location = a; }\n\
+                    view v { file = \"v.agv\"; }\n\
+                    object crab { view = v; }\n\
+                    object gull { view = v; }\n\
+                    area shore { \
+                        on enter { crab.show(104, 128); } \
+                        on exit { gull.show(10, 20); } \
+                        room a { east = b; } \
+                        room b { west = a; east = c; } \
+                    }\n\
+                    room c { west = b; }";
+        let resources = compile(text, &[("v.agv", DOT.to_vec())]).unwrap();
+        assert_eq!(resources.pictures, [BLACK_PICTURE]);
+        let setup = |object| Instr::IgnoreObjs(object);
+        let logic = |room: usize| decode(&resources.logics[room]).0;
+        // Room `a` can enter the area, so it sets up the crab, but cannot
+        // leave it.
+        assert!(contains(&logic(1), &[setup(1)]));
+        assert!(!contains(&logic(1), &[setup(2)]));
+        // Room `b` can enter it and leave it.
+        assert!(contains(
+            &logic(2),
+            &[Instr::IgnoreHorizon(1), Instr::AnimateObj(2)]
+        ));
+        assert!(contains(
+            &logic(2),
+            &[
+                Instr::Erase(2),
+                Instr::Position(2, 10, 20),
+                Instr::Draw(2),
+                Instr::NewRoom(3)
+            ]
+        ));
+        // Room `c` is in no area.
+        assert!(!contains(&logic(3), &[Instr::AnimateObj(1)]));
+        // The area's entry is tested with the previous room number: the
+        // area's rooms are 1 and 2.
+        let temp = 32;
+        assert!(contains(
+            &logic(1),
+            &[
+                Instr::AssignV(temp, PREVIOUS_ROOM_VAR),
+                Instr::SubN(temp, 1),
+            ]
+        ));
+        let entry = logic::encode(&[Instr::If(
+            Cond::GreaterN(temp, 1),
+            vec![
+                Instr::Erase(1),
+                Instr::Position(1, 104, 128),
+                Instr::Draw(1),
+            ],
+        )])
+        .unwrap();
+        assert!(logic(2).windows(entry.len()).any(|w| w == entry));
     }
 
     #[test]
@@ -1079,6 +1485,7 @@ mod tests {
     #[test]
     fn hello_world() {
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("hello", vec![print("Hello, World!", 0), quit()])],
             pictures: Vec::new(),
             views: Vec::new(),
@@ -1130,6 +1537,7 @@ mod tests {
     #[test]
     fn only_used_views_are_packaged() {
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("r", vec![])],
             pictures: Vec::new(),
             views: vec![view(b"unused", false), view(DOT, true)],
@@ -1147,6 +1555,7 @@ mod tests {
         let mut beach = room("beach", vec![print("Hi", 0)]);
         beach.picture = Some(0);
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("plain", vec![]), beach],
             pictures: vec![picture("p", true)],
             views: vec![view(DOT, true)],
@@ -1220,6 +1629,7 @@ mod tests {
     ) -> Vec<(String, String)> {
         let data = cel_view(width, height);
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("r", vec![])],
             pictures: Vec::new(),
             views: vec![view(&data, true)],
@@ -1296,6 +1706,7 @@ mod tests {
     #[test]
     fn positions_without_a_view_must_be_on_the_screen() {
         let game = |x: &str, y: &str| Game {
+            areas: Vec::new(),
             rooms: vec![room("r", vec![])],
             pictures: Vec::new(),
             views: Vec::new(),
@@ -1355,6 +1766,7 @@ mod tests {
     fn position_notes() {
         let data = cel_view(12, 30);
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("r", vec![])],
             pictures: Vec::new(),
             views: vec![view(&data, true)],
@@ -1386,6 +1798,7 @@ mod tests {
         let mut cove = room("cove", vec![]);
         cove.picture = Some(0);
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![beach, room("plain", vec![]), cove],
             pictures: vec![
                 picture("a", true),
@@ -1441,6 +1854,7 @@ mod tests {
     fn games_without_pictures_or_ego_need_no_black_picture() {
         // As in M1: no picture commands at all.
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("a", vec![]), room("b", vec![])],
             pictures: Vec::new(),
             views: Vec::new(),
@@ -1485,6 +1899,7 @@ mod tests {
         let mut cove = room("cove", vec![]);
         cove.exits = vec![exit(Direction::West, 0), exit(Direction::South, 1)];
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![beach, cove],
             pictures: Vec::new(),
             views: Vec::new(),
@@ -1520,6 +1935,7 @@ mod tests {
     #[test]
     fn rooms_are_numbered_from_one_in_order() {
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("a", vec![]), room("b", vec![]), room("c", vec![])],
             pictures: Vec::new(),
             views: Vec::new(),
@@ -1538,6 +1954,7 @@ mod tests {
     #[test]
     fn messages_are_shared_within_a_room() {
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("r", vec![print("a", 0), print("b", 0), print("a", 0)])],
             pictures: Vec::new(),
             views: Vec::new(),
@@ -1562,6 +1979,7 @@ mod tests {
     fn percent_is_rejected() {
         for (text, index) in [("%v42", 0), ("100%", 3), ("a %x b %", 2)] {
             let game = Game {
+                areas: Vec::new(),
                 rooms: vec![room("r", vec![print(text, 10)])],
                 pictures: Vec::new(),
                 views: Vec::new(),
@@ -1578,6 +1996,7 @@ mod tests {
         }
         // Both problems are reported.
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("r", vec![print("é%", 0)])],
             pictures: Vec::new(),
             views: Vec::new(),
@@ -1594,6 +2013,7 @@ mod tests {
     fn unsupported_characters_are_source_located() {
         // The literal "café…" starts at offset 10, so `é` is at 14.
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("r", vec![print("café…", 10)])],
             pictures: Vec::new(),
             views: Vec::new(),
@@ -1617,6 +2037,7 @@ mod tests {
 
         for text in ["tab\there", "\u{7f}"] {
             let game = Game {
+                areas: Vec::new(),
                 rooms: vec![room("r", vec![print(text, 0)])],
                 pictures: Vec::new(),
                 views: Vec::new(),
@@ -1634,6 +2055,7 @@ mod tests {
     fn printable_ascii_is_accepted() {
         let all: String = (' '..='~').filter(|&c| c != '%').collect();
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("r", vec![print(&all, 0)])],
             pictures: Vec::new(),
             views: Vec::new(),
@@ -1647,9 +2069,53 @@ mod tests {
     }
 
     #[test]
+    fn inlined_area_handlers_are_limited_like_rooms() {
+        // An area's handlers are generated into each room logic that can
+        // run them, and an `on exit` into every exit that leaves the area,
+        // so a room's logic can outgrow AGI's limits through them. That is
+        // reported at the room, as for a room's own code.
+        let body = "$a += 1; ".repeat(6000);
+        let text = format!(
+            "object ego {{ location = r; }}\n\
+             area big {{ var $a = 0; on exit {{ {body} }} \
+                 room r {{ north = s; south = s; east = s; west = s; }} }}\n\
+             room s {{}}"
+        );
+        let errors = compile(&text, &[]).unwrap_err();
+        let messages: Vec<&str> = errors
+            .iter()
+            .filter(|d| d.is_error())
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(messages, ["room `r` is too large for an AGI logic"]);
+        // One copy fits.
+        let text = text.replace("north = s; south = s; east = s; ", "");
+        compile(&text, &[]).unwrap();
+
+        // Messages are counted per logic, and reported at the message in
+        // the area's handler that does not fit, in each room it overflows.
+        let prints: String = (0..256).map(|i| format!("print(\"m{i}\"); ")).collect();
+        let text = format!(
+            "object ego {{ location = r; }}\n\
+             area chatty {{ on enter {{ {prints} }} room r {{}} room q {{}} }}"
+        );
+        let errors = compile(&text, &[]).unwrap_err();
+        assert_eq!(errors.len(), 2);
+        for error in &errors {
+            assert_eq!(
+                error.message,
+                "too many different messages in one room for AGI"
+            );
+            let span = error.span.unwrap();
+            assert_eq!(&text[span.start..span.end], "\"m255\"");
+        }
+    }
+
+    #[test]
     fn too_many_messages() {
         let prints = (0..256).map(|n| print(&n.to_string(), 0)).collect();
         let game = Game {
+            areas: Vec::new(),
             rooms: vec![room("r", prints)],
             pictures: Vec::new(),
             views: Vec::new(),
@@ -1660,6 +2126,7 @@ mod tests {
             objects: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
+        assert_eq!(errors.len(), 1);
         assert_eq!(
             errors[0].message,
             "too many different messages in one room for AGI"
@@ -1669,6 +2136,7 @@ mod tests {
     #[test]
     fn too_many_rooms() {
         let game = Game {
+            areas: Vec::new(),
             rooms: (0..256).map(|n| room(&format!("r{n}"), vec![])).collect(),
             pictures: Vec::new(),
             views: Vec::new(),

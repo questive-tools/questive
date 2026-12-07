@@ -5,7 +5,9 @@
 //! item       = "object" IDENT "{" property* "}"
 //!            | "room" IDENT "{" ( property | binding | handler )* "}"
 //!            | ( "picture" | "view" ) IDENT "{" property* "}"
+//!            | area
 //!            | binding
+//! area       = "area" IDENT "{" ( binding | "room" ... | area | handler )* "}"
 //! property   = IDENT "=" expr ";"
 //! binding    = ( "var" | "let" ) VAR "=" expr ";"
 //! handler    = "on" IDENT block
@@ -28,13 +30,13 @@
 //! `false`, which are reserved and never names. Binary operators
 //! associate to the left. Parsing stops at the first syntax error.
 //!
-//! To keep the parser's recursion and the tree shallow, blocks, parentheses
-//! and `!` nest at most 64 deep, and an expression has at most 256 binary
+//! To keep the parser's recursion and the tree shallow, areas, blocks,
+//! parentheses and `!` nest at most 64 deep, and an expression has at most 256 binary
 //! operators.
 
 use crate::ast::{
-    Assign, BinaryOp, Binding, Block, Branch, Call, Expr, Handler, Ident, If, Item, MethodCall,
-    ObjectDecl, Program, Property, ResourceDecl, RoomDecl, Stmt,
+    AreaDecl, Assign, BinaryOp, Binding, Block, Branch, Call, Expr, Handler, Ident, If, Item,
+    MethodCall, ObjectDecl, Program, Property, ResourceDecl, RoomDecl, Stmt,
 };
 use crate::diagnostic::Diagnostic;
 use crate::lexer::{Token, TokenKind};
@@ -56,13 +58,14 @@ struct Parser<'a> {
     file: &'a SourceFile,
     tokens: &'a [Token],
     pos: usize,
-    /// How many blocks, parentheses and `!` enclose the current position.
+    /// How many areas, blocks, parentheses and `!` enclose the current
+    /// position.
     nesting: usize,
     /// How many binary operators the current expression has so far.
     operators: usize,
 }
 
-/// How deeply blocks, parentheses and `!` may nest. This bounds the
+/// How deeply areas, blocks, parentheses and `!` may nest. This bounds the
 /// parser's recursion and the depth of the tree.
 const MAX_NESTING: usize = 64;
 
@@ -71,7 +74,7 @@ const MAX_NESTING: usize = 64;
 const MAX_OPERATORS: usize = 256;
 
 /// Declarations from the design that are not implemented yet.
-const UNSUPPORTED_DECLARATIONS: &[&str] = &["area", "class", "import", "verb"];
+const UNSUPPORTED_DECLARATIONS: &[&str] = &["class", "import", "verb"];
 
 /// Words that are never names. Other keywords are recognized by position.
 const RESERVED: &[&str] = &["false", "true"];
@@ -169,15 +172,14 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// A name. `true` and `false` are reserved, so they are never names.
-    /// Enters a block, parentheses or `!` at `span`, which must be followed
+    /// Enters an area, a block, parentheses or `!` at `span`, which must be followed
     /// by [`Parser::leave`] once it is parsed.
     fn enter(&mut self, span: Span) -> Result<(), Diagnostic> {
         if self.nesting == MAX_NESTING {
             return Err(Diagnostic::error("nesting is too deep")
                 .with_span(span)
                 .with_note(format!(
-                    "blocks, parentheses and `!` can be nested at most {MAX_NESTING} deep"
+                    "areas, blocks, parentheses and `!` can be nested at most {MAX_NESTING} deep"
                 )));
         }
         self.nesting += 1;
@@ -188,6 +190,7 @@ impl<'a> Parser<'a> {
         self.nesting -= 1;
     }
 
+    /// A name. `true` and `false` are reserved, so they are never names.
     fn ident(&mut self, expected: &str) -> Result<Ident, Diagnostic> {
         let token = self.expect(TokenKind::Ident, expected)?;
         let word = self.text(token);
@@ -225,6 +228,9 @@ impl<'a> Parser<'a> {
                 "view" if token.kind == TokenKind::Ident => {
                     items.push(Item::View(self.resource("view")?));
                 }
+                "area" if token.kind == TokenKind::Ident => {
+                    items.push(Item::Area(self.area()?));
+                }
                 "var" | "let" if token.kind == TokenKind::Ident => {
                     items.push(Item::Binding(self.binding()?));
                 }
@@ -232,7 +238,7 @@ impl<'a> Parser<'a> {
                     return Err(
                         Diagnostic::error("game-level handlers are not supported yet")
                             .with_span(token.span)
-                            .with_note("`on` handlers must be inside a room"),
+                            .with_note("`on` handlers must be inside a room or an area"),
                     );
                 }
                 _ if token.kind == TokenKind::Ident && UNSUPPORTED_DECLARATIONS.contains(&word) => {
@@ -240,9 +246,9 @@ impl<'a> Parser<'a> {
                         .with_span(token.span));
                 }
                 _ => {
-                    return Err(
-                        self.unexpected("`let`, `object`, `picture`, `room`, `var` or `view`")
-                    );
+                    return Err(self.unexpected(
+                        "`area`, `let`, `object`, `picture`, `room`, `var` or `view`",
+                    ));
                 }
             }
         }
@@ -298,10 +304,7 @@ impl<'a> Parser<'a> {
         let mut handlers = Vec::new();
         while self.peek().kind != TokenKind::RBrace {
             if self.at_keyword("on") {
-                let on = self.bump().span;
-                let event = self.ident("an event name")?;
-                let body = self.block()?;
-                handlers.push(Handler { on, event, body });
+                handlers.push(self.handler()?);
             } else if self.at_keyword("var") || self.at_keyword("let") {
                 bindings.push(self.binding()?);
             } else {
@@ -314,6 +317,62 @@ impl<'a> Parser<'a> {
             name,
             properties,
             bindings,
+            handlers,
+        })
+    }
+
+    /// `on EVENT { STATEMENT ... }`
+    fn handler(&mut self) -> Result<Handler, Diagnostic> {
+        let on = self.bump().span;
+        let event = self.ident("an event name")?;
+        let body = self.block()?;
+        Ok(Handler { on, event, body })
+    }
+
+    /// `area NAME { ... }`, which may contain bindings, rooms, other areas
+    /// and handlers.
+    fn area(&mut self) -> Result<AreaDecl, Diagnostic> {
+        let keyword = self.bump();
+        self.enter(keyword.span)?;
+        let name = self.ident("an area name")?;
+        self.expect(TokenKind::LBrace, "`{`")?;
+        let mut items = Vec::new();
+        let mut handlers = Vec::new();
+        loop {
+            let token = self.peek();
+            if token.kind == TokenKind::RBrace {
+                break;
+            }
+            let word = if token.kind == TokenKind::Ident {
+                self.text(token)
+            } else {
+                ""
+            };
+            match word {
+                "room" => items.push(Item::Room(self.room()?)),
+                "area" => items.push(Item::Area(self.area()?)),
+                "var" | "let" => items.push(Item::Binding(self.binding()?)),
+                "on" => handlers.push(self.handler()?),
+                "object" | "picture" | "view" => {
+                    return Err(Diagnostic::error(format!(
+                        "declaring {} {word} in an area is not supported yet",
+                        if word == "object" { "an" } else { "a" }
+                    ))
+                    .with_span(token.span)
+                    .with_note("objects, pictures and views are declared at the top level"));
+                }
+                _ if UNSUPPORTED_DECLARATIONS.contains(&word) => {
+                    return Err(Diagnostic::error(format!("`{word}` is not supported yet"))
+                        .with_span(token.span));
+                }
+                _ => return Err(self.unexpected("`area`, `let`, `on`, `room`, `var` or `}`")),
+            }
+        }
+        self.bump();
+        self.leave();
+        Ok(AreaDecl {
+            name,
+            items,
             handlers,
         })
     }
@@ -762,11 +821,11 @@ mod tests {
         let cases = [
             (
                 "hello",
-                "expected `let`, `object`, `picture`, `room`, `var` or `view`, found `hello`",
+                "expected `area`, `let`, `object`, `picture`, `room`, `var` or `view`, found `hello`",
             ),
             (
                 "\"x\"",
-                "expected `let`, `object`, `picture`, `room`, `var` or `view`, found a string literal",
+                "expected `area`, `let`, `object`, `picture`, `room`, `var` or `view`, found a string literal",
             ),
             ("object", "expected an object name, found end of file"),
             ("object ego location", "expected `{`, found `location`"),
@@ -1089,7 +1148,7 @@ mod tests {
         );
         assert_eq!(
             error.notes[0].message,
-            "blocks, parentheses and `!` can be nested at most 64 deep"
+            "areas, blocks, parentheses and `!` can be nested at most 64 deep"
         );
 
         let nots = |depth: usize| format!("var $a = {}true;", "!".repeat(depth));
@@ -1144,8 +1203,24 @@ mod tests {
             ("nesting is too deep".into(), "(")
         );
 
+        // Each area adds a level, and so does its handlers' blocks.
+        let areas = |depth: usize, inner: &str| {
+            format!("{}{inner}{}", "area a { ".repeat(depth), " }".repeat(depth))
+        };
+        parse_text(&areas(MAX_NESTING, "room r {}")).unwrap();
+        assert_eq!(
+            error_at(&areas(MAX_NESTING + 1, "")),
+            ("nesting is too deep".into(), "area")
+        );
+        parse_text(&areas(MAX_NESTING - 1, "on enter {}")).unwrap();
+        assert_eq!(
+            error_at(&areas(MAX_NESTING, "on enter {}")),
+            ("nesting is too deep".into(), "{")
+        );
+
         // Unclosed input far deeper than the limit fails at the limit.
         for text in [
+            "area a { ".repeat(100_000),
             format!("var $a = {}", "(".repeat(100_000)),
             format!("var $a = {}", "!".repeat(100_000)),
             format!("var $a = {}", "!(".repeat(50_000)),
@@ -1266,7 +1341,7 @@ mod tests {
             ),
             (
                 "$a = 1;".to_string(),
-                "expected `let`, `object`, `picture`, `room`, `var` or `view`, found `$a`",
+                "expected `area`, `let`, `object`, `picture`, `room`, `var` or `view`, found `$a`",
             ),
         ];
         for (text, message) in &cases {
@@ -1353,14 +1428,110 @@ mod tests {
     }
 
     #[test]
+    fn areas() {
+        let text = "var $g = 1; \
+                    area island { \
+                        var $tide = 0; \
+                        room beach { east = cove; } \
+                        on exit { $tide = 1; } \
+                        area caves { let $dark = true; room pool {} } \
+                        on enter { } \
+                        room cove {} \
+                    } \
+                    area empty {}";
+        let program = parse_text(text).unwrap();
+        let [Item::Binding(_), Item::Area(island), Item::Area(empty)] = &program.items[..] else {
+            panic!("unexpected items: {:?}", program.items);
+        };
+        assert_eq!(island.name, ident("island", 17));
+        let [
+            Item::Binding(tide),
+            Item::Room(beach),
+            Item::Area(caves),
+            Item::Room(cove),
+        ] = &island.items[..]
+        else {
+            panic!("unexpected area items: {:?}", island.items);
+        };
+        assert_eq!(tide.name.name, "$tide");
+        assert_eq!(beach.name.name, "beach");
+        assert_eq!(cove.name.name, "cove");
+        let [Item::Binding(dark), Item::Room(pool)] = &caves.items[..] else {
+            panic!("unexpected area items: {:?}", caves.items);
+        };
+        assert!(!dark.mutable);
+        assert_eq!(pool.name.name, "pool");
+        let [exit, enter] = &island.handlers[..] else {
+            panic!("unexpected handlers: {:?}", island.handlers);
+        };
+        assert_eq!(exit.event.name, "exit");
+        assert_eq!(exit.body.len(), 1);
+        assert_eq!(enter.event.name, "enter");
+        assert!(caves.handlers.is_empty());
+        assert!(empty.items.is_empty() && empty.handlers.is_empty());
+    }
+
+    #[test]
+    fn area_errors() {
+        let cases = [
+            ("area {}", "expected an area name, found `{`", "{"),
+            ("area a room r {}", "expected `{`, found `room`", "room"),
+            (
+                "area a { object o {} }",
+                "declaring an object in an area is not supported yet",
+                "object",
+            ),
+            (
+                "area a { picture p {} }",
+                "declaring a picture in an area is not supported yet",
+                "picture",
+            ),
+            (
+                "area a { view v {} }",
+                "declaring a view in an area is not supported yet",
+                "view",
+            ),
+            (
+                "area a { verb v {} }",
+                "`verb` is not supported yet",
+                "verb",
+            ),
+            (
+                "area a { north = r; }",
+                "expected `area`, `let`, `on`, `room`, `var` or `}`, found `north`",
+                "north",
+            ),
+            (
+                "area a { $x = 1; }",
+                "expected `area`, `let`, `on`, `room`, `var` or `}`, found `$x`",
+                "$x",
+            ),
+            (
+                "area a { room r {}",
+                "expected `area`, `let`, `on`, `room`, `var` or `}`, found end of file",
+                "",
+            ),
+            (
+                "area true {}",
+                "`true` is reserved and cannot be used as a name",
+                "true",
+            ),
+        ];
+        for (text, message, at) in cases {
+            assert_eq!(error_at(text), (message.into(), at), "{text}");
+        }
+        let error = parse_text("area a { object o {} }").unwrap_err();
+        assert_eq!(
+            error.notes[0].message,
+            "objects, pictures and views are declared at the top level"
+        );
+    }
+
+    #[test]
     fn unsupported_declarations() {
         assert_eq!(
             parse_text("object ego : Player {}").unwrap_err().message,
             "superclasses are not supported yet"
-        );
-        assert_eq!(
-            parse_text("area island {}").unwrap_err().message,
-            "`area` is not supported yet"
         );
         assert_eq!(
             parse_text("verb take {}").unwrap_err().message,

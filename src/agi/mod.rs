@@ -11,6 +11,8 @@ mod code;
 pub mod logic;
 pub mod lower;
 pub mod picture;
+#[cfg(test)]
+mod sim;
 pub mod v2;
 pub mod view;
 

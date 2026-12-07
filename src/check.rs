@@ -15,12 +15,12 @@ use std::collections::HashMap;
 use std::io;
 
 use crate::ast::{
-    self, Call, Expr, Ident, Item, MethodCall, ObjectDecl, Program, Property, ResourceDecl,
-    RoomDecl,
+    self, AreaDecl, Call, Expr, Ident, Item, MethodCall, ObjectDecl, Program, Property,
+    ResourceDecl, RoomDecl,
 };
 use crate::diagnostic::Diagnostic;
 use crate::game::{
-    Branch, Coordinate, Direction, Exit, Game, Object, Position, Resource, Room, Stmt, Type,
+    Area, Branch, Coordinate, Direction, Exit, Game, Object, Position, Resource, Room, Stmt, Type,
 };
 use crate::source::Span;
 use scope::Scope;
@@ -29,6 +29,7 @@ use scope::Scope;
 enum Kind {
     Object,
     Room,
+    Area,
     Picture,
     View,
 }
@@ -38,6 +39,7 @@ impl Kind {
         match self {
             Kind::Object => "object",
             Kind::Room => "room",
+            Kind::Area => "area",
             Kind::Picture => "picture",
             Kind::View => "view",
         }
@@ -51,7 +53,7 @@ impl Kind {
 
     fn article(self) -> &'static str {
         match self {
-            Kind::Object => "an",
+            Kind::Object | Kind::Area => "an",
             Kind::Room | Kind::Picture | Kind::View => "a",
         }
     }
@@ -73,13 +75,55 @@ struct World<'a> {
 /// relative path using `/` separators.
 pub type ReadFile<'a> = dyn FnMut(&str) -> io::Result<Vec<u8>> + 'a;
 
+/// A program's areas and rooms, in declaration order, wherever they are
+/// declared, each with the index in `areas` of the innermost area it is
+/// in. An area comes before the areas nested in it.
+#[derive(Default)]
+struct Tree<'a> {
+    areas: Vec<(&'a AreaDecl, Option<usize>)>,
+    rooms: Vec<(&'a RoomDecl, Option<usize>)>,
+}
+
+impl<'a> Tree<'a> {
+    fn new(program: &'a Program) -> Self {
+        let mut tree = Tree::default();
+        tree.add(&program.items, None);
+        tree
+    }
+
+    /// Adds the areas and rooms among `items`, which are in `area`. Areas
+    /// nest at most as deeply as the parser allows.
+    fn add(&mut self, items: &'a [Item], area: Option<usize>) {
+        for item in items {
+            match item {
+                Item::Room(room) => self.rooms.push((room, area)),
+                Item::Area(decl) => {
+                    self.areas.push((decl, area));
+                    self.add(&decl.items, Some(self.areas.len() - 1));
+                }
+                Item::Object(_) | Item::Picture(_) | Item::View(_) | Item::Binding(_) => {}
+            }
+        }
+    }
+
+    /// The areas a room or area in `area` is in, outermost first: `area`
+    /// and the areas enclosing it.
+    fn chain(&self, area: Option<usize>) -> Vec<usize> {
+        let mut chain: Vec<usize> =
+            std::iter::successors(area, |&index| self.areas[index].1).collect();
+        chain.reverse();
+        chain
+    }
+}
+
 const START_NOTE: &str = "the game starts in the room named by `ego`'s `location` property";
 
 /// Checks a parsed program, reading resource files with `read`. The game is
 /// `None` if any diagnostic is an error; warnings do not prevent it.
 pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagnostic>) {
     let mut diagnostics = Vec::new();
-    let names = declare(program, &mut diagnostics);
+    let tree = Tree::new(program);
+    let names = declare(program, &tree, &mut diagnostics);
 
     // Resources by kind. A duplicate name keeps the first declaration's
     // index; the duplicate itself has already been reported.
@@ -87,14 +131,16 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
     let mut views = Resources::default();
     // Bindings are only added to the game if every one is valid, so their
     // indexes match the scope's.
-    let mut scope = Scope::new(program);
+    let area_decls: Vec<&AreaDecl> = tree.areas.iter().map(|&(area, _)| area).collect();
+    let room_decls: Vec<&RoomDecl> = tree.rooms.iter().map(|&(room, _)| room).collect();
+    let mut scope = Scope::new(program, &area_decls, &room_decls);
     let mut globals = Vec::new();
     for item in &program.items {
         match item {
             Item::Picture(decl) => pictures.add(decl, Kind::Picture, read, &mut diagnostics),
             Item::View(decl) => views.add(decl, Kind::View, read, &mut diagnostics),
             Item::Binding(binding) => globals.extend(scope.global(binding, &mut diagnostics)),
-            Item::Object(_) | Item::Room(_) => {}
+            Item::Object(_) | Item::Room(_) | Item::Area(_) => {}
         }
     }
 
@@ -128,14 +174,62 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
         }
     };
 
-    let room_decls: Vec<&RoomDecl> = program
-        .items
+    // Areas are checked before rooms, and each area before the areas
+    // nested in it, which can use its bindings.
+    let areas: Vec<Area> = tree
+        .areas
         .iter()
-        .filter_map(|item| match item {
-            Item::Room(room) => Some(room),
-            Item::Object(_) | Item::Picture(_) | Item::View(_) | Item::Binding(_) => None,
+        .enumerate()
+        .map(|(index, &(decl, parent))| {
+            scope.enter_area(tree.chain(Some(index)));
+            let bindings = ast_bindings(&decl.items)
+                .filter_map(|binding| scope.area_binding(binding, &mut diagnostics))
+                .collect();
+            let mut handlers: [(Option<Span>, Vec<Stmt>); 2] = Default::default();
+            for handler in &decl.handlers {
+                let handler_span = handler.on.to(handler.event.span);
+                let event = handler.event.name.as_str();
+                let slot = match event {
+                    "enter" => 0,
+                    "exit" => 1,
+                    _ => {
+                        diagnostics.push(
+                            Diagnostic::error(format!("unknown event `{event}`"))
+                                .with_span(handler.event.span)
+                                .with_note("areas have `on enter` and `on exit` handlers"),
+                        );
+                        continue;
+                    }
+                };
+                if let Some(first) = handlers[slot].0 {
+                    diagnostics.push(
+                        Diagnostic::error(format!(
+                            "area `{}` has more than one `on {event}` handler",
+                            decl.name.name
+                        ))
+                        .with_span(handler_span)
+                        .with_note_at(first, "first handler is here"),
+                    );
+                    continue;
+                }
+                handlers[slot] = (
+                    Some(handler_span),
+                    block(&handler.body, &mut scope, &world, &mut diagnostics).0,
+                );
+            }
+            let [(_, on_enter), (_, on_exit)] = handlers;
+            Area {
+                name: decl.name.name.clone(),
+                span: decl.name.span,
+                parent,
+                bindings,
+                on_enter,
+                on_exit,
+                locals: scope.locals(),
+            }
         })
         .collect();
+
     // Rooms by name. A duplicate name keeps the first room, as for
     // resources; the duplicate has already been reported.
     let mut room_index: HashMap<&str, usize> = HashMap::new();
@@ -143,9 +237,10 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
         room_index.entry(room.name.name.as_str()).or_insert(index);
     }
     let mut first_exit: Option<Span> = None;
-    let rooms: Vec<Room> = room_decls
+    let rooms: Vec<Room> = tree
+        .rooms
         .iter()
-        .map(|room| {
+        .map(|&(room, area)| {
             let mut picture = None;
             let mut picture_set: Option<&Property> = None;
             let mut exits = Vec::new();
@@ -197,7 +292,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 }
             }
 
-            scope.enter_room(room);
+            scope.enter_room(room, tree.chain(area));
             let bindings = room
                 .bindings
                 .iter()
@@ -230,10 +325,11 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 first_enter = Some(handler_span);
                 on_enter = block(&handler.body, &mut scope, &world, &mut diagnostics).0;
             }
-            let locals = scope.room_locals();
+            let locals = scope.locals();
             Room {
                 name: room.name.name.clone(),
                 span: room.name.span,
+                area,
                 picture,
                 exits,
                 bindings,
@@ -269,7 +365,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 next_view += 1;
                 (decl, Kind::View, &views.list[next_view - 1])
             }
-            Item::Object(_) | Item::Room(_) | Item::Binding(_) => continue,
+            Item::Object(_) | Item::Room(_) | Item::Binding(_) | Item::Area(_) => continue,
         };
         if !resource.used {
             diagnostics.push(
@@ -295,6 +391,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
     (
         Some(Game {
             rooms,
+            areas,
             pictures: pictures.list,
             views: views.list,
             start_room,
@@ -307,17 +404,29 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
     )
 }
 
-/// Collects named declarations, reporting names declared more than once.
-fn declare<'a>(program: &'a Program, diagnostics: &mut Vec<Diagnostic>) -> Names<'a> {
+/// Collects named declarations, wherever they are, reporting names declared
+/// more than once.
+fn declare<'a>(
+    program: &'a Program,
+    tree: &Tree<'a>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Names<'a> {
+    let mut declarations: Vec<(Kind, &Ident)> = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Object(object) => Some((Kind::Object, &object.name)),
+            Item::Picture(picture) => Some((Kind::Picture, &picture.name)),
+            Item::View(view) => Some((Kind::View, &view.name)),
+            Item::Room(_) | Item::Area(_) | Item::Binding(_) => None,
+        })
+        .chain(tree.rooms.iter().map(|(room, _)| (Kind::Room, &room.name)))
+        .chain(tree.areas.iter().map(|(area, _)| (Kind::Area, &area.name)))
+        .collect();
+    // In source order, so that the first declaration is the one kept.
+    declarations.sort_by_key(|(_, name)| name.span.start);
     let mut names = HashMap::new();
-    for item in &program.items {
-        let (kind, name): (Kind, &Ident) = match item {
-            Item::Object(object) => (Kind::Object, &object.name),
-            Item::Room(room) => (Kind::Room, &room.name),
-            Item::Picture(picture) => (Kind::Picture, &picture.name),
-            Item::View(view) => (Kind::View, &view.name),
-            Item::Binding(_) => continue,
-        };
+    for (kind, name) in declarations {
         match names.get(name.name.as_str()) {
             Some(&(first_kind, first_span)) => {
                 let mut diagnostic =
@@ -338,6 +447,14 @@ fn declare<'a>(program: &'a Program, diagnostics: &mut Vec<Diagnostic>) -> Names
         }
     }
     names
+}
+
+/// The bindings among `items`, in order.
+fn ast_bindings(items: &[Item]) -> impl Iterator<Item = &ast::Binding> {
+    items.iter().filter_map(|item| match item {
+        Item::Binding(binding) => Some(binding),
+        Item::Object(_) | Item::Room(_) | Item::Picture(_) | Item::View(_) | Item::Area(_) => None,
+    })
 }
 
 /// The resources of one kind, in declaration order.
@@ -1924,7 +2041,9 @@ mod tests {
 
     /// The binding each variable in the room's `on enter` refers to, in
     /// order, with an assignment's target after its value.
-    fn uses(items: &str, room: &str) -> Vec<crate::game::Var> {
+    /// The bindings `body` uses, in order: an assignment's target comes
+    /// after its value.
+    fn var_uses(body: &[Stmt]) -> Vec<crate::game::Var> {
         use crate::game::{Expr, Var};
         fn expr(e: &Expr, out: &mut Vec<Var>) {
             match e {
@@ -1964,10 +2083,13 @@ mod tests {
                 }
             }
         }
-        let checked = check_text(&game(items, room)).unwrap();
         let mut out = Vec::new();
-        stmts(&checked.rooms[0].on_enter, &mut out);
+        stmts(body, &mut out);
         out
+    }
+
+    fn uses(items: &str, room: &str) -> Vec<crate::game::Var> {
+        var_uses(&check_text(&game(items, room)).unwrap().rooms[0].on_enter)
     }
 
     #[test]
@@ -2022,6 +2144,274 @@ mod tests {
                 Global(0),
                 Room(0),
             ]
+        );
+    }
+
+    /// A game whose rooms and areas are `items`, starting in room `r`.
+    fn world(items: &str) -> String {
+        format!("{EGO}{items}")
+    }
+
+    #[test]
+    fn areas() {
+        // `ego` has no view, so the exits are warned about.
+        let (checked, _) = check_files(
+            &world(
+                "room outside { east = r; } \
+             area island { \
+                 room r { west = outside; east = pool; } \
+                 area caves { room pool { west = r; } area deep {} } \
+                 room cove {} \
+             } \
+             area empty {}",
+            ),
+            &[],
+        );
+        let checked = checked.unwrap();
+        let areas: Vec<(&str, Option<usize>)> = checked
+            .areas
+            .iter()
+            .map(|area| (area.name.as_str(), area.parent))
+            .collect();
+        assert_eq!(
+            areas,
+            [
+                ("island", None),
+                ("caves", Some(0)),
+                ("deep", Some(1)),
+                ("empty", None)
+            ]
+        );
+        let rooms: Vec<(&str, Option<usize>)> = checked
+            .rooms
+            .iter()
+            .map(|room| (room.name.as_str(), room.area))
+            .collect();
+        assert_eq!(
+            rooms,
+            [
+                ("outside", None),
+                ("r", Some(0)),
+                ("pool", Some(1)),
+                ("cove", Some(0))
+            ]
+        );
+        assert_eq!(checked.start_room, 1);
+        // Exits name rooms in other areas by their bare names.
+        assert_eq!(checked.rooms[1].exits[0].room, 0);
+        assert_eq!(checked.rooms[1].exits[1].room, 2);
+        assert_eq!(checked.chain(Some(2)), [0, 1, 2]);
+        assert_eq!(checked.chain(None), [] as [usize; 0]);
+    }
+
+    #[test]
+    fn area_scopes() {
+        use crate::game::Var::{Area, Global, Local, Room};
+        let room_uses = |items: &str, room: usize| {
+            var_uses(&check_text(&world(items)).unwrap().rooms[room].on_enter)
+        };
+        // A room uses the bindings of its areas, the innermost first, and
+        // its own bindings shadow theirs.
+        let nested = "var $a = 0; var $b = 0; \
+                      area island { \
+                          var $a = 1; var $c = 2; \
+                          room r { on enter { $a = 1; $b = 1; $c = 1; } } \
+                          area caves { \
+                              var $a = 3; \
+                              room pool { var $c = 4; on enter { $a = 1; $b = 1; $c = 1; } } \
+                          } \
+                      }";
+        assert_eq!(room_uses(nested, 0), [Area(0, 0), Global(1), Area(0, 1)]);
+        assert_eq!(room_uses(nested, 1), [Area(1, 0), Global(1), Room(0)]);
+        // A room or area declared before an area binding cannot see it, and
+        // sees an outer binding of the same name instead.
+        let order = "var $a = 0; \
+                     area island { \
+                         room r { on enter { $a = 1; } } \
+                         area caves { room pool { on enter { $a = 1; } } } \
+                         var $a = 1; \
+                         room cove { on enter { $a = 1; } } \
+                     }";
+        assert_eq!(room_uses(order, 0), [Global(0)]);
+        assert_eq!(room_uses(order, 1), [Global(0)]);
+        assert_eq!(room_uses(order, 2), [Area(0, 0)]);
+        // An initializer uses globals, enclosing areas' bindings and earlier
+        // bindings of its own area, and a name it shadows is the outer one.
+        let checked = check_text(&world(
+            "var $g = 1; \
+             area island { \
+                 var $a = $g; \
+                 area caves { var $b = $a + $g; var $a = $a + $b; room r {} } \
+             }",
+        ))
+        .unwrap();
+        let initializer_uses = |area: usize, binding: usize| {
+            var_uses(&[Stmt::Declare {
+                local: 0,
+                value: checked.areas[area].bindings[binding].value.clone(),
+            }])
+        };
+        assert_eq!(initializer_uses(0, 0), [Global(0)]);
+        assert_eq!(initializer_uses(1, 0), [Area(0, 0), Global(0)]);
+        assert_eq!(initializer_uses(1, 1), [Area(0, 0), Area(1, 0)]);
+        // Area handlers use the area's bindings declared before them, and
+        // have locals of their own.
+        let checked = check_text(&world(
+            "var $a = 0; \
+             area island { \
+                 on exit { $a = 1; } \
+                 var $a = 1; \
+                 on enter { var $n = $a; { let $a = true; } $a = $n; } \
+                 room r {} \
+             }",
+        ))
+        .unwrap();
+        let area = &checked.areas[0];
+        assert_eq!(var_uses(&area.on_exit), [Global(0)]);
+        assert_eq!(var_uses(&area.on_enter), [Area(0, 0), Local(0), Area(0, 0)]);
+        let locals: Vec<&str> = area.locals.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(locals, ["$n", "$a"]);
+        assert!(checked.rooms[0].locals.is_empty());
+    }
+
+    #[test]
+    fn area_errors() {
+        let explained = |items: &str| {
+            let text = world(items);
+            check_text(&text)
+                .unwrap_err()
+                .into_iter()
+                .map(|d| {
+                    let span = d.span.expect("a span");
+                    let notes = d
+                        .notes
+                        .into_iter()
+                        .map(|n| match n.span {
+                            Some(s) => format!("{} ({})", n.message, &text[s.start..s.end]),
+                            None => n.message,
+                        })
+                        .collect::<Vec<_>>();
+                    (d.message, text[span.start..span.end].to_string(), notes)
+                })
+                .collect::<Vec<_>>()
+        };
+        let error = |message: &str, at: &str, notes: &[&str]| {
+            (
+                message.to_string(),
+                at.to_string(),
+                notes.iter().map(|n| n.to_string()).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            explained(
+                "area island { var $tide = 0; room beach {} } room r { on enter { $tide = 1; } }"
+            ),
+            [error(
+                "cannot find variable `$tide`",
+                "$tide",
+                &[
+                    "a variable `$tide` is declared in area `island` ($tide)",
+                    "an area variable can only be used in its area, and in the rooms and areas \
+                     declared in it"
+                ]
+            )]
+        );
+        assert_eq!(
+            explained("area island { room r { on enter { $tide = 1; } } var $tide = 0; }"),
+            [error(
+                "cannot find variable `$tide`",
+                "$tide",
+                &[
+                    "`$tide` is declared later, here ($tide)",
+                    "a variable can only be used after its declaration"
+                ]
+            )]
+        );
+        assert_eq!(
+            explained("area island { var $a = 0; let $a = 1; room r {} }"),
+            [error(
+                "`$a` is declared more than once",
+                "$a",
+                &["first declared here ($a)"]
+            )]
+        );
+        // An area's initializers and handlers cannot see its rooms' bindings.
+        assert_eq!(
+            explained("area island { room r { var $n = 0; } var $a = $n; on enter { $n = 1; } }")
+                .into_iter()
+                .map(|(message, at, _)| (message, at))
+                .collect::<Vec<_>>(),
+            [
+                ("cannot find variable `$n`".to_string(), "$n".to_string()),
+                ("cannot find variable `$n`".to_string(), "$n".to_string())
+            ]
+        );
+        assert_eq!(
+            explained("area island { let $a = 0; on enter { $a = 1; } room r {} }")[0].0,
+            "cannot assign to `$a`"
+        );
+        assert_eq!(
+            explained("area island { room r {} } area island {}"),
+            [error(
+                "`island` is declared more than once",
+                "island",
+                &[
+                    "first declared here (island)",
+                    "reopening declarations is not supported yet"
+                ]
+            )]
+        );
+        assert_eq!(
+            explained("area a { room r {} area r {} }"),
+            [error(
+                "`r` is declared more than once",
+                "r",
+                &["first declared here (r)"]
+            )]
+        );
+        // Rooms in different areas share one namespace.
+        assert_eq!(
+            explained("area a { room r {} } area b { room r {} }")[0].0,
+            "`r` is declared more than once"
+        );
+        assert_eq!(
+            explained("area a { room r { east = a; } }"),
+            [error(
+                "`east` must name a room",
+                "a",
+                &[
+                    "declared here (a)",
+                    "`east` names the room `ego` goes to when it walks off the room's east edge"
+                ]
+            )]
+        );
+        assert_eq!(
+            explained("area a { room r {} on leave {} }"),
+            [error(
+                "unknown event `leave`",
+                "leave",
+                &["areas have `on enter` and `on exit` handlers"]
+            )]
+        );
+        assert_eq!(
+            explained("area a { room r {} on enter {} on exit {} on exit {} on enter {} }"),
+            [
+                error(
+                    "area `a` has more than one `on exit` handler",
+                    "on exit",
+                    &["first handler is here (on exit)"]
+                ),
+                error(
+                    "area `a` has more than one `on enter` handler",
+                    "on enter",
+                    &["first handler is here (on enter)"]
+                )
+            ]
+        );
+        // Rooms still have no `on exit`.
+        assert_eq!(
+            explained("area a { room r { on exit {} } }")[0].0,
+            "unknown event `exit`"
         );
     }
 

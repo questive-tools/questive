@@ -26,7 +26,7 @@ Logic messages are encrypted with the AGI key (`Avis Durgan`). The output contai
 
 ## Lowering
 
-Each room becomes a logic, numbered from 1 in declaration order. Logic 0 is the main logic, which the interpreter runs every cycle. It starts the game in `ego`'s starting room, lets the player quit with Alt+Z (see [Leaving a game](#leaving-a-game)) and save, restore and restart with F5, F7 and F9 (see [Saving, restoring and restarting](#saving-restoring-and-restarting)), and runs the current room's logic:
+Each room becomes a logic, numbered from 1 in declaration order, including the rooms declared in areas. Logic 0 is the main logic, which the interpreter runs every cycle. It starts the game in `ego`'s starting room, lets the player quit with Alt+Z (see [Leaving a game](#leaving-a-game)) and save, restore and restart with F5, F7 and F9 (see [Saving, restoring and restarting](#saving-restoring-and-restarting)), and runs the current room's logic:
 
 ```text
 if (!isset(f200)) {     // the first cycle of a new game
@@ -56,11 +56,10 @@ call.v(v0);             // v0 is the current room
 return();
 ```
 
-A room logic runs its `on enter` handler while the interpreter's new-room flag, `f5`, is set, which it is during the first cycle in a room. A room with a `picture` first draws it, and if `ego` has a view, `ego` is drawn too (see [Ego](#ego)). The picture is then shown, so the whole scene is on screen before the handler runs. A room without a picture draws and shows a black picture if `ego` has a view or any room shows an object (see [Objects](#objects)), because the interpreter puts no object on the screen until a picture has been shown (`picVisible` in Sierra's `PICTURE.C` and `CMOBJSBR.ASM`), and to clear the picture buffer (see [Moving between rooms](#moving-between-rooms)):
+A room logic runs its `on enter` handler while the interpreter's new-room flag, `f5`, is set, which it is during the first cycle in a room. A room with a `picture` first draws it, and if `ego` has a view, `ego` is drawn too (see [Ego](#ego)). The picture is then shown, so the whole scene is on screen before the room's areas are entered (see [Areas](#areas)) and its bindings are initialized and its handler runs. A room without a picture draws and shows a black picture if `ego` has a view or any room shows an object (see [Objects](#objects)), because the interpreter puts no object on the screen until a picture has been shown (`picVisible` in Sierra's `PICTURE.C` and `CMOBJSBR.ASM`), and to clear the picture buffer (see [Moving between rooms](#moving-between-rooms)):
 
 ```text
 if (isset(f5)) {
-    ...                 // initialize the room's bindings (see Bindings)
     assignn(v200, 0);   // the picture's number; picture commands take a variable
     load.pic(v200);
     draw.pic(v200);     // clears the picture buffer, then draws
@@ -74,10 +73,13 @@ if (isset(f5)) {
     }
     draw(o0);
     show.pic();
+    ...                 // enter the room's areas (see Areas)
+    ...                 // initialize the room's bindings (see Bindings)
     print(m1);          // print("...")
     quit(1);            // quit(): quit without asking
 }
 if (equaln(v2, 2)) {    // every cycle: east = ROOM (see Moving between rooms)
+    ...                 // leave areas (see Areas)
     new.room(ROOM);
 }
 return();
@@ -166,7 +168,7 @@ An `ego` without a view may still have a starting position. Nothing is drawn, an
 
 An object other than `ego` (see [Decorative animated objects](DESIGN.md#decorative-animated-objects)) is an animated object of its own, numbered from 1 in declaration order, after `ego`. The generated `OBJECT` file gives the interpreter 16 animated objects, so a 16th object other than `ego` is an error. Each view used by `ego` or another object is numbered from 0 in declaration order.
 
-A room logic sets up every object its `on enter` may show, right after drawing the picture and `ego` and before the handler runs:
+A room logic sets up every object its code may show, right after drawing the picture and `ego` and before any handler runs. That includes the `on enter` of each area the room is in and the `on exit` of each area one of its exits leaves (see [Areas](#areas)), whose code is part of the room's logic:
 
 ```text
 animate.obj(oN);
@@ -201,6 +203,29 @@ The interpreter sets `v2` during the cycle in which `ego` walks into an edge of 
 The interpreter shows loop 0 of `ego`'s view whenever `ego` walks right. If the cels of that loop differ in width, `ego` may never reach the right edge. When a wider cel would cross it, `SetCel` (Sierra's `VIEW.C`) moves `ego` back inside and sets `REPOS`, so that `MoveObjs` does not move it that cycle and does not record an edge. On its own, the interpreter keeps moving `ego` back each time the loop cycles to the wider cel, and an `east` exit cannot be taken. The standing logic in logic 0 (see [Ego](#ego)) changes this in a way that depends on the order of the cels. When a cycle leaves `ego` where it was, the logic shows cel 0 and stops the cycling, and `ego` walks on with cel 0, which can take it to the edge. But if showing cel 0 moves `ego` back too, the logic sees it move and restarts the cycling, and `ego` can stay near the edge without reaching it. With cels 5, 12 and 8 pixels wide, in that order, `ego` reached the edge and took the exit; with 12, 5 and 8, it did not (see [Verification](#verification)). `qvc` warns at the first `east` exit whenever the widths differ, as cels of one width are the only arrangement known to be reliable. The other edges are not affected: `x` is the left edge of the cel and `y` its bottom row, so the left, top and bottom edges do not depend on the cel's size, and `set.view`, which keeps `ego`'s loop and cel on entry, would move `ego` back inside the right or top edge in the same way if its cel crossed one.
 
 `new.room` does not clear the picture buffer, which holds the last room's picture with `ego` drawn into it. `NewRoom` forgets the background saved from under each object rather than restoring it (`obj->save = NULL`), so `ego` is left behind in the buffer where it stood. A room without a picture would show both, so `qvc` adds a picture of its own, drawn by every room without an imported one when any room has a picture, `ego` has a view or a room shows an object, even only in code that can never run. It fills the screen with black (`F0 00 F8 00 00 FF`: black, then a fill from the top-left corner of the screen, which `draw.pic` has just cleared to white) and leaves the priority screen empty. It is numbered after the imported pictures. A game with a picture in every room does not need it, and nor does a game with no pictures, no view for `ego` and no objects shown, as nothing is ever drawn.
+
+## Areas
+
+An area has no logic of its own. Its handlers and the initialization of its bindings are generated into the logic of every room that can run them, and its bindings are stored for the whole game (see [Bindings](#bindings)).
+
+Rooms are numbered in declaration order, and an area's rooms, including those of the areas nested in it, are declared inside its braces, so their numbers are consecutive, from the area's first room to its last. `new.room` sets `v1` to the number of the room being left before setting `v0` to the new one (`NewRoom` in Sierra's `NEWROOM.C`). At the start of a game and after a restart, which clears the variables, `v0` is 0, so the starting room sees `v1` 0, the number of logic 0 and of no room. On entry, a room enters each of its areas, outermost first, unless `v1` is one of the area's rooms, which means the player was already in it:
+
+```text
+assignv(v32, v1);       // v32: the first free temporary
+subn(v32, FIRST);       // the area's first room
+if (greatern(v32, LAST - FIRST)) {
+    ...                 // initialize the area's bindings
+    ...                 // the area's on enter
+}
+```
+
+Arithmetic wraps modulo 256 (see [Integers](#integers)), so `v1 - FIRST` is greater than `LAST - FIRST` exactly when `v1` is outside the area's rooms, whether below or above them. This needs neither `||`, which the backend does not generate, nor any bookkeeping of the backend's own, so nothing extra is saved, restored or reset. The temporary is free again once the condition has been tested, so the area's code may reuse it. An area with nothing to run on entry, because its bindings are all `let`s with known values and it has no `on enter`, or one that generates no code, is not tested at all and needs no temporary, so an area that only groups rooms costs nothing. After the areas, the room's bindings are initialized and its `on enter` runs, so each step sees what the steps before it did. A self-transition, or a transition between two rooms of the same areas, finds `v1` inside every range and enters none.
+
+Which areas an exit leaves is known when the game is compiled: those its room is in and the exit's room is not. The exit's test of `v2` runs their `on exit` handlers, innermost first, before `new.room`, so they run while the old room is still on the screen, and their bindings, which are only ever assigned by code that can see them, still hold their values. Each exit has its own copy of the handlers it runs.
+
+Because areas have no logic of their own, their code is duplicated. An area's `on enter`, and the initialization of its bindings, is in the logic of every room in the area, and in the areas nested in it. Its `on exit` is in the logic of every room in it with an exit leading out of it, once for each such exit. A large area handler therefore makes every one of those logics larger, and each logic can hold at most 64 KiB of code and 255 distinct messages; the area's messages count towards every one of them, though each logic stores a message only once, however many copies of the code print it. Exceeding either limit is an error at the room, or at the message that does not fit, as for a room's own code (see [Limits](#limits)). Moving area handlers into logics of their own, called with `call`, would avoid the duplication, and is left for when games need it. Restoring a saved game runs no logic of a room's entry or exits (see [Saving, restoring and restarting](#saving-restoring-and-restarting)), so it enters and leaves nothing, and the saved values of every area's bindings come back with the other variables and flags.
+
+An area with no rooms is never entered: its handlers are not generated, and its bindings have no storage, though they are still checked, and any known values are still checked against the range. Reopening areas (M7) would let an area's rooms be declared apart, so their numbers would no longer be one range; that is left for when it is needed.
 
 ## Leaving a game
 
@@ -247,9 +272,9 @@ Integers are the interpreter's unsigned 8-bit values, 0 to 255. Every compile-ti
 
 ## Bindings
 
-Integer bindings are variables and boolean bindings are flags (see `src/agi/code.rs`). They are allocated in declaration order from v32 to v199 and v206 to v255, and f32 to f199 and f203 to f255. That leaves out what the interpreter uses (v0 to v26 and f0 to f16, with a margin up to 31) and the backend's own bookkeeping (v200 to v205 and f200 to f202). Global bindings come first. Only one room's bindings are live at a time, so every room's bindings start where the globals end. A binding declared in a handler or a block takes the next free slot when its declaration's code is generated, after the room's bindings and the locals still live, and gives it back at the end of its block, so sibling blocks reuse the same slots. A shadowed binding keeps its slot. Temporaries are allocated after the live locals. Saving and restoring cannot observe a local: a handler runs within one interpreter cycle, the save and restore keys are only handled between cycles, and each declaration initializes its binding every time it runs. A `let` binding with a known value has no storage: its uses are replaced by its value. A `let` whose value is worked out at run time, from a `var`, has storage like a `var`, which is set when it is initialized and never assigned again. If the slots run out, the first binding or expression that does not fit is an error.
+Integer bindings are variables and boolean bindings are flags (see `src/agi/code.rs`). They are allocated in declaration order from v32 to v199 and v206 to v255, and f32 to f199 and f203 to f255. That leaves out what the interpreter uses (v0 to v26 and f0 to f16, with a margin up to 31) and the backend's own bookkeeping (v200 to v205 and f200 to f202). Global bindings come first, then every area's bindings, each area's after the last, in declaration order, except those of an area with no rooms, which is never entered. Area bindings keep their slots for the whole game. So every area's bindings count against the slots, together, even those of areas whose lifetimes never overlap, such as sibling areas, or areas in different parts of the game: the language gives them separate lifetimes, but the current allocator does not use that. Letting areas that are never active at the same time share slots is an optimization left for later. Only one room's bindings are live at a time, so every room's bindings start where the areas' end. A binding declared in a handler or a block, including an area's handler, takes the next free slot when its declaration's code is generated, after the room's bindings and the locals still live, and gives it back at the end of its block, so sibling blocks reuse the same slots. A shadowed binding keeps its slot. Temporaries are allocated after the live locals. Saving and restoring cannot observe a local: a handler runs within one interpreter cycle, the save and restore keys are only handled between cycles, and each declaration initializes its binding every time it runs. A `let` binding with a known value has no storage: its uses are replaced by its value. A `let` whose value is worked out at run time, from a `var`, has storage like a `var`, which is set when it is initialized and never assigned again. If the slots run out, the first binding or expression that does not fit is an error.
 
-Global bindings are initialized in logic 0, in the first cycle of a new game, before `new.room`. A restart clears the flags, including f200, so they are initialized again. A room's bindings are initialized when the new room flag is set, which includes entering the room from itself, before its picture is drawn and `on enter` runs.
+Global bindings are initialized in logic 0, in the first cycle of a new game, before `new.room`. A restart clears the flags, including f200, so they are initialized again. A room's bindings are initialized when the new room flag is set, which includes entering the room from itself, after its picture and `ego` are shown and its newly entered areas' bindings are initialized and their `on enter` handlers have run, and before its own `on enter` runs (see [Areas](#areas)).
 
 Expressions are worked out in temporary variables and flags, which follow the bindings of the logic they are in and are reused once a statement or a tested condition no longer needs them. A condition made only of comparisons and flag tests joined by `&&` is tested directly; others are evaluated into a flag first, with nested `if`s that skip the right operand of `&&` or `||` when the left one decides the result. An `if` with `else` records in a flag whether a branch has been taken, so that a long `else if` chain stays flat.
 
@@ -376,6 +401,17 @@ Chapters 5 and 6 with the crab and the gulls, compiled from commit `570095a`, we
 Showing an object again in the same room, which neither chapter does, was checked with the first test game above.
 
 The slot list of both interpreters' save and restore dialogs starts at the most recently saved slot, not at the first.
+
+Areas were checked with a test game, not part of the repository, on the same interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, with ScummVM using the original save and load dialogs. Its rooms have no pictures, and `ego` has chapter 3's view. Room `top` is in no area; `a1` is in area `outer`; `b1` and `b2` are in area `inner`, nested in `outer`; and `c1` is in area `other`. The game starts in `b1`. Every handler prints a message, which says whether the values it sees are the expected ones: `inner`'s `let $snap = $visits` takes the value `outer`'s `on enter` has just given `$visits`, `b2` adds 1 to `inner`'s `var $n = 10`, `inner`'s `on exit` sets a global to 5 and reports `$n`, and `outer`'s `on exit` and `top`'s initializer report the global. On 2.936, saving, restoring and restarting were bound to Alt+S, Alt+R and Alt+T for the test, because the function keys did not reach the interpreter from the driving script; the game was otherwise the same. A script drove two runs, the same on both interpreters, which showed the same messages:
+
+- Starting in `b1` showed "Enter outer.", then "Enter inner." with `$snap` 1, then `b1`'s message with `$n` 10.
+- `b1` to `b2`, within `inner`, showed only `b2`'s message, with `$n` now 11, and `b2` back to `b1` only `b1`'s, with `$n` 11.
+- `b2` to `c1`, across two levels into a sibling area, showed "Exit inner." with `$n` 11, "Exit outer." seeing the global set to 5, "Enter other." and `c1`'s message. During "Exit inner.", `ego` was still at the right edge of `b2`, where it walked off; during "Enter other.", it was at the left edge of `c1`.
+- `c1` back to `b2` showed "Exit other.", "Enter outer.", "Enter inner." with `$snap` 1 again, and `b2`'s message with `$n` 11: both areas' bindings were initialized afresh.
+- `b1` to `a1` showed "Exit inner." and `a1`'s message; walking off `a1`'s top edge, which leads back to `a1`, showed only `a1`'s message.
+- `a1` to `top` showed "Exit outer." and `top`'s message, both seeing the global set to 5 by an earlier exit from `inner`. `top` to `a1` showed "Enter outer." and `a1`'s message, and `a1` to `b1` "Enter inner." with `$snap` 1 and `b1`'s message with `$n` 10.
+- A game saved in `b2`, after `$n` became 11, with `ego` standing, was restored after walking on to `c1`. The restore showed `b2` with no message. Walking to `b1` then showed only `b1`'s message, with `$n` 11, and on to `a1` "Exit inner." with `$n` 11 and `a1`'s message: the area chain and its bindings were restored, and nothing was entered again.
+- Restarting from `a1`, which is in `outer` like the starting room, showed "Enter outer.", "Enter inner." with `$snap` 1 and `b1`'s message with `$n` 10: after a restart, `v1` is 0, so every area of the starting room is entered.
 
 ### Physical hardware
 

@@ -1,0 +1,321 @@
+//! A test-only interpreter for the encoded logic that the backend
+//! generates, so that tests can play a whole compiled game: start it, walk
+//! `ego` off edges, save, restore and restart, and see what it does.
+//!
+//! It models only what Questive's logic relies on, following Sierra's
+//! interpreter: logic 0 runs every cycle; `new.room` sets v1 to the
+//! previous room, v0 to the new one and the new room flag, and ends the
+//! cycle; the flag is cleared at the end of a cycle that does not change
+//! rooms; restarting clears every variable and flag; and restoring puts
+//! back the saved variables and flags without setting the new room flag.
+//! Graphics are only recorded, and messages are recorded as text.
+
+use super::logic::xor;
+
+/// Something a game does that a player would notice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// A message is printed.
+    Print(String),
+    /// A picture is drawn into the picture buffer, by number.
+    Picture(u8),
+    /// The picture buffer is shown.
+    ShowPic,
+    /// An animated object is drawn, by number.
+    Draw(u8),
+}
+
+/// A saved game: the variables and flags.
+#[derive(Clone)]
+pub struct Saved {
+    vars: [u8; 256],
+    flags: [bool; 256],
+}
+
+pub struct Machine {
+    /// The logic resources, by number.
+    logics: Vec<Vec<u8>>,
+    pub vars: [u8; 256],
+    pub flags: [bool; 256],
+    /// What has happened since the events were last taken.
+    events: Vec<Event>,
+    quit: bool,
+}
+
+/// Set during the first cycle in a room.
+const NEW_ROOM: usize = 5;
+/// The edge `ego` has walked into.
+const EGO_EDGE: usize = 2;
+
+/// Why running a logic stopped early.
+enum Stop {
+    NewRoom,
+    Quit,
+}
+
+impl Machine {
+    /// A new game, before its first cycle.
+    pub fn new(logics: Vec<Vec<u8>>) -> Self {
+        Machine {
+            logics,
+            vars: [0; 256],
+            flags: [false; 256],
+            events: Vec::new(),
+            quit: false,
+        }
+    }
+
+    /// Runs cycles until the game is waiting for the player in a room: the
+    /// cycle after entering it, which runs its `on enter`.
+    pub fn settle(&mut self) {
+        for _ in 0..10 {
+            if !self.cycle() {
+                return;
+            }
+        }
+        panic!("the game keeps changing rooms");
+    }
+
+    /// Runs one cycle. Returns whether it changed rooms.
+    pub fn cycle(&mut self) -> bool {
+        assert!(!self.quit, "the game has quit");
+        match self.run(0) {
+            Some(Stop::NewRoom) => true,
+            Some(Stop::Quit) => {
+                self.quit = true;
+                false
+            }
+            None => {
+                self.flags[NEW_ROOM] = false;
+                false
+            }
+        }
+    }
+
+    /// Walks `ego` into `edge`, 1 to 4 for the top, right, bottom and left,
+    /// for one cycle, then lets the game settle.
+    pub fn walk(&mut self, edge: u8) {
+        self.vars[EGO_EDGE] = edge;
+        let moved = self.cycle();
+        self.vars[EGO_EDGE] = 0;
+        assert!(moved, "walking into edge {edge} did not change rooms");
+        self.settle();
+    }
+
+    pub fn room(&self) -> u8 {
+        self.vars[0]
+    }
+
+    pub fn save(&self) -> Saved {
+        Saved {
+            vars: self.vars,
+            flags: self.flags,
+        }
+    }
+
+    /// Restores `saved`, then runs a cycle, as the interpreter does.
+    pub fn restore(&mut self, saved: &Saved) {
+        self.vars = saved.vars;
+        self.flags = saved.flags;
+        self.flags[NEW_ROOM] = false;
+        assert!(!self.cycle(), "restoring changed rooms");
+    }
+
+    /// Restarts the game and lets it settle.
+    pub fn restart(&mut self) {
+        self.vars = [0; 256];
+        self.flags = [false; 256];
+        self.settle();
+    }
+
+    /// The events since the last call.
+    pub fn take(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// The messages printed since the last call.
+    pub fn printed(&mut self) -> Vec<String> {
+        self.take()
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Print(text) => Some(text),
+                Event::Picture(_) | Event::ShowPic | Event::Draw(_) => None,
+            })
+            .collect()
+    }
+
+    fn run(&mut self, logic: usize) -> Option<Stop> {
+        let resource = self.logics[logic].clone();
+        let len = usize::from(u16::from_le_bytes([resource[0], resource[1]]));
+        let code = &resource[2..2 + len];
+        let messages = messages(&resource[2 + len..]);
+        self.block(code, &messages)
+    }
+
+    fn block(&mut self, code: &[u8], messages: &[String]) -> Option<Stop> {
+        let mut pc = 0;
+        while pc < code.len() {
+            let op = code[pc];
+            let arg = |n: usize| code[pc + 1 + n];
+            let var = |n: usize| usize::from(code[pc + 1 + n]);
+            let size = match op {
+                0x00 => return None,
+                0x03 => {
+                    self.vars[var(0)] = arg(1);
+                    3
+                }
+                0x04 => {
+                    self.vars[var(0)] = self.vars[var(1)];
+                    3
+                }
+                0x05 => {
+                    self.vars[var(0)] = self.vars[var(0)].wrapping_add(arg(1));
+                    3
+                }
+                0x06 => {
+                    self.vars[var(0)] = self.vars[var(0)].wrapping_add(self.vars[var(1)]);
+                    3
+                }
+                0x07 => {
+                    self.vars[var(0)] = self.vars[var(0)].wrapping_sub(arg(1));
+                    3
+                }
+                0x08 => {
+                    self.vars[var(0)] = self.vars[var(0)].wrapping_sub(self.vars[var(1)]);
+                    3
+                }
+                0xA5 => {
+                    self.vars[var(0)] = self.vars[var(0)].wrapping_mul(arg(1));
+                    3
+                }
+                0xA6 => {
+                    self.vars[var(0)] = self.vars[var(0)].wrapping_mul(self.vars[var(1)]);
+                    3
+                }
+                0xA7 => {
+                    self.vars[var(0)] /= arg(1);
+                    3
+                }
+                0xA8 => {
+                    self.vars[var(0)] /= self.vars[var(1)];
+                    3
+                }
+                0x0C => {
+                    self.flags[var(0)] = true;
+                    2
+                }
+                0x0D => {
+                    self.flags[var(0)] = false;
+                    2
+                }
+                0x0E => {
+                    self.flags[var(0)] = !self.flags[var(0)];
+                    2
+                }
+                0x12 => {
+                    self.vars[1] = self.vars[0];
+                    self.vars[0] = arg(0);
+                    self.vars[EGO_EDGE] = 0;
+                    self.flags[NEW_ROOM] = true;
+                    return Some(Stop::NewRoom);
+                }
+                0x17 => {
+                    let logic = usize::from(self.vars[var(0)]);
+                    if let Some(stop) = self.run(logic) {
+                        return Some(stop);
+                    }
+                    2
+                }
+                0x19 => {
+                    self.events.push(Event::Picture(self.vars[var(0)]));
+                    2
+                }
+                0x1A => {
+                    self.events.push(Event::ShowPic);
+                    1
+                }
+                0x23 => {
+                    self.events.push(Event::Draw(arg(0)));
+                    2
+                }
+                0x65 => {
+                    let text = messages[usize::from(arg(0)) - 1].clone();
+                    self.events.push(Event::Print(text));
+                    2
+                }
+                0x86 => return Some(Stop::Quit),
+                // Graphics, keys, saving and restoring, which the tests do
+                // themselves.
+                0x18 | 0x1B | 0x1E | 0x21 | 0x24 | 0x3D | 0x43 | 0x46 | 0x47 => 2,
+                0x7D | 0x7E | 0x80 => 1,
+                0x29 | 0x2F => 3,
+                0x25 | 0x27 | 0x79 => 4,
+                0xFF => {
+                    let (holds, end) = self.condition(code, pc + 1);
+                    let len = usize::from(u16::from_le_bytes([code[end], code[end + 1]]));
+                    let body = &code[end + 2..end + 2 + len];
+                    if holds && let Some(stop) = self.block(body, messages) {
+                        return Some(stop);
+                    }
+                    end + 2 + len - pc
+                }
+                other => panic!("unknown instruction {other:#04x}"),
+            };
+            pc += size;
+        }
+        None
+    }
+
+    /// Tests the condition starting at `pc`, after the opening `0xFF`.
+    /// Returns whether it holds, and where the code after its closing
+    /// `0xFF` starts.
+    fn condition(&self, code: &[u8], mut pc: usize) -> (bool, usize) {
+        let mut holds = true;
+        let mut negate = false;
+        loop {
+            let op = code[pc];
+            let a = || self.vars[usize::from(code[pc + 1])];
+            let n = || code[pc + 2];
+            let b = || self.vars[usize::from(code[pc + 2])];
+            let (result, size) = match op {
+                0xFF => return (holds, pc + 1),
+                0xFD => {
+                    negate = !negate;
+                    pc += 1;
+                    continue;
+                }
+                0x01 => (a() == n(), 3),
+                0x02 => (a() == b(), 3),
+                0x03 => (a() < n(), 3),
+                0x04 => (a() < b(), 3),
+                0x05 => (a() > n(), 3),
+                0x06 => (a() > b(), 3),
+                0x07 => (self.flags[usize::from(code[pc + 1])], 2),
+                0x0C => (false, 2),
+                other => panic!("unknown condition {other:#04x}"),
+            };
+            holds &= result != negate;
+            negate = false;
+            pc += size;
+        }
+    }
+}
+
+/// The messages of a logic resource's message section, decrypted.
+fn messages(section: &[u8]) -> Vec<String> {
+    let count = usize::from(section[0]);
+    let table = &section[3..3 + 2 * count];
+    let mut text = section[3 + 2 * count..].to_vec();
+    xor(&mut text);
+    let start = 2 + 2 * count;
+    (0..count)
+        .map(|i| {
+            let offset = usize::from(u16::from_le_bytes([table[2 * i], table[2 * i + 1]])) - start;
+            let end = text[offset..]
+                .iter()
+                .position(|&b| b == 0)
+                .expect("a terminated message");
+            String::from_utf8(text[offset..offset + end].to_vec()).expect("ASCII")
+        })
+        .collect()
+}
