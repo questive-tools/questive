@@ -3,14 +3,15 @@
 //! Integer bindings are AGI variables and boolean bindings are flags,
 //! allocated in declaration order from the slots neither the interpreter
 //! nor the backend's own bookkeeping uses (see [`VARS`] and [`FLAGS`]).
-//! Global bindings have their own slots. Only one room's bindings are live
-//! at a time, so every room's bindings start at the same slot, after the
-//! globals. A `let` binding whose value is known needs no storage: its uses
-//! have been replaced by its value.
+//! Global bindings have their own slots, and so does every area's bindings,
+//! after them, for the whole game. Only one room's bindings are live at a
+//! time, so every room's bindings start at the same slot, after the areas'.
+//! A `let` binding whose value is known needs no storage: its uses have
+//! been replaced by its value.
 //!
-//! A binding declared in a handler or a block gets its slot when its
-//! declaration's code is generated, from the slots the room's bindings
-//! leave free, and gives it back at the end of its block, so sibling blocks
+//! A binding declared in a handler or a block, including an area's handler,
+//! gets its slot when its declaration's code is generated, from the slots
+//! the room's bindings leave free, and gives it back at the end of its block, so sibling blocks
 //! reuse the same slots. Temporaries are allocated after the live local
 //! bindings, so neither can overwrite the other. A handler runs within one
 //! interpreter cycle, and the game is only saved between cycles, so no
@@ -122,10 +123,16 @@ impl Default for Pools {
 pub struct Storage {
     /// For each global binding; `None` for a `let` with a known value.
     globals: Vec<Option<Slot>>,
-    /// What is free after the global bindings: for temporaries in the main
-    /// logic, and for the rooms' bindings.
+    /// What is free after the global bindings, for temporaries in the main
+    /// logic.
     after_globals: Pools,
-    /// For each room, its bindings' slots and what is free after them.
+    /// For each area, its bindings' slots, which follow the globals'.
+    areas: Vec<Vec<Option<Slot>>>,
+    /// For each area, its local bindings, which get their slots during
+    /// code generation.
+    area_locals: Vec<Vec<Local>>,
+    /// For each room, its bindings' slots, which follow the areas', and
+    /// what is free after them.
     rooms: Vec<(Vec<Option<Slot>>, Pools)>,
     /// For each room, its local bindings, which get their slots during
     /// code generation.
@@ -138,11 +145,17 @@ pub fn allocate(folded: &Folded) -> Result<Storage, Vec<Diagnostic>> {
     let mut pools = Pools::default();
     let globals = slots(&folded.globals, &mut pools, &mut diagnostics);
     let after_globals = pools;
+    let areas = folded
+        .areas
+        .iter()
+        .map(|area| slots(&area.bindings, &mut pools, &mut diagnostics))
+        .collect();
+    let after_areas = pools;
     let rooms = folded
         .rooms
         .iter()
         .map(|room| {
-            let mut pools = after_globals;
+            let mut pools = after_areas;
             let slots = slots(&room.bindings, &mut pools, &mut diagnostics);
             (slots, pools)
         })
@@ -151,6 +164,12 @@ pub fn allocate(folded: &Folded) -> Result<Storage, Vec<Diagnostic>> {
         Ok(Storage {
             globals,
             after_globals,
+            areas,
+            area_locals: folded
+                .areas
+                .iter()
+                .map(|area| area.locals.clone())
+                .collect(),
             rooms,
             locals: folded
                 .rooms
@@ -205,8 +224,8 @@ fn out_of_storage(span: Span, ty: Type, size: usize) -> Diagnostic {
         .with_span(span)
         .with_note(format!(
             "Questive can use {size} of AGI's 256 {slots}, for the global bindings, the \
-             bindings of one room, the live bindings of its handler and the values an \
-             expression works out on the way"
+             bindings of every area, the bindings of one room, the live bindings of a \
+             handler and the values an expression works out on the way"
         ))
 }
 
@@ -223,6 +242,13 @@ enum Operand {
     Temp(u8),
 }
 
+/// Whose handler declares the local bindings being generated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Owner {
+    Room(usize),
+    Area(usize),
+}
+
 /// Generates the code of one logic.
 pub struct Code<'a> {
     storage: &'a Storage,
@@ -230,8 +256,10 @@ pub struct Code<'a> {
     room: Option<usize>,
     /// What is free for local bindings and temporaries.
     pools: Pools,
-    /// The slot of each of the room's local bindings that has one, set when
-    /// its declaration is generated.
+    /// The room or area whose handler is being generated, if any.
+    owner: Option<Owner>,
+    /// The slot of each of the owner's local bindings that has one, set
+    /// when its declaration is generated.
     locals: Vec<Option<Slot>>,
     /// The objects shown by this logic's code, by index into the game's
     /// objects, which its room sets up when it is entered.
@@ -266,6 +294,7 @@ impl<'a> Code<'a> {
             storage,
             room,
             pools,
+            owner: room.map(Owner::Room),
             locals,
             shown: BTreeSet::new(),
             out_of_storage: false,
@@ -289,6 +318,56 @@ impl<'a> Code<'a> {
                 );
             }
         }
+    }
+
+    /// Initializes the bindings of area `area`, `bindings`, in order.
+    pub fn initialize_area(&mut self, area: usize, bindings: &[Binding], out: &mut Vec<Instr>) {
+        for (binding, slot) in bindings.iter().zip(&self.storage.areas[area]) {
+            if let Some(slot) = *slot {
+                self.statement(
+                    |code, out| code.assign(slot, None, &binding.value, out),
+                    out,
+                );
+            }
+        }
+    }
+
+    /// Generates the code of a handler of area `area`, whose local bindings
+    /// are the area's.
+    pub fn area_handler(&mut self, area: usize, stmts: &[Stmt], out: &mut Vec<Instr>) {
+        let locals = std::mem::replace(
+            &mut self.locals,
+            vec![None; self.storage.area_locals[area].len()],
+        );
+        let owner = self.owner.replace(Owner::Area(area));
+        self.stmts(stmts, out);
+        self.locals = locals;
+        self.owner = owner;
+    }
+
+    /// Generates `body` to run only if variable `var` is outside `range`.
+    /// AGI has no `||`, but its arithmetic wraps, so `var - start` is
+    /// greater than `end - start` exactly when `var` is outside the range.
+    pub fn unless_in(
+        &mut self,
+        var: u8,
+        range: RangeInclusive<u8>,
+        body: impl FnOnce(&mut Self, &mut Vec<Instr>),
+        span: Span,
+        out: &mut Vec<Instr>,
+    ) {
+        let (start, end) = range.into_inner();
+        let pools = self.pools;
+        let Some(temp) = self.temp_var(span) else {
+            return;
+        };
+        out.extend([Instr::AssignV(temp, var), Instr::SubN(temp, start)]);
+        // The condition is tested before the body runs, so the body may
+        // reuse the temporary.
+        self.pools = pools;
+        let mut inner = Vec::new();
+        body(self, &mut inner);
+        out.push(Instr::If(Cond::GreaterN(temp, end - start), inner));
     }
 
     /// Generates the code of a handler or a block. The slots of the local
@@ -366,8 +445,10 @@ impl<'a> Code<'a> {
     /// Takes a slot for a local binding, which keeps it until the end of
     /// its block, and initializes it.
     fn declare(&mut self, index: usize, value: &Expr, out: &mut Vec<Instr>) {
-        let room = self.room.expect("local bindings are declared in rooms");
-        let local = &self.storage.locals[room][index];
+        let local = match self.owner.expect("local bindings are declared in handlers") {
+            Owner::Room(room) => &self.storage.locals[room][index],
+            Owner::Area(area) => &self.storage.area_locals[area][index],
+        };
         if !local.mutable && matches!(value, Expr::Int { .. } | Expr::Bool { .. }) {
             // Known: its uses have been replaced by its value.
             return;
@@ -395,7 +476,7 @@ impl<'a> Code<'a> {
                 self.storage.rooms[self.room.expect("room bindings are used in rooms")].0[index]
             }
             Var::Local(index) => self.locals[index],
-            Var::Area(..) => unreachable!("areas are rejected before code is generated"),
+            Var::Area(area, index) => self.storage.areas[area][index],
         };
         slot.expect("a binding whose value is not known has storage")
     }
@@ -830,8 +911,8 @@ fn too_complex(span: Span, slots: &str) -> Diagnostic {
         .with_span(span)
         .with_note(format!(
             "the values an expression works out on the way are kept in the AGI {slots} \
-             that the global bindings, the bindings of this room and the live bindings of \
-             its handler leave free"
+             that the global bindings, the bindings of every area, the bindings of this \
+             room and the live bindings of its handler leave free"
         ))
 }
 
@@ -991,6 +1072,58 @@ mod tests {
             storage.rooms[1].0,
             [Some(Slot::Flag(32)), Some(Slot::Var(33))]
         );
+    }
+
+    fn allocated(text: &str) -> Result<Storage, Vec<Diagnostic>> {
+        let file = SourceFile::new("t.qv", text);
+        let program = parse(&file, &lex(&file).unwrap()).unwrap();
+        let mut read = |_: &str| Err(std::io::Error::other("no files"));
+        let (game, diagnostics) = crate::check::check(&program, &mut read);
+        let game = game.unwrap_or_else(|| panic!("{diagnostics:?}"));
+        allocate(&crate::fold::fold(&game, AGI)?)
+    }
+
+    #[test]
+    fn areas_have_their_own_storage() {
+        // Every area's bindings have slots of their own after the globals,
+        // even sibling areas', and the rooms' bindings follow them all.
+        let storage = allocated(
+            "var $g = 1;\nobject ego { location = r; }\n\
+             area a { var $x = 2; let $k = 3; var $b = true; \
+                      area n { var $y = $k; room r { var $r = 4; } } }\n\
+             area s { var $z = false; room q { var $q = true; } }",
+        )
+        .unwrap();
+        assert_eq!(storage.globals, [Some(Slot::Var(32))]);
+        assert_eq!(
+            storage.areas,
+            [
+                vec![Some(Slot::Var(33)), None, Some(Slot::Flag(32))],
+                vec![Some(Slot::Var(34))],
+                vec![Some(Slot::Flag(33))],
+            ]
+        );
+        assert_eq!(storage.rooms[0].0, [Some(Slot::Var(35))]);
+        assert_eq!(storage.rooms[1].0, [Some(Slot::Flag(34))]);
+
+        // Running out in an area is reported at the binding that does not
+        // fit, with the others' errors.
+        let vars: String = (0..219).map(|i| format!("var $v{i} = 0;")).collect();
+        let errors = allocated(&format!(
+            "object ego {{ location = r; }}\narea a {{ {vars} room r {{}} }}"
+        ))
+        .unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(
+            errors[0].message,
+            "not enough AGI variables for this integer"
+        );
+        let errors = allocated(&format!(
+            "var $g = 0;\nobject ego {{ location = r; }}\n\
+             area a {{ {vars} room r {{}} }} room s {{ var $s = 0; }}"
+        ))
+        .unwrap_err();
+        assert_eq!(errors.len(), 2, "{errors:?}");
     }
 
     #[test]
@@ -1299,8 +1432,8 @@ mod tests {
         assert_eq!(
             errors[0].notes[0].message,
             "Questive can use 218 of AGI's 256 variables, for the global bindings, the \
-             bindings of one room, the live bindings of its handler and the values an \
-             expression works out on the way"
+             bindings of every area, the bindings of one room, the live bindings of a \
+             handler and the values an expression works out on the way"
         );
         let flags: String = (0..222).map(|i| format!("var $f{i} = true;")).collect();
         let errors = lower(&flags, "").unwrap_err();
