@@ -191,18 +191,23 @@ Accepted for M6 (#74):
 - **Area names.** An area's name is unique in the game, and shares the namespace of the other named world declarations. Declaring an area twice is a source-located error saying that reopening areas is not supported yet; reopening belongs to open declarations (M7, #75).
 - **Empty areas and top-level rooms.** Rooms outside every area are valid, with only the globals around them. An area with no rooms in it or in its nested areas is valid, and is never active. Empty areas and unreachable rooms may later be reported by warnings or linting, but are not errors, and M6 needs no warning subsystem.
 - **Initializers.** An area binding's initializer may refer to earlier visible globals, bindings of enclosing areas and earlier bindings of the same area. It cannot refer to sibling or nested scopes, including the room being left, as none of them is in scope. It is evaluated on each entry to the area, when the lifecycle below reaches that area, and a run-time-computed `let` keeps its value as a snapshot, as M5 describes.
-- **Start, restart and restore.** At the start of a game and on restart, the whole area chain of the starting room is entered, outermost to innermost: each area's bindings are initialized and then its `on enter` runs. Then the starting room's bindings are initialized and its `on enter` runs. Restoring a saved game initializes nothing and runs no handlers.
+- **Start, restart and restore.** At the start of a game and on restart, the whole area chain of the starting room is entered, as in steps 3 to 7 below: the bindings of every area in the chain are initialized, outermost to innermost, the starting room's `on draw` runs and the room is shown, each area's `on enter` runs, outermost to innermost, and then the starting room's bindings are initialized and its `on enter` runs. Restoring a saved game initializes nothing and runs no handlers.
 
 A transition between rooms computes the common prefix of the source and destination area chains, then:
 
 1. Each area being left runs its `on exit` handler, innermost to outermost, while the old room is still displayed. The handler can use the area's own bindings, which are still live, and the enclosing bindings it can see. The area's bindings end when its handler completes.
-2. The target performs the room change, and shows the destination room's picture and `ego`.
-3. Each newly entered area, outermost to innermost, initializes its bindings and then runs its `on enter` handler.
-4. The destination room initializes its bindings and then runs its `on enter` handler.
+2. The target performs the room change.
+3. Each newly entered area, outermost to innermost, initializes its bindings.
+4. The destination room's `on draw` handler runs, if it has one, and chooses the picture the room is shown with (see [Choosing a room's picture](#choosing-a-rooms-picture)).
+5. The target shows the destination room, with its picture and `ego`.
+6. Each newly entered area, outermost to innermost, runs its `on enter` handler.
+7. The destination room initializes its bindings and then runs its `on enter` handler.
 
-Each step sees the effects of the steps before it. Assignments made by an exit handler are visible to the later exit handlers and to the destination's initializers and handlers, and assignments made by an outer area's `on enter` are visible to the initializers and handlers of the areas entered after it and of the room. For example, if the island's `var $supplies = 5;` is increased by 2 in the island's `on enter`, a caves area entered in the same transition with `let $initial_supplies = $supplies;` takes the value 7, not 5.
+Each step sees the effects of the steps before it. Assignments made by an exit handler are visible to the later exit handlers and to the destination's initializers and handlers. Assignments made by `on draw` are visible to the areas' `on enter` handlers and to the room's initializers and `on enter`, and assignments made by an outer area's `on enter` are visible to the handlers of the areas entered after it and to the room's initializers and handlers. An area's initializers run before any `on enter` of the transition: if the island's `var $supplies = 5;` is increased by 2 in the island's `on enter`, a caves area entered in the same transition with `let $initial_supplies = $supplies;` takes the value 5, and the caves' `on enter` sees `$supplies` as 7.
 
-Common ancestors keep their bindings and run neither handler. Transitions between rooms with identical enclosing area chains, including self-transitions, run no area handlers; moving from a room in `island` to one in `island`'s nested `caves` still enters `caves`. Start and restart run only the entry steps, and restore runs neither. An area's `on enter` runs before the room's, so on targets where a message is modal, such as AGI, a message printed by an area's `on enter` is dismissed before the room's own `on enter` shows anything. M6 adds no room exit handlers and no statement to change rooms.
+Accepted for M6.5 (#86): steps 3 and 6 were one step in M6, in which each area initialized its bindings and ran its `on enter` before the next area was initialized, so `$initial_supplies` took the value 7. M6.5 initializes every newly entered area first, so that `on draw` sees the bindings of the areas being entered with their values for this visit, rather than values left over from an earlier one.
+
+Common ancestors keep their bindings and run neither handler. Transitions between rooms with identical enclosing area chains, including self-transitions, run no area handlers; moving from a room in `island` to one in `island`'s nested `caves` still enters `caves`. Start and restart run only the entry steps, and restore runs none. An area's `on enter` runs before the room's, so on targets where a message is modal, such as AGI, a message printed by an area's `on enter` is dismissed before the room's own `on enter` shows anything. M6 adds no room exit handlers and no statement to change rooms.
 
 ### Room bindings
 
@@ -344,7 +349,7 @@ room cove {
 
 - A room's `north`, `south`, `east` and `west` properties each name the room that `ego` goes to when it walks off that edge of the room. Each is optional, and may name the room itself or a room declared later. A value that is not a room, or a property set twice, is a source-located error.
 - The directions name the edges of the room as the player sees it: `east` and `west` are its right and left edges, `south` the edge nearest the player, at the bottom of the screen, and `north` the far edge. On AGI, `north` is the horizon, above which `ego` cannot walk.
-- Walking off an edge that has an exit is a transition to the named room: the room's picture is shown, `ego` is drawn, and the room's `on enter` handler runs, on every entry. An exit to the room itself is a real transition, a new visit to the room, as [Room bindings](#room-bindings) requires. At an edge without an exit, `ego` stops.
+- Walking off an edge that has an exit is a transition to the named room: the room's picture is shown, `ego` is drawn, and the room's `on enter` handler runs, on every entry. M6.5 lets the room choose its picture first (see [Choosing a room's picture](#choosing-a-rooms-picture)). An exit to the room itself is a real transition, a new visit to the room, as [Room bindings](#room-bindings) requires. At an edge without an exit, `ego` stops.
 - `ego` arrives at the opposite edge of the new room, keeping its position along the edge: leaving east two-thirds of the way down the screen arrives at the west edge, two-thirds of the way down. There is no syntax for arrival positions. If the arrival point is somewhere `ego` cannot stand, the target moves it to a nearby place where it can, which need not be the nearest. `qvc` does not check arrival points against the destination's picture: an author keeps the edges with exits clear.
 - `ego`'s `x` and `y` give its position only when the game starts, never on a transition.
 - Only the player's walking triggers an exit. There is no statement to move `ego` to another room yet, so for now an exit can only be taken if `ego` has a view. Exits are still valid without one, as they describe the world, and may be taken by other means later; `qvc` warns that the player cannot walk through them.
@@ -500,7 +505,7 @@ object ego {
 
 **References.**
 
-- A room's `picture` property names the picture shown when the room is entered. `ego`'s `view` property names the view used to display it. In M2, `view` is supported only on `ego`. M5.5 adds decorative animated objects with views (see [Decorative animated objects](#decorative-animated-objects)).
+- A room's `picture` property names the picture shown when the room is entered, unless its `on draw` handler chooses another (see [Choosing a room's picture](#choosing-a-rooms-picture)). `ego`'s `view` property names the view used to display it. In M2, `view` is supported only on `ego`. M5.5 adds decorative animated objects with views (see [Decorative animated objects](#decorative-animated-objects)).
 - Both properties are optional. A room without `picture` draws no background, and an `ego` without `view` has no animated graphical representation. Existing M1 programs therefore compile and run unchanged, and the tutorial can introduce a room background before it introduces an animated `ego`. A room without a picture shows an empty black screen whenever it is entered, including after a room with a picture (see [Moving between rooms](#moving-between-rooms)).
 - A reference must name a declaration of the right kind. A name that is undeclared, or names a room, object or the other resource kind, is a source-located error. As for rooms, a reference may come before the declaration it names.
 - A picture or view that nothing references is a warning. It is still read and validated, but not packaged.
@@ -557,6 +562,45 @@ room cove {
 On AGI, `ego` is animated object 0, and other objects get the numbers 1 to 15 in declaration order, for the whole game. The generated `OBJECT` file allows 16 animated objects, so a 16th object other than `ego` is a source-located error. This is a limit of the current AGI backend, not of the language; reusing numbers between rooms may come later. The AGI details are in [agi-backend.md](agi-backend.md).
 
 Automatic walking to interaction points is a possible later feature. Coordinate spaces and animation semantics are target-dependent; AGI's dimensions are not universal language constraints.
+
+### Choosing a room's picture
+
+Accepted for M6.5 (#86), a small detour after M6 like M5.5: a room can choose its picture each time it is entered, and change it while the player is there. The tutorial uses this to show the caves under Gull Island dark when the candle has gone out.
+
+```text
+room underground_pool {
+    picture = pool_picture;
+    west = cave_mouth;
+
+    // Before the pool is shown: dark if the candle is already out.
+    on draw {
+        if $candle == 0 {
+            picture = dark_pool_picture;
+        }
+    }
+
+    on enter {
+        if $candle > 0 {
+            $candle -= 1;
+            if $candle == 0 {
+                // The pool goes dark in front of the player.
+                picture = dark_pool_picture;
+                print("Your candle gutters and goes out.");
+            }
+        }
+    }
+}
+```
+
+- **Assigning the picture.** `picture = NAME;` is a statement, allowed in the handlers of rooms and areas. As for the declarative property, `NAME` must name a picture declaration, which may come later in the source; anything else is a source-located error. `picture` has no sigil, because it is the room's property, not a binding, and it is the only property that can be assigned. It cannot be read, and there are no picture-valued expressions, so a picture is chosen with `if` and `else`. In an area's handler, `picture` is the picture of the room the player is in: the room being entered in `on enter`, and the room being left in `on exit`.
+- **A picture for each visit.** Every entry to a room, including a self-transition, starts with its declared `picture`, or with none if it declares none. An assignment lasts until the player leaves, and the next visit starts from the declaration again: the picture is part of the visit's scene, not persistent state. Changing it changes neither the room's identity nor any binding. A room may declare a default and override it, or declare none and choose in `on draw` with `if` and `else`. A room that has no picture once `on draw` has run shows an empty black screen, as a room without a picture always has.
+- **`on draw`.** A room may have one `on draw` handler; a second is a source-located error, and so is `on draw` in an area. It runs on every entry to the room, before the room is shown (see the [transition lifecycle](#areas-and-runtime-lifetime)). Assigning `picture` in it chooses the picture the room is first shown with: only the picture chosen when the handler ends is ever displayed, and none before it. `on draw` prepares the scene and must not interact with the player, so `print`, `quit()` and `show` are source-located errors in it. It can declare locals and blocks, test conditions, and assign the bindings it can see, as other handlers can. Showing objects before the room is displayed is a possible later extension; for now `on enter` shows them, before any message.
+- **What `on draw` can use.** `on draw` runs after the areas being entered have initialized their bindings, so it sees every enclosing area's bindings with their values for this visit: walking from the cove into the caves, the caves' `$candle` is a new candle, not the one left from the last trip. The room's own bindings are initialized later, after the areas' `on enter` handlers, so a room `var`, or a room `let` whose value is computed at run time, cannot be used in `on draw`; using one is a source-located error that points to its declaration. A room `let` with a [compile-time-known](#values-and-expressions) value can be used.
+- **Changing the picture during play.** Outside `on draw`, assigning `picture` replaces the picture on the screen before the next statement runs, so a message printed after the assignment appears over the new picture. The whole picture is replaced, including the places where `ego` can and cannot walk. `ego` and the objects shown stay where they are, as they are. Assigning the picture already shown does nothing. In an area's `on exit`, the room being left shows the new picture until the room changes. The pictures a room switches between should let `ego` stand in the same places; `qvc` does not check this, and the target need not move `ego` if the new picture blocks where it stands.
+- **Saving, restoring and restarting.** Restoring a saved game shows the picture that was on the screen when it was saved, without running `on draw` or any other handler. Restarting enters the starting room as a new game, so its `on draw` runs.
+- **Pictures used.** A picture that a room declares or that any handler assigns is used. The warning for an unused picture applies only to a picture that is neither.
+
+Out of scope for M6.5: overlays, procedural pictures, general lighting effects, transition effects and other lifecycle handlers. How the AGI target does this is investigated in [Changing a room's picture on AGI 2](research/agi-picture-change.md).
 
 ## Compiler architecture
 
