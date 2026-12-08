@@ -125,12 +125,15 @@ def cove():
     pic.line((92, 138), (104, 138))
     pic.line((100, 143), (110, 143))
 
-    # Block lines: the foot of the cliff, drawn twice as thick, keeps ego
-    # on the sand, and the edge of the pool keeps it out of the water.
+    # Block lines: a level line at the lowest point of the foot of the
+    # cliff, drawn twice as thick, keeps ego on the sand, and the edge of
+    # the pool keeps it out of the water. Being level, it lets ego walk
+    # along it from the mouth of the cave at the right without being
+    # stopped by the cliff, which comes lower at the left.
     pic.no_colour()
     pic.priority(BLOCK)
-    pic.line((0, 107), (40, 105), (90, 103), (159, 100))
-    pic.line((0, 108), (40, 106), (90, 104), (159, 101))
+    pic.line((0, 107), (159, 107))
+    pic.line((0, 108), (159, 108))
     pic.line(*POOL)
     return pic.end()
 

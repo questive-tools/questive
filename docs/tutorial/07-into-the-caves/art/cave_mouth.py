@@ -74,7 +74,7 @@ def cave_mouth():
     pic.colour(BLACK)
     pic.line(*MOUTH)
     pic.colour(BROWN)
-    pic.line((0, 100), (MOUTH[-3][0], 100))
+    pic.line((0, GROUND), (MOUTH[-3][0], GROUND))
 
     # The foot of the cave wall, where the floor starts.
     pic.line(*FLOOR)
@@ -111,20 +111,27 @@ def cave_mouth():
     pic.line((96, 132), (97, 132))
 
     # Block lines: the foot of the wall, drawn twice as thick, keeps ego on
-    # the floor, at the same height as the foot of the cliff in the cove.
+    # the floor. At the left it is at the height of the block line in the
+    # cove, and at the right at the height of the one in the underground
+    # pool, so that ego arrives on the floor from either side.
     pic.no_colour()
     pic.priority(BLOCK)
-    pic.line((0, 100), (MOUTH[-3][0], 100), *FLOOR[1:])
-    pic.line((0, 101), (MOUTH[-3][0], 101), *((x, y + 1) for x, y in FLOOR[1:]))
+    pic.line((0, GROUND), *FLOOR)
+    pic.line((0, GROUND + 1), *((x, y + 1) for x, y in FLOOR))
     return pic.end()
 
 
 # The edge of the cave's mouth, from the top of the screen to the bottom.
-MOUTH = [(0, 24), (12, 28), (24, 40), (32, 58), (36, 80), (37, 100),
+# The height of the sand outside, and of the floor at the mouth: the
+# height of the block line along the foot of the cliff in the cove.
+GROUND = 107
+
+MOUTH = [(0, 24), (12, 28), (24, 40), (32, 58), (36, 80), (37, GROUND),
          (36, 130), (30, 167)]
 
-# The foot of the cave wall, from the mouth to the right edge.
-FLOOR = [(37, 100), (80, 99), (120, 97), (159, 96)]
+# The foot of the cave wall, from the mouth to the right edge, rising to
+# the height of the floor of the underground pool.
+FLOOR = [(37, GROUND), (80, 103), (120, 99), (159, 96)]
 
 
 # A simplified renderer for previews: visual screen only, solid pen only.
