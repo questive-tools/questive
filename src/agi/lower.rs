@@ -78,8 +78,9 @@
 //!     subn(vT, FIRST);           // outermost first: unless the previous
 //!     if (greatern(vT, LAST - FIRST)) {  // room, v1, is one of the
 //!         ...                    // area's, FIRST to LAST, initialize its
-//!         ...                    // bindings and run its on enter
-//!     }
+//!     }                          // bindings
+//!     ...                        // then the same test for each area again,
+//!                                // outermost first, to run its on enter
 //!     ...                        // initialize the room's bindings
 //!     ...                        // on enter, where OBJECT.show(X, Y) is
 //! }                              // erase(oN); position(oN, X, Y); draw(oN);
@@ -458,21 +459,27 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         let shown = {
             let mut code = Code::new(&storage, Some(index), &mut messages, &mut diagnostics);
             // Each area the room is in is newly entered unless the previous
-            // room was in it too, outermost first: its bindings are
-            // initialized, then its `on enter` runs. Then the room's.
-            for &area in &chain {
-                let (first, last) = area_rooms[area].expect("an area with a room");
-                let folded_area = &folded.areas[area];
-                code.unless_in(
-                    PREVIOUS_ROOM_VAR,
-                    first..=last,
-                    |code, out| {
-                        code.initialize_area(area, &folded_area.bindings, out);
-                        code.area_handler(area, &folded_area.on_enter, out);
-                    },
-                    game.areas[area].span,
-                    &mut handler,
-                );
+            // room was in it too. Every newly entered area initializes its
+            // bindings, outermost first, and then each runs its `on enter`,
+            // outermost first. Then the room's bindings and `on enter`.
+            for initializing in [true, false] {
+                for &area in &chain {
+                    let (first, last) = area_rooms[area].expect("an area with a room");
+                    let folded_area = &folded.areas[area];
+                    code.unless_in(
+                        PREVIOUS_ROOM_VAR,
+                        first..=last,
+                        |code, out| {
+                            if initializing {
+                                code.initialize_area(area, &folded_area.bindings, out);
+                            } else {
+                                code.area_handler(area, &folded_area.on_enter, out);
+                            }
+                        },
+                        game.areas[area].span,
+                        &mut handler,
+                    );
+                }
             }
             code.initialize(&folded_room.bindings, &mut handler);
             code.stmts(&folded_room.on_enter, &mut handler);
@@ -1000,7 +1007,9 @@ mod tests {
                 let $snap = $visits;
                 on enter {
                     print(\"enter inner\");
+                    if $snap == 0 { print(\"snap 0\"); }
                     if $snap == 1 { print(\"snap 1\"); }
+                    if $visits == 1 { print(\"visits 1\"); }
                 }
                 on exit {
                     if $n == 11 { print(\"exit inner n 11\"); }
@@ -1034,12 +1043,21 @@ mod tests {
         use super::super::sim::Event;
         let (north, east, south, west) = (1, 2, 3, 4);
         // Starting in nested areas enters each, outermost first, then the
-        // room. The outer area's `on enter` runs before the inner area's
-        // bindings are initialized, which see its effect.
+        // room. Both areas initialize their bindings before either `on
+        // enter` runs: the inner area's `$snap` is taken before the outer
+        // area's `on enter` counts the visit, which the inner area's `on
+        // enter` then sees.
         let mut game = machine("b1");
         assert_eq!(
             game.printed(),
-            ["enter outer", "enter inner", "snap 1", "b1", "n 10"]
+            [
+                "enter outer",
+                "enter inner",
+                "snap 0",
+                "visits 1",
+                "b1",
+                "n 10"
+            ]
         );
         // Within an area, no area handlers run, and its bindings are kept.
         game.walk(north);
@@ -1064,7 +1082,11 @@ mod tests {
         // Entering the inner area again initializes its bindings afresh;
         // the outer area's are kept, so its `on enter` does not run.
         game.walk(east);
-        assert_eq!(game.printed(), ["enter inner", "snap 1", "b1", "n 10"]);
+        // `$snap` sees the kept count.
+        assert_eq!(
+            game.printed(),
+            ["enter inner", "snap 1", "visits 1", "b1", "n 10"]
+        );
         // Across nesting depths, into a sibling area: exits innermost
         // first, each seeing the effects of the one before, then enters.
         game.walk(east);
@@ -1087,7 +1109,8 @@ mod tests {
                 "exit other",
                 "enter outer",
                 "enter inner",
-                "snap 1",
+                "snap 0",
+                "visits 1",
                 "b1",
                 "n 10"
             ]
@@ -1268,7 +1291,7 @@ mod tests {
         let mut game = machine("b2");
         assert_eq!(
             game.printed(),
-            ["enter outer", "enter inner", "snap 1", "b2"]
+            ["enter outer", "enter inner", "snap 0", "visits 1", "b2"]
         );
         // `$n` is 11 after entering `b2`.
         let saved = game.save();
@@ -1294,7 +1317,7 @@ mod tests {
         game.restart();
         assert_eq!(
             game.printed(),
-            ["enter outer", "enter inner", "snap 1", "b2"]
+            ["enter outer", "enter inner", "snap 0", "visits 1", "b2"]
         );
         // A top-level starting room enters no areas.
         let mut game = machine("top");
@@ -1411,6 +1434,25 @@ mod tests {
         )
         .unwrap();
         assert!(tests_previous_room(&decode(&resources.logics[1]).0));
+    }
+
+    #[test]
+    fn each_area_pass_is_left_out_when_empty() {
+        // Initializing an area's bindings and running its `on enter` are
+        // tested for separately, and each test is left out when it has
+        // nothing to run.
+        let tests = |area: &str| {
+            let text = format!("object ego {{ location = r; }} area a {{ {area} room r {{}} }}");
+            let resources = compile(&text, &[]).unwrap();
+            let (code, _) = decode(&resources.logics[1]);
+            code.windows(3)
+                .filter(|w| w[0] == 0x04 && w[2] == PREVIOUS_ROOM_VAR)
+                .count()
+        };
+        assert_eq!(tests("let $k = 5; on enter {}"), 0);
+        assert_eq!(tests("var $n = 1;"), 1);
+        assert_eq!(tests("on enter { print(\"in\"); }"), 1);
+        assert_eq!(tests("var $n = 1; on enter { print(\"in\"); }"), 2);
     }
 
     #[test]
