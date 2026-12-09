@@ -208,18 +208,24 @@ The interpreter shows loop 0 of `ego`'s view whenever `ego` walks right. If the 
 
 An area has no logic of its own. Its handlers and the initialization of its bindings are generated into the logic of every room that can run them, and its bindings are stored for the whole game (see [Bindings](#bindings)).
 
-Rooms are numbered in declaration order, and an area's rooms, including those of the areas nested in it, are declared inside its braces, so their numbers are consecutive, from the area's first room to its last. `new.room` sets `v1` to the number of the room being left before setting `v0` to the new one (`NewRoom` in Sierra's `NEWROOM.C`). At the start of a game and after a restart, which clears the variables, `v0` is 0, so the starting room sees `v1` 0, the number of logic 0 and of no room. On entry, a room enters each of its areas, outermost first, unless `v1` is one of the area's rooms, which means the player was already in it:
+Rooms are numbered in declaration order, and an area's rooms, including those of the areas nested in it, are declared inside its braces, so their numbers are consecutive, from the area's first room to its last. `new.room` sets `v1` to the number of the room being left before setting `v0` to the new one (`NewRoom` in Sierra's `NEWROOM.C`). At the start of a game and after a restart, which clears the variables, `v0` is 0, so the starting room sees `v1` 0, the number of logic 0 and of no room. On entry, a room enters each of its areas unless `v1` is one of the area's rooms, which means the player was already in it. As the [design](DESIGN.md#areas-and-runtime-lifetime) requires since M6.5, every newly entered area initializes its bindings before any of them runs its `on enter`, so the test is made twice for each area, outermost first each time:
 
 ```text
 assignv(v32, v1);       // v32: the first free temporary
 subn(v32, FIRST);       // the area's first room
 if (greatern(v32, LAST - FIRST)) {
     ...                 // initialize the area's bindings
+}
+...                     // the same for each area further in
+assignv(v32, v1);       // then again, outermost first
+subn(v32, FIRST);
+if (greatern(v32, LAST - FIRST)) {
     ...                 // the area's on enter
 }
+...
 ```
 
-Arithmetic wraps modulo 256 (see [Integers](#integers)), so `v1 - FIRST` is greater than `LAST - FIRST` exactly when `v1` is outside the area's rooms, whether below or above them. This needs neither `||`, which the backend does not generate, nor any bookkeeping of the backend's own, so nothing extra is saved, restored or reset. The temporary is free again once the condition has been tested, so the area's code may reuse it. An area with nothing to run on entry, because its bindings are all `let`s with known values and it has no `on enter`, or one that generates no code, is not tested at all and needs no temporary, so an area that only groups rooms costs nothing. After the areas, the room's bindings are initialized and its `on enter` runs, so each step sees what the steps before it did. A self-transition, or a transition between two rooms of the same areas, finds `v1` inside every range and enters none.
+Arithmetic wraps modulo 256 (see [Integers](#integers)), so `v1 - FIRST` is greater than `LAST - FIRST` exactly when `v1` is outside the area's rooms, whether below or above them. This needs neither `||`, which the backend does not generate, nor any bookkeeping of the backend's own, so nothing extra is saved, restored or reset. The temporary is free again once the condition has been tested, so the area's code may reuse it. `v1` does not change while the room's logic runs, so both tests give the same answer. Each test is left out if it has nothing to run: an area whose bindings are all `let`s with known values has no first test, and one with no `on enter`, or one that generates no code, has no second. An area with neither is not tested at all and needs no temporary, so an area that only groups rooms costs nothing. After the areas, the room's bindings are initialized and its `on enter` runs, so each step sees what the steps before it did. A self-transition, or a transition between two rooms of the same areas, finds `v1` inside every range and enters none.
 
 Which areas an exit leaves is known when the game is compiled: those its room is in and the exit's room is not. The exit's test of `v2` runs their `on exit` handlers, innermost first, before `new.room`, so they run while the old room is still on the screen, and their bindings, which are only ever assigned by code that can see them, still hold their values. Each exit has its own copy of the handlers it runs.
 
