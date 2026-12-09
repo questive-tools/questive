@@ -56,11 +56,13 @@ call.v(v0);             // v0 is the current room
 return();
 ```
 
-A room logic runs its `on enter` handler while the interpreter's new-room flag, `f5`, is set, which it is during the first cycle in a room. A room with a `picture` first draws it, and if `ego` has a view, `ego` is drawn too (see [Ego](#ego)). The picture is then shown, so the whole scene is on screen before the room's areas are entered (see [Areas](#areas)) and its bindings are initialized and its handler runs. A room without a picture draws and shows a black picture if `ego` has a view or any room shows an object (see [Objects](#objects)), because the interpreter puts no object on the screen until a picture has been shown (`picVisible` in Sierra's `PICTURE.C` and `CMOBJSBR.ASM`), and to clear the picture buffer (see [Moving between rooms](#moving-between-rooms)):
+A room logic runs its `on enter` handler while the interpreter's new-room flag, `f5`, is set, which it is during the first cycle in a room. First, the newly entered areas initialize their bindings (see [Areas](#areas)) and the room's `on draw` chooses its picture (see [Changing pictures](#changing-pictures)). A room with a picture then draws it, and if `ego` has a view, `ego` is drawn too (see [Ego](#ego)). The picture is then shown, so the whole scene is on screen before the areas' `on enter` handlers run and the room's bindings are initialized and its handler runs. A room without a picture draws and shows a black picture if `ego` has a view or any room shows an object (see [Objects](#objects)), because the interpreter puts no object on the screen until a picture has been shown (`picVisible` in Sierra's `PICTURE.C` and `CMOBJSBR.ASM`), and to clear the picture buffer (see [Moving between rooms](#moving-between-rooms)):
 
 ```text
 if (isset(f5)) {
     assignn(v200, 0);   // the picture's number; picture commands take a variable
+    ...                 // initialize newly entered areas' bindings (see Areas)
+    ...                 // on draw, which may assign v200 another picture
     load.pic(v200);
     draw.pic(v200);     // clears the picture buffer, then draws
     discard.pic(v200);
@@ -73,7 +75,7 @@ if (isset(f5)) {
     }
     draw(o0);
     show.pic();
-    ...                 // enter the room's areas (see Areas)
+    ...                 // the newly entered areas' on enter (see Areas)
     ...                 // initialize the room's bindings (see Bindings)
     print(m1);          // print("...")
     quit(1);            // quit(): quit without asking
@@ -85,7 +87,7 @@ if (equaln(v2, 2)) {    // every cycle: east = ROOM (see Moving between rooms)
 return();
 ```
 
-A room without a picture draws a black picture that `qvc` adds after the imported pictures, unless no room has a picture, `ego` has no view and no room shows an object. Such a game, as in M1, has no picture commands, and an `ego` without a view has no object commands.
+A room without a declared picture draws a black picture that `qvc` adds after the imported pictures, unless the game uses no picture, `ego` has no view and no room shows an object. Such a game, as in M1, has no picture commands, and an `ego` without a view has no object commands.
 
 `v10` is the interpreter's delay between cycles, in twentieths of a second. It starts at 0, which runs the game as fast as the computer allows, so that `ego` crosses the screen in under a second on a fast machine. Sierra's games start at 2, which their menus call normal speed, and so does every compiled game. Flags 200 and 201 are cleared when the game restarts, so a restart is a new game, as the [design](DESIGN.md#future-game-wide-initialization) requires, and `ego` starts at its starting position again. Each distinct message is stored once per logic.
 
@@ -101,6 +103,26 @@ Every picture is validated strictly, because how Sierra's interpreter handles ma
 - The file is at most 65,535 bytes, the largest resource a `VOL` header describes. This is checked first, and `qvc` reads at most one byte more than that, so choosing a huge file by mistake costs neither time nor memory.
 
 An error points at the `file` string and gives the byte offset of the problem. If the file is invalid but recognisably in a related format, a second note says so and how to get a raw export: a file that still has a 5-byte `VOL` header with a matching length (as AGDS writes), a JSON file (as Agikit 0.8 writes), or an AGI 3 picture with packed colour numbers. These are identified only after validation fails, so a valid picture is never rejected for resembling one.
+
+## Changing pictures
+
+`v200` holds the number of the room's picture. It is set to the declared picture, or the black one, before the room's `on draw` runs, and `picture = NAME;` in `on draw` only assigns it another number, so only the picture chosen when `on draw` ends is drawn. Nothing is on the screen until `show.pic`, so the first frame of the room is the chosen picture (see the [investigation](research/agi-picture-change.md)). The black picture is added whenever a room declares no picture, even if its `on draw` always chooses one.
+
+Anywhere else, `picture = NAME;` replaces the picture at once, unless it is the one shown:
+
+```text
+if (!equaln(v200, N)) {
+    assignn(v200, N);
+    load.pic(v200);
+    draw.pic(v200);     // takes the objects out of the picture buffer, draws, and puts them back
+    discard.pic(v200);
+    show.pic();         // the whole new scene at once
+}
+```
+
+`draw.pic` replaces the visual, priority and control screens together, and keeps every object where it is, with its view, loop, cel and cycling (`Picture` in Sierra's `PICTURE.C`). Objects are put back without being moved, even onto a place the new picture blocks. Loading, drawing and discarding in a row needs no more memory than drawing the room's largest picture on entry, as the interpreter frees the picture as soon as it is drawn. `v200` is saved with the game. Restoring replays the script buffer (see below), which draws each picture the visit drew again, off the screen, and shows the last.
+
+**The script buffer.** The interpreter records every logic, view and picture loaded, and every picture drawn or discarded, since the last `new.room`, in a buffer of 50 entries, so that restoring can do them again, and stops the game when it is full (`SCRIPT.C`). `qvc` works out the most a visit to each room can record: 1 for the room's logic, 3 for its first picture, 1 for each view it loads, and 3 for each picture change on the path through its handlers with the most: its areas' `on enter`, its own `on enter`, and the `on exit` handlers of the exit that run the most before its `new.room`. A room that may record more than 50 is an error. `script.size` could make the buffer larger, but the recovered source only allocates the buffer once (`InitScript`), so it is not used. An assignment of the picture already shown records nothing, but is counted.
 
 ## Views
 
@@ -298,6 +320,7 @@ These produce compilation errors:
 - An `ego` starting position the interpreter would move `ego` from (see [Ego](#ego)).
 - A known integer outside 0 to 255, or a known zero divisor (see [Integers](#integers)).
 - More integer or boolean bindings, with the values an expression works out on the way, than there are free variables or flags (see [Bindings](#bindings)).
+- A room that may record more than 50 entries in the interpreter's script buffer, by changing its picture too often (see [Changing pictures](#changing-pictures)).
 
 Whether a message fits in a message window is not checked.
 
