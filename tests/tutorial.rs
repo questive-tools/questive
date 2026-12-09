@@ -404,3 +404,240 @@ fn generated_art_is_up_to_date() {
         }
     }
 }
+
+/// The visual and priority screens an AGI picture draws, for the commands
+/// the tutorial's pictures use: colours (`F0` to `F3`), absolute lines
+/// (`F6`) and fills (`F8`), with a solid pen. It follows the interpreter's
+/// rules: lines are drawn on whichever screens are enabled, and a fill
+/// floods the white area of the visual screen if it is enabled, or the
+/// empty area (priority 4) of the priority screen if only that is.
+fn screens(data: &[u8]) -> (Vec<Vec<u8>>, Vec<Vec<u8>>) {
+    const WHITE: u8 = 15;
+    const EMPTY: u8 = 4;
+    let mut visual = vec![vec![WHITE; 160]; 168];
+    let mut priority = vec![vec![EMPTY; 160]; 168];
+    let (mut colour, mut pri): (Option<u8>, Option<u8>) = (None, None);
+    let plot = |visual: &mut Vec<Vec<u8>>,
+                priority: &mut Vec<Vec<u8>>,
+                colour: Option<u8>,
+                pri: Option<u8>,
+                x: usize,
+                y: usize| {
+        if let Some(c) = colour {
+            visual[y][x] = c;
+        }
+        if let Some(p) = pri {
+            priority[y][x] = p;
+        }
+    };
+    let mut i = 0;
+    while data[i] != 0xFF {
+        let command = data[i];
+        let mut j = i + 1;
+        while data[j] < 0xF0 {
+            j += 1;
+        }
+        let args = &data[i + 1..j];
+        let points: Vec<(usize, usize)> = args
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&[x, y]| (usize::from(x), usize::from(y)))
+            .collect();
+        match command {
+            0xF0 => colour = Some(args[0]),
+            0xF1 => colour = None,
+            0xF2 => pri = Some(args[0]),
+            0xF3 => pri = None,
+            0xF6 => {
+                if let [only] = points[..] {
+                    plot(&mut visual, &mut priority, colour, pri, only.0, only.1);
+                }
+                for pair in points.windows(2) {
+                    let ((x1, y1), (x2, y2)) = (pair[0], pair[1]);
+                    let (dx, dy) = (x1.abs_diff(x2), y1.abs_diff(y2));
+                    let count = dx.max(dy);
+                    let (mut ex, mut ey) = if dx > dy {
+                        (0, count / 2)
+                    } else {
+                        (count / 2, 0)
+                    };
+                    let (mut x, mut y) = (x1, y1);
+                    plot(&mut visual, &mut priority, colour, pri, x, y);
+                    for _ in 0..count {
+                        ey += dy;
+                        if ey >= count {
+                            ey -= count;
+                            y = if y2 >= y1 { y + 1 } else { y - 1 };
+                        }
+                        ex += dx;
+                        if ex >= count {
+                            ex -= count;
+                            x = if x2 >= x1 { x + 1 } else { x - 1 };
+                        }
+                        plot(&mut visual, &mut priority, colour, pri, x, y);
+                    }
+                }
+            }
+            0xF8 => {
+                for &(x, y) in &points {
+                    let on_visual = colour.is_some();
+                    if colour == Some(WHITE) || (!on_visual && pri.is_none_or(|p| p == EMPTY)) {
+                        continue;
+                    }
+                    let empty =
+                        |visual: &Vec<Vec<u8>>, priority: &Vec<Vec<u8>>, x: usize, y: usize| {
+                            if on_visual {
+                                visual[y][x] == WHITE
+                            } else {
+                                priority[y][x] == EMPTY
+                            }
+                        };
+                    let mut stack = vec![(x, y)];
+                    while let Some((x, y)) = stack.pop() {
+                        if x >= 160 || y >= 168 || !empty(&visual, &priority, x, y) {
+                            continue;
+                        }
+                        plot(&mut visual, &mut priority, colour, pri, x, y);
+                        stack.extend([
+                            (x + 1, y),
+                            (x.wrapping_sub(1), y),
+                            (x, y + 1),
+                            (x, y.wrapping_sub(1)),
+                        ]);
+                    }
+                }
+            }
+            other => panic!("unsupported picture command {other:02X}"),
+        }
+        i = j;
+    }
+    (visual, priority)
+}
+
+fn chapter_7_priority(picture: &str) -> Vec<Vec<u8>> {
+    let path = tutorial_dir().join("07-into-the-caves/art").join(picture);
+    screens(&fs::read(path).unwrap()).1
+}
+
+/// Each lit picture in chapter 7 and its dark version have the same
+/// priority and control screen, so `ego` can walk in the same places in
+/// both, and stands in the same place when one replaces the other.
+#[test]
+fn chapter_7_dark_pictures_have_the_same_geometry() {
+    for (lit, dark) in [
+        ("cave_mouth.agp", "dark_cave_mouth.agp"),
+        ("underground_pool.agp", "dark_underground_pool.agp"),
+    ] {
+        assert!(
+            chapter_7_priority(lit) == chapter_7_priority(dark),
+            "{lit} and {dark} have different priority screens"
+        );
+    }
+}
+
+/// The places `ego`'s feet can reach on a priority screen from `seeds`:
+/// below the horizon, at row 36, and not on a block line (priority 0).
+/// `ego` is treated as a single pixel, which is enough to find a block line
+/// in the way.
+fn reachable(priority: &[Vec<u8>], seeds: &[(usize, usize)]) -> Vec<Vec<bool>> {
+    let walkable = |x: usize, y: usize| x < 160 && (37..168).contains(&y) && priority[y][x] != 0;
+    let mut seen = vec![vec![false; 160]; 168];
+    let mut stack = seeds.to_vec();
+    while let Some((x, y)) = stack.pop() {
+        if !walkable(x, y) || seen[y][x] {
+            continue;
+        }
+        seen[y][x] = true;
+        stack.extend([(x + 1, y), (x.wrapping_sub(1), y), (x, y + 1), (x, y - 1)]);
+    }
+    seen
+}
+
+/// The rows reached in column `x`.
+fn rows_at(seen: &[Vec<bool>], x: usize) -> Vec<usize> {
+    (0..168).filter(|&y| seen[y][x]).collect()
+}
+
+/// `ego` keeps its row when it walks off the left or right edge of a room
+/// into the next. Following it from its starting place on the beach,
+/// through the cove and the cave mouth to the pool, and back, every row it
+/// can arrive at in the cave mouth must lead on to the passage, and every
+/// row it can come out at in the cove must lead back towards the beach.
+/// The floors of the cove and the cave mouth must also meet at the same
+/// height, with the rows just below clear straight across: on #87, the
+/// block line along the foot of the cliff in the cove sloped down, and
+/// stopped `ego` walking straight out of the cave.
+#[test]
+fn chapter_7_cove_and_cave_mouth_meet() {
+    let seeds = |x: usize, rows: &[usize]| -> Vec<(usize, usize)> {
+        rows.iter().map(|&y| (x, y)).collect()
+    };
+    let beach = chapter_7_priority("beach.agp");
+    let cove = chapter_7_priority("cove.agp");
+    let pool = chapter_7_priority("underground_pool.agp");
+    let from_beach = rows_at(&reachable(&beach, &[(80, 140)]), 159);
+    let into_cave = rows_at(&reachable(&cove, &seeds(0, &from_beach)), 159);
+    assert!(
+        !into_cave.is_empty(),
+        "ego cannot reach the cave from the beach"
+    );
+    // The top of the floor at the cove's right edge: the row below the
+    // lowest block line there.
+    let floor_top = |priority: &[Vec<u8>], x: usize| {
+        (0..168)
+            .rev()
+            .find(|&y| priority[y][x] == 0)
+            .expect("a block line")
+            + 1
+    };
+    // Whether `ego` can walk straight along row `y` from one column to
+    // another without meeting a block line.
+    let clear = |priority: &[Vec<u8>], y: usize, from: usize, to: usize| {
+        (from.min(to)..=from.max(to)).all(|x| priority[y][x] != 0)
+    };
+    let top = floor_top(&cove, 159);
+    for mouth in ["cave_mouth.agp", "dark_cave_mouth.agp"] {
+        let mouth_priority = chapter_7_priority(mouth);
+        // The two rooms' floors meet at the same height, and the rows just
+        // below it, where `ego` usually crosses, are clear straight across
+        // both: out of the cave to the far side of the cove, and in to the
+        // passage.
+        assert_eq!(
+            floor_top(&mouth_priority, 0),
+            top,
+            "{mouth} and the cove's floors do not meet"
+        );
+        for y in top..top + 8 {
+            assert!(
+                clear(&cove, y, 159, 0),
+                "row {y} of the cove is blocked from the cave"
+            );
+            assert!(
+                clear(&mouth_priority, y, 0, 159),
+                "row {y} of {mouth} is blocked"
+            );
+        }
+        for &y in &into_cave {
+            let on = rows_at(&reachable(&mouth_priority, &[(0, y)]), 159);
+            assert!(
+                !on.is_empty(),
+                "arriving at row {y} of {mouth}, ego cannot reach the passage"
+            );
+        }
+        let into_pool = rows_at(&reachable(&mouth_priority, &seeds(0, &into_cave)), 159);
+        let back = rows_at(&reachable(&pool, &seeds(0, &into_pool)), 0);
+        let out_of_cave = rows_at(&reachable(&mouth_priority, &seeds(159, &back)), 0);
+        assert!(
+            !out_of_cave.is_empty(),
+            "ego cannot leave {mouth} for the cove"
+        );
+        for &y in &out_of_cave {
+            let on = rows_at(&reachable(&cove, &[(159, y)]), 0);
+            assert!(
+                !on.is_empty(),
+                "leaving {mouth} at row {y}, ego cannot walk back to the beach"
+            );
+        }
+    }
+}

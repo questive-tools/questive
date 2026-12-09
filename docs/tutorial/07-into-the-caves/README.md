@@ -2,7 +2,7 @@
 
 At the foot of the cliff in the cove, under the steps, there is the mouth of a cave. A passage leads from it to an underground pool, deep in the headland. Bring a candle: it burns down a little each time you come to the pool, and you will need a new one for each trip. The game does not keep time, so the candle does not burn while you stand still or walk around a room: it only burns at the pool, which keeps it simple.
 
-This chapter is about areas: groups of rooms with bindings and handlers of their own, which last while you are in any of their rooms.
+This chapter is about areas: groups of rooms with bindings and handlers of their own, which last while you are in any of their rooms. It also shows how a room chooses its picture, so that the caves are dark once your candle has gone out.
 
 Target: AGI 2.
 
@@ -13,6 +13,7 @@ Target: AGI 2.
 ```text
 // Chapter 7 of the tutorial: into the caves. A cave at the foot of the cliff
 // in the cove leads to an underground pool, and a candle lights the way.
+// Without it, the caves are dark.
 
 object ego {
     location = beach;
@@ -33,8 +34,16 @@ picture cave_mouth_picture {
     file = "art/cave_mouth.agp";
 }
 
+picture dark_cave_mouth_picture {
+    file = "art/dark_cave_mouth.agp";
+}
+
 picture pool_picture {
     file = "art/underground_pool.agp";
+}
+
+picture dark_pool_picture {
+    file = "art/dark_underground_pool.agp";
 }
 
 view ego_view {
@@ -237,9 +246,20 @@ area island {
         }
 
         room cave_mouth {
-            picture = cave_mouth_picture;
             west = cove;
             east = underground_pool;
+
+            // Chooses the picture before the cave mouth is shown: lit by the
+            // candle, or only by the daylight from the cove. Coming in from
+            // the cove, the caves' bindings have just started again, so the
+            // candle is a new one.
+            on draw {
+                if $candle > 0 {
+                    picture = cave_mouth_picture;
+                } else {
+                    picture = dark_cave_mouth_picture;
+                }
+            }
 
             on enter {
                 if $candle > 0 {
@@ -254,6 +274,13 @@ area island {
             picture = pool_picture;
             west = cave_mouth;
 
+            // The pool is dark from the start if the candle was already out.
+            on draw {
+                if $candle == 0 {
+                    picture = dark_pool_picture;
+                }
+            }
+
             on enter {
                 // Whether the candle was still burning when you came in. It
                 // keeps this value even after the candle burns down.
@@ -266,6 +293,8 @@ area island {
 
                 if $candle == 0 {
                     if $was_lit {
+                        // The pool goes dark in front of you.
+                        picture = dark_pool_picture;
                         print("Your candle gutters and goes out. In the dark, you hear water lapping.");
                     } else {
                         print("It is pitch dark. Somewhere in front of you, water laps against the rock.");
@@ -289,7 +318,7 @@ area island {
 
 ## What's new
 
-Compared with chapter 6, the beach and the cove are now inside `area island`, with most of the bindings, and the island has a nested `area caves`, with two new rooms, `cave_mouth` and `underground_pool`. The cove has an exit east, into the caves.
+Compared with chapter 6, the beach and the cove are now inside `area island`, with most of the bindings, and the island has a nested `area caves`, with two new rooms, `cave_mouth` and `underground_pool`. The cove has an exit east, into the caves. Each cave room has a dark picture as well as a lit one, and an `on draw` handler that chooses between them.
 
 ### Areas
 
@@ -318,13 +347,27 @@ An area's `on enter` runs when you come into it, and its `on exit` when you leav
 The steps happen in this order, and each sees what the ones before it did:
 
 1. When you leave an area, its `on exit` runs while you are still in the room you are leaving, with the area's bindings: the caves' `on exit` can see what is left of `$candle`. If you leave an area inside another, the inner area's `on exit` runs first.
-2. The new room's picture and `ego` are shown.
-3. Each area you come into gets its bindings, then runs its `on enter`, outer areas first. The caves' `on enter` adds 1 to `$cave_trips`.
-4. Last, the room gets its bindings and runs its own `on enter`.
+2. Each area you come into gets its bindings, outer areas first. Coming in from the cove, the caves get a new `$candle`.
+3. The new room's `on draw`, if it has one, chooses its picture.
+4. The new room's picture and `ego` are shown.
+5. Each area you come into runs its `on enter`, outer areas first. The caves' `on enter` adds 1 to `$cave_trips`.
+6. Last, the room gets its bindings and runs its own `on enter`.
 
 At the start of the game, and after a restart, every area of the starting room is entered, the island here. Restoring a saved game runs no handlers, as for rooms.
 
 Messages wait for you to press Enter, so a message printed by an area's `on enter` is closed before the room's `on enter` runs. Anything the room shows, like the gulls, only appears after that. The caves' rooms show no objects, so their message comes first without hiding anything. The island has no `on enter`, so that the beach's gulls are there as soon as the game starts.
+
+### Choosing a room's picture
+
+A room's `picture` is the picture it is shown with. In a handler, `picture = NAME;` changes it, to any picture declared at the top of the file. Each visit to a room starts again with the picture it declares, if any.
+
+A room's `on draw` handler runs each time you come into the room, before it is shown, and chooses the picture you will see first: only the picture it has chosen when it ends is shown. The cave mouth declares no picture, and chooses one with `if` and `else`: lit while the candle burns, dark once it is out. The pool declares its lit picture, and its `on draw` only changes it when the candle is already out. Either way, a dark room is dark from the moment you see it.
+
+`on draw` runs after the areas you come into get their bindings, so the cave mouth sees a new `$candle` when you walk in from the cove, not the one you left with. It runs before the room's own bindings are set, so it cannot use them, unless they are `let` bindings whose values are known when the game is compiled. And as the room is not shown yet, it cannot `print`, `quit()` or `show` anything: that is for `on enter`.
+
+Anywhere else, `picture = NAME;` changes the picture there and then. When the candle gutters out at the pool, `on enter` makes the pool dark before it prints the message, so you see it go dark. `ego`, and anything else shown, stays where it is. Changing to the picture already shown does nothing. A dark picture is drawn with the same lines as the lit one, so that `ego` can walk in the same places in both.
+
+Saving a game keeps the picture you see, and restoring it shows that picture again, without running `on draw` or any other handler.
 
 ## Build it
 
@@ -335,7 +378,7 @@ cd docs/tutorial/07-into-the-caves
 qvc island.qv -o island
 ```
 
-[`art`](art) holds chapter 6's pictures and views, with their scripts, and the pictures of the two new rooms, `cave_mouth.agp` and `underground_pool.agp`, which [`cave_mouth.py`](art/cave_mouth.py) and [`underground_pool.py`](art/underground_pool.py) generate. [`cove.py`](art/cove.py) now draws the mouth of the cave, under the steps. Run `python3 art/cave_mouth.py --preview cave_mouth.png` to see a picture.
+[`art`](art) holds chapter 6's pictures and views, with their scripts, and the pictures of the two new rooms, lit and dark: `cave_mouth.agp` and `dark_cave_mouth.agp`, which [`cave_mouth.py`](art/cave_mouth.py) generates, and `underground_pool.agp` and `dark_underground_pool.agp`, which [`underground_pool.py`](art/underground_pool.py) generates. [`cove.py`](art/cove.py) now draws the mouth of the cave, under the steps. Run `python3 art/cave_mouth.py --preview cave_mouth.png --dark dark_cave_mouth.png` to see the pictures.
 
 ## Play it
 
@@ -351,7 +394,7 @@ after creating the `island-saves` directory, or copy the interpreter files of an
 
 The game starts on the beach, as in chapter 6. Walk right into the cove, then up past the rock pool, and right along the foot of the cliff, into the cave. You light your candle, and when you close that message, the cave mouth is described. Walk right into the passage to reach the underground pool.
 
-Walk back and forth between the cave mouth and the pool. Each time you come to the pool, your candle burns down: on the second visit it is burning low, and on the third, it goes out. After that, the pool is pitch dark. Walking between the two rooms runs neither of the caves' handlers. Walk left out of the cave: you stumble into the daylight, and then the cove greets you. Go back into the cave, and you light a new candle, which lasts as long as the first. Leave before it goes out, and you blow it out instead.
+Walk back and forth between the cave mouth and the pool. Each time you come to the pool, your candle burns down: on the second visit it is burning low, and on the third, it goes out, and the pool goes dark before your eyes. After that, the pool is pitch dark, and the cave mouth is lit only by the daylight from the cove: both are dark as soon as you see them. Walking between the two rooms runs neither of the caves' handlers. Walk left out of the cave: you stumble into the daylight, and then the cove greets you. Go back into the cave, and you light a new candle, which lasts as long as the first, so the cave mouth is lit again. Leave before it goes out, and you blow it out instead.
 
 The underground pool is joined to the sea, and the pool uses the island's `$tide` to know it. On the first trip, the tide is coming in, as the cove turned it on your first visit, and the pool is still. Coming out of the caves enters the cove, which turns the tide to high. Go straight back into the caves: with your new candle, the pool is brimming. The candle started again, but the tide did not, because it belongs to the island.
 
@@ -370,14 +413,14 @@ An area's bindings cannot be used outside it. Try to give yourself a new candle 
 
 ```text
 error: cannot find variable `$candle`
-   --> island.qv:195:9
+   --> island.qv:204:9
     |
-195 |         $candle = 3;
+204 |         $candle = 3;
     |         ^^^^^^^
 note: a variable `$candle` is declared in area `caves`
-   --> island.qv:204:13
+   --> island.qv:213:13
     |
-204 |         var $candle = 3;
+213 |         var $candle = 3;
     |             ^^^^^^^
   = note: an area variable can only be used in its area, and in the rooms and areas declared in it
 ```
@@ -386,6 +429,7 @@ Declaring a binding twice in the same area, giving an area two `on enter` handle
 
 ## Exercises
 
-1. Add another `var $candle = 3;` to the underground pool, before its `on enter`. How does the candle burn now, and what does the caves' `on exit` say when you leave? Why?
+1. Add another `var $candle = 3;` to the underground pool, between its `on draw` and its `on enter`. How does the candle burn now, and what does the caves' `on exit` say when you leave? Why?
 2. Move `var $cave_trips = 0;` from the island into the caves, before `$candle`. What does the caves' `on enter` say on each trip, and why?
 3. Give the island an `on enter` that prints a welcome. When does it appear, and when do the beach's gulls appear?
+4. Move the pool's `if $candle == 0 { picture = dark_pool_picture; }` from its `on draw` to the start of its `on enter`, and remove the empty `on draw`. What do you see when you come back to the pool after the candle has gone out? Why does `on draw` avoid it?

@@ -12,7 +12,7 @@ Chapter 1 is a standalone Hello World. From chapter 2 on, the chapters build one
 | [4. A World to Explore](04-a-world-to-explore/README.md) | Room exits: `north`, `south`, `east` and `west`, moving between rooms | AGI 2 |
 | [5. The Turning Tide](05-the-turning-tide/README.md) | `var` and `let` bindings, integers and booleans, arithmetic, assignment, `if` and `else`, comparisons and conditions, saving, restoring and restarting | AGI 2 |
 | [6. Out of Sight](06-out-of-sight/README.md) | Bindings in handlers and blocks, standalone blocks, `let` from run-time values, shadowing | AGI 2 |
-| [7. Into the Caves](07-into-the-caves/README.md) | Areas, nested areas, area bindings and how long they last, area `on enter` and `on exit` | AGI 2 |
+| [7. Into the Caves](07-into-the-caves/README.md) | Areas, nested areas, area bindings and how long they last, area `on enter` and `on exit`, choosing a room's picture with `on draw` and `picture = NAME;` | AGI 2 |
 
 ## Before you start
 
