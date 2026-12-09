@@ -25,7 +25,9 @@ The interpreter allocates memory as a stack (`MEMMGR.C`). `load.pic` allocates t
 
 Every `load.pic`, `draw.pic` and `discard.pic` adds an entry to the script buffer (`AddScript` in `SCRIPT.C`), as do `load.logic` and `load.view`. `new.room` empties it. When it is full, the interpreter stops with "Script buffer overflow" (error 11). [agi-backend.md](../agi-backend.md#objects) gives its default size as 50 entries.
 
-Each picture change during play adds three entries. Questive has no loops, and a room's handlers run once per visit, so the number of changes in a visit is bounded by the number of assignments in the code that can run, and `qvc` can count the worst case for each room and report a source-located error, or raise the size with `script.size`, before the buffer can overflow. Which of the two to do is left to the implementation, after measuring how many entries the tutorial's rooms use.
+Each picture change during play adds three entries, but bounding picture changes alone is not enough: the buffer fills with everything a visit records between one `new.room` and the next. That is the room's logic, the initial picture's load, draw and discard, the views loaded on entry, every picture change in the areas' `on enter` and the room's handlers, any other command that records an entry, and the picture changes in the `on exit` handlers that run before the `new.room` that leaves the room, for whichever exit is taken.
+
+Questive has no loops, and a room's handlers run once per visit, so all of this is bounded. **Requirement:** `qvc` works out the worst case for each room visit, over every path through its entry code and handlers and the most expensive of its exits, and either raises the buffer with `script.size` or reports a source-located error, so that no accepted program can overflow the buffer. Which of the two is left to the implementation, after measuring how many entries the tutorial's rooms use. The tests include a room at the limit and one just over it.
 
 ## Restoring
 
