@@ -21,7 +21,7 @@ The prompt texts are built into the interpreter, and a logic cannot tell whether
 
 ## Physical hardware
 
-The maintainer ran a test floppy on the NuXT described in [agi-backend.md](../agi-backend.md#physical-hardware), with one game using simple save and one using the standard dialogs. F5, F7 and F9, bound with `set.key(0, 63, …)`, `set.key(0, 65, …)` and `set.key(0, 67, …)` like Space Quest II's keys, worked as expected. The function keys could not be tested in DOSBox-X, where the test automation did not deliver them to the interpreter; Alt+S, Alt+R and Alt+T were used there instead.
+The maintainer ran a test floppy on the NuXT described in [agi-backend.md](../agi-backend.md#physical-hardware), with one game using simple save and one using the standard dialogs. F5, F7 and F9, bound with `set.key(0, 63, …)`, `set.key(0, 65, …)` and `set.key(0, 67, …)` like Space Quest II's keys, worked as expected. The function keys could not be tested in DOSBox-X, where the test automation did not deliver them to the interpreter; Alt+S, Alt+R and Alt+T were used there instead. During M6.5 the cause was found to be the automation itself: under Xvfb, `xdotool` also pressed Alt with each function key. Sending the raw keycodes through the X test extension delivered them, and F5, F7 and F9 then worked in DOSBox-X too (see [agi-backend.md](../agi-backend.md#verification)).
 
 ## Save file names
 
