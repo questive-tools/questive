@@ -107,7 +107,8 @@ pub struct Room {
     pub span: Span,
     /// Index into [`Game::areas`] of the innermost area the room is in.
     pub area: Option<usize>,
-    /// Index into `pictures` of the picture shown when the room is entered.
+    /// Index into `pictures` of the picture the room is shown with when it
+    /// is entered, unless its `on draw` chooses another.
     pub picture: Option<usize>,
     /// Where `ego` goes when it walks off each edge of the room that has an
     /// exit, in declaration order.
@@ -115,6 +116,11 @@ pub struct Room {
     /// The room's bindings, in declaration order, which is the order they
     /// are initialized in on every entry to the room, before `on enter`.
     pub bindings: Vec<Binding>,
+    /// Statements of the `on draw` handler, which runs on every entry,
+    /// before the room is shown, and chooses its picture. It shows and
+    /// prints nothing, and does not use the room's bindings that need
+    /// initializing.
+    pub on_draw: Vec<Stmt>,
     /// Statements of the `on enter` handler, in order.
     pub on_enter: Vec<Stmt>,
     /// The bindings declared in the room's handlers and their blocks, in
@@ -200,6 +206,12 @@ pub enum Stmt {
     Print { text: String, span: Span },
     /// End the game immediately.
     Quit { span: Span },
+    /// `picture = NAME`: chooses the picture of the room the player is in,
+    /// an index into [`Game::pictures`], for the rest of the visit. In `on
+    /// draw`, it chooses the picture the room is first shown with;
+    /// anywhere else, it replaces the picture on the screen, unless it is
+    /// the one shown.
+    Picture { picture: usize, span: Span },
     /// `$NAME = VALUE`, or a compound assignment such as `$NAME += VALUE`,
     /// which applies `op` to the variable's value and `value`.
     Assign {

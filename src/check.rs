@@ -11,6 +11,7 @@
 
 mod scope;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::io;
 
@@ -61,13 +62,22 @@ impl Kind {
 
 type Names<'a> = HashMap<&'a str, (Kind, Span)>;
 
-/// What statements need to know about the world's declarations.
+/// What statements need to know about the world's declarations, and about
+/// the handler they are in.
+#[derive(Clone, Copy)]
 struct World<'a> {
     names: &'a Names<'a>,
     /// The objects other than `ego` by name: each one's index in
     /// [`Game::objects`], or `None` for one whose declaration has an error,
     /// which has been reported.
-    objects: HashMap<&'a str, Option<usize>>,
+    objects: &'a HashMap<&'a str, Option<usize>>,
+    /// The pictures by name: each one's index in [`Game::pictures`].
+    pictures: &'a HashMap<&'a str, usize>,
+    /// Whether each picture is assigned by a statement.
+    assigned: &'a [Cell<bool>],
+    /// Whether the statements are in a room's `on draw`, which prepares
+    /// the room before it is shown, and so cannot print or show anything.
+    drawing: bool,
 }
 
 /// Reads a resource file, given its path as written in the source. The
@@ -146,15 +156,12 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
 
     let mut ego = None;
     let mut objects = Vec::new();
-    let mut world = World {
-        names: &names,
-        objects: HashMap::new(),
-    };
+    let mut object_index = HashMap::new();
     for item in &program.items {
         let Item::Object(object) = item else { continue };
         if object.name.name == "ego" {
             ego.get_or_insert(object);
-        } else if !world.objects.contains_key(object.name.name.as_str()) {
+        } else if !object_index.contains_key(object.name.name.as_str()) {
             // A repeated name has been reported; the first declaration is
             // the object.
             let checked = check_object(object, &names, &mut views, &mut diagnostics);
@@ -162,9 +169,18 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 objects.push(checked);
                 objects.len() - 1
             });
-            world.objects.insert(&object.name.name, index);
+            object_index.insert(object.name.name.as_str(), index);
         }
     }
+    let picture_index = pictures.index.clone();
+    let assigned = vec![Cell::new(false); pictures.list.len()];
+    let world = World {
+        names: &names,
+        objects: &object_index,
+        pictures: &picture_index,
+        assigned: &assigned,
+        drawing: false,
+    };
     let ego = match ego {
         Some(ego) => check_ego(ego, &names, &mut views, &mut diagnostics),
         None => {
@@ -192,6 +208,16 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 let slot = match event {
                     "enter" => 0,
                     "exit" => 1,
+                    "draw" => {
+                        diagnostics.push(
+                            Diagnostic::error("`on draw` is not supported in areas")
+                                .with_span(handler_span)
+                                .with_note(
+                                    "a room's `on draw` chooses the picture it is shown with",
+                                ),
+                        );
+                        continue;
+                    }
                     _ => {
                         diagnostics.push(
                             Diagnostic::error(format!("unknown event `{event}`"))
@@ -299,22 +325,26 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 .filter_map(|binding| scope.room_binding(binding, &mut diagnostics))
                 .collect();
 
-            let mut first_enter: Option<Span> = None;
-            let mut on_enter = Vec::new();
+            let mut handlers: [(Option<Span>, Vec<Stmt>); 2] = Default::default();
             for handler in &room.handlers {
                 let handler_span = handler.on.to(handler.event.span);
-                if handler.event.name != "enter" {
-                    diagnostics.push(
-                        Diagnostic::error(format!("unknown event `{}`", handler.event.name))
-                            .with_span(handler.event.span)
-                            .with_note("only `on enter` is supported so far"),
-                    );
-                    continue;
-                }
-                if let Some(first) = first_enter {
+                let event = handler.event.name.as_str();
+                let slot = match event {
+                    "enter" => 0,
+                    "draw" => 1,
+                    _ => {
+                        diagnostics.push(
+                            Diagnostic::error(format!("unknown event `{event}`"))
+                                .with_span(handler.event.span)
+                                .with_note("rooms have `on enter` and `on draw` handlers"),
+                        );
+                        continue;
+                    }
+                };
+                if let Some(first) = handlers[slot].0 {
                     diagnostics.push(
                         Diagnostic::error(format!(
-                            "room `{}` has more than one `on enter` handler",
+                            "room `{}` has more than one `on {event}` handler",
                             room.name.name
                         ))
                         .with_span(handler_span)
@@ -322,9 +352,16 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                     );
                     continue;
                 }
-                first_enter = Some(handler_span);
-                on_enter = block(&handler.body, &mut scope, &world, &mut diagnostics).0;
+                let world = World {
+                    drawing: slot == 1,
+                    ..world
+                };
+                handlers[slot] = (
+                    Some(handler_span),
+                    block(&handler.body, &mut scope, &world, &mut diagnostics).0,
+                );
             }
+            let [(_, on_enter), (_, on_draw)] = handlers;
             let locals = scope.locals();
             Room {
                 name: room.name.name.clone(),
@@ -333,11 +370,15 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 picture,
                 exits,
                 bindings,
+                on_draw,
                 on_enter,
                 locals,
             }
         })
         .collect();
+    for (resource, assigned) in pictures.list.iter_mut().zip(&assigned) {
+        resource.used |= assigned.get();
+    }
 
     // Exits are valid without a view for `ego`, but for now the player can
     // only take them by walking `ego`, which needs one. Warn once.
@@ -838,7 +879,8 @@ fn statement<'a>(
             let (local, value) = scope.local(binding, diagnostics)?;
             Some(Stmt::Declare { local, value })
         }
-        ast::Stmt::Call(call) => call_statement(call, diagnostics),
+        ast::Stmt::Call(call) => call_statement(call, world, diagnostics),
+        ast::Stmt::SetProperty(property) => property_statement(property, world, diagnostics),
         ast::Stmt::Method(call) => method_statement(call, scope, world, diagnostics),
         ast::Stmt::Assign(assign) => {
             let (var, value) = scope.assign(assign, diagnostics)?;
@@ -883,9 +925,59 @@ fn statement<'a>(
     }
 }
 
+/// Reports a statement that `on draw` cannot run, as it would show the
+/// player something before the room is shown.
+fn not_in_draw(what: &str, span: Span, instead: &str) -> Diagnostic {
+    Diagnostic::error(format!("{what} cannot be used in `on draw`"))
+        .with_span(span)
+        .with_note("`on draw` prepares the room before it is shown, so it cannot show anything")
+        .with_note(instead.to_string())
+}
+
+/// Checks an assignment to a property in a handler. The only property
+/// that can be assigned is the room's `picture`.
+fn property_statement(
+    property: &Property,
+    world: &World,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Stmt> {
+    let name = property.name.name.as_str();
+    if name != "picture" {
+        diagnostics.push(
+            Diagnostic::error(format!("property `{name}` cannot be assigned in a handler"))
+                .with_span(property.name.span)
+                .with_note("only the room's `picture` can be assigned so far"),
+        );
+        return None;
+    }
+    match resolve(&property.value, "picture", Kind::Picture, world.names) {
+        Ok(name) => {
+            let picture = world.pictures[name];
+            world.assigned[picture].set(true);
+            Some(Stmt::Picture {
+                picture,
+                span: property.name.span.to(property.value.span()),
+            })
+        }
+        Err(diagnostic) => {
+            diagnostics.push(diagnostic);
+            None
+        }
+    }
+}
+
 /// Checks a call to a built-in function and converts it to a statement.
-fn call_statement(call: &Call, diagnostics: &mut Vec<Diagnostic>) -> Option<Stmt> {
+fn call_statement(call: &Call, world: &World, diagnostics: &mut Vec<Diagnostic>) -> Option<Stmt> {
     let name = call.callee.name.as_str();
+    if world.drawing && matches!(name, "print" | "quit") {
+        let instead = if name == "print" {
+            "print messages in `on enter`, which runs once the room is shown"
+        } else {
+            "end the game in `on enter`, once the room is shown"
+        };
+        diagnostics.push(not_in_draw(&format!("`{name}`"), call.callee.span, instead));
+        return None;
+    }
     let expected = match name {
         "print" => 1,
         "quit" => 0,
@@ -942,6 +1034,14 @@ fn method_statement(
                 .with_span(call.method.span)
                 .with_note("the only method so far is `show`, on objects other than `ego`"),
         );
+        return None;
+    }
+    if world.drawing {
+        diagnostics.push(not_in_draw(
+            "`show`",
+            call.method.span,
+            "show objects in `on enter`, which shows them before any message",
+        ));
         return None;
     }
     let receiver = &call.receiver;
@@ -2079,7 +2179,7 @@ mod tests {
                         }
                         stmts(otherwise, out);
                     }
-                    Stmt::Print { .. } | Stmt::Quit { .. } => {}
+                    Stmt::Print { .. } | Stmt::Quit { .. } | Stmt::Picture { .. } => {}
                 }
             }
         }
@@ -2687,6 +2787,106 @@ mod tests {
             declared("object crab { view = r; }")[0].0,
             "`view` must name a view"
         );
+    }
+
+    #[test]
+    fn on_draw_and_picture_assignments() {
+        let text = format!(
+            "{EGO}picture p {{ file = \"p.agp\"; }} picture q {{ file = \"p.agp\"; }}
+             area a {{
+                 on enter {{ picture = q; }}
+                 on exit {{ picture = p; }}
+                 room r {{ on draw {{ if true {{ picture = q; }} }} on enter {{ picture = p; }} }}
+             }}"
+        );
+        // `q` is only assigned, so it is used: there is no warning.
+        let game = check_text(&text).unwrap();
+        assert!(game.pictures.iter().all(|picture| picture.used));
+        let room = &game.rooms[0];
+        assert_eq!(room.picture, None);
+        let [Stmt::If { branches, .. }] = &room.on_draw[..] else {
+            panic!("expected an `if` in `on draw`");
+        };
+        assert!(matches!(
+            branches[0].body[..],
+            [Stmt::Picture { picture: 1, .. }]
+        ));
+        assert!(matches!(
+            room.on_enter[..],
+            [Stmt::Picture { picture: 0, .. }]
+        ));
+        assert!(matches!(
+            game.areas[0].on_enter[..],
+            [Stmt::Picture { picture: 1, .. }]
+        ));
+        assert!(matches!(
+            game.areas[0].on_exit[..],
+            [Stmt::Picture { picture: 0, .. }]
+        ));
+    }
+
+    #[test]
+    fn on_draw_and_picture_assignment_errors() {
+        let explained = |room: &str| -> Vec<(String, String, Vec<String>)> {
+            let text = with_objects("picture p { file = \"p.agp\"; }", room);
+            explain(&text)
+                .into_iter()
+                .map(|(message, at, notes)| (message, at.to_string(), notes))
+                .collect()
+        };
+        let one = |room: &str| {
+            let mut errors = explained(room);
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            let (message, at, _) = errors.remove(0);
+            (message, at)
+        };
+        let pair = |message: &str, at: &str| (message.to_string(), at.to_string());
+        assert_eq!(
+            one("picture = p; on draw {} on draw {}"),
+            pair("room `r` has more than one `on draw` handler", "on draw")
+        );
+        assert_eq!(
+            one("picture = p; on draw { print(\"hi\"); }"),
+            pair("`print` cannot be used in `on draw`", "print")
+        );
+        assert_eq!(
+            one("picture = p; on draw { quit(); }"),
+            pair("`quit` cannot be used in `on draw`", "quit")
+        );
+        let errors = explained("picture = p; on draw { if true { crab.show(1, 2); } }");
+        assert_eq!(errors[0].0, "`show` cannot be used in `on draw`");
+        assert_eq!(errors[0].1, "show");
+        assert_eq!(
+            errors[0].2,
+            [
+                "`on draw` prepares the room before it is shown, so it cannot show anything",
+                "show objects in `on enter`, which shows them before any message",
+            ]
+        );
+        assert_eq!(
+            one("picture = p; on enter { view = p; }"),
+            pair("property `view` cannot be assigned in a handler", "view")
+        );
+        assert_eq!(
+            one("picture = p; on enter { picture = r; }"),
+            pair("`picture` must name a picture", "r")
+        );
+        assert_eq!(
+            one("picture = p; on enter { picture = nowhere; }"),
+            pair("cannot find picture `nowhere`", "nowhere")
+        );
+        assert_eq!(
+            one("picture = p; on leave {}"),
+            pair("unknown event `leave`", "leave")
+        );
+        // Areas have no `on draw`.
+        let text = format!(
+            "{EGO}picture p {{ file = \"p.agp\"; }} area a {{ on draw {{}} room r {{ picture = p; }} }}"
+        );
+        let errors = explain(&text);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].0, "`on draw` is not supported in areas");
+        assert_eq!(errors[0].1, "on draw");
     }
 
     #[test]

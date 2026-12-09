@@ -9,6 +9,13 @@
 //! rooms; restarting clears every variable and flag; and restoring puts
 //! back the saved variables and flags without setting the new room flag.
 //! Graphics are only recorded, and messages are recorded as text.
+//!
+//! It keeps the interpreter's script buffer (`SCRIPT.C`): `new.room` empties
+//! it and records the room's logic, and loading a view or picture that is
+//! not loaded, drawing a picture and discarding one each add an entry. It
+//! panics if the buffer overflows, as the interpreter stops the game.
+//! Restoring replays the saved buffer (`RESTORE.C`): each picture drawn is
+//! drawn again, into the picture buffer, and the result is shown once.
 
 use super::logic::xor;
 
@@ -25,11 +32,22 @@ pub enum Event {
     Draw(u8),
 }
 
-/// A saved game: the variables and flags.
+/// A saved game: the variables and flags, and the script buffer.
 #[derive(Clone)]
 pub struct Saved {
     vars: [u8; 256],
     flags: [bool; 256],
+    script: Vec<Entry>,
+}
+
+/// An entry in the script buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Entry {
+    LoadLogic(u8),
+    LoadView(u8),
+    LoadPic(u8),
+    DrawPic(u8),
+    DiscardPic(u8),
 }
 
 pub struct Machine {
@@ -40,6 +58,10 @@ pub struct Machine {
     /// What has happened since the events were last taken.
     events: Vec<Event>,
     quit: bool,
+    /// The script buffer since the last `new.room`.
+    script: Vec<Entry>,
+    /// The most entries the script buffer has held.
+    pub most_script: usize,
 }
 
 /// Set during the first cycle in a room.
@@ -62,6 +84,8 @@ impl Machine {
             flags: [false; 256],
             events: Vec::new(),
             quit: false,
+            script: Vec::new(),
+            most_script: 0,
         }
     }
 
@@ -110,13 +134,23 @@ impl Machine {
         Saved {
             vars: self.vars,
             flags: self.flags,
+            script: self.script.clone(),
         }
     }
 
     /// Restores `saved`, then runs a cycle, as the interpreter does.
+    /// Restoring draws the pictures the saved script buffer drew, in order,
+    /// and then shows the picture buffer once.
     pub fn restore(&mut self, saved: &Saved) {
         self.vars = saved.vars;
         self.flags = saved.flags;
+        self.script = saved.script.clone();
+        for entry in &self.script {
+            if let Entry::DrawPic(picture) = entry {
+                self.events.push(Event::Picture(*picture));
+            }
+        }
+        self.events.push(Event::ShowPic);
         self.flags[NEW_ROOM] = false;
         assert!(!self.cycle(), "restoring changed rooms");
     }
@@ -142,6 +176,32 @@ impl Machine {
                 Event::Picture(_) | Event::ShowPic | Event::Draw(_) => None,
             })
             .collect()
+    }
+
+    /// Adds an entry to the script buffer, unless it loads a view or
+    /// picture that is already loaded.
+    fn record(&mut self, entry: Entry) {
+        let loaded = |entries: &[Entry]| {
+            let mut loaded = false;
+            for e in entries {
+                match (*e, entry) {
+                    (Entry::LoadView(a), Entry::LoadView(b)) if a == b => loaded = true,
+                    (Entry::LoadPic(a), Entry::LoadPic(b)) if a == b => loaded = true,
+                    (Entry::DiscardPic(a), Entry::LoadPic(b)) if a == b => loaded = false,
+                    _ => {}
+                }
+            }
+            loaded
+        };
+        if matches!(entry, Entry::LoadView(_) | Entry::LoadPic(_)) && loaded(&self.script) {
+            return;
+        }
+        self.script.push(entry);
+        self.most_script = self.most_script.max(self.script.len());
+        assert!(
+            self.script.len() <= super::lower::SCRIPT_SIZE,
+            "script buffer overflow"
+        );
     }
 
     fn run(&mut self, logic: usize) -> Option<Stop> {
@@ -217,6 +277,8 @@ impl Machine {
                     self.vars[0] = arg(0);
                     self.vars[EGO_EDGE] = 0;
                     self.flags[NEW_ROOM] = true;
+                    self.script.clear();
+                    self.record(Entry::LoadLogic(arg(0)));
                     return Some(Stop::NewRoom);
                 }
                 0x17 => {
@@ -226,8 +288,21 @@ impl Machine {
                     }
                     2
                 }
+                0x18 => {
+                    self.record(Entry::LoadPic(self.vars[var(0)]));
+                    2
+                }
                 0x19 => {
+                    self.record(Entry::DrawPic(self.vars[var(0)]));
                     self.events.push(Event::Picture(self.vars[var(0)]));
+                    2
+                }
+                0x1B => {
+                    self.record(Entry::DiscardPic(self.vars[var(0)]));
+                    2
+                }
+                0x1E => {
+                    self.record(Entry::LoadView(arg(0)));
                     2
                 }
                 0x1A => {
@@ -246,7 +321,7 @@ impl Machine {
                 0x86 => return Some(Stop::Quit),
                 // Graphics, keys, saving and restoring, which the tests do
                 // themselves.
-                0x18 | 0x1B | 0x1E | 0x21 | 0x24 | 0x3D | 0x43 | 0x46 | 0x47 => 2,
+                0x21 | 0x24 | 0x3D | 0x43 | 0x46 | 0x47 => 2,
                 0x7D | 0x7E | 0x80 => 1,
                 0x29 | 0x2F => 3,
                 0x25 | 0x27 | 0x79 => 4,

@@ -91,6 +91,9 @@ pub enum Stmt {
     /// `OBJECT.METHOD(ARGUMENT, ...);`
     Method(MethodCall),
     Assign(Assign),
+    /// `PROPERTY = VALUE;`: an assignment to a property of the room, such
+    /// as its `picture`.
+    SetProperty(Property),
     If(If),
     /// A `var` or `let` declaration in a block.
     Binding(Binding),

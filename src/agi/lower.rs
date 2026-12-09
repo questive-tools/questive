@@ -56,6 +56,12 @@
 //! ```text
 //! if (isset(f5)) {
 //!     assignn(v200, PICTURE);    // picture commands take a variable
+//!     assignv(vT, v1);           // for each area the room is in,
+//!     subn(vT, FIRST);           // outermost first: unless the previous
+//!     if (greatern(vT, LAST - FIRST)) {  // room, v1, is one of the
+//!         ...                    // area's, FIRST to LAST, initialize its
+//!     }                          // bindings
+//!     ...                        // on draw, which may assign v200
 //!     load.pic(v200);
 //!     draw.pic(v200);
 //!     discard.pic(v200);
@@ -74,12 +80,7 @@
 //!     set.cel(oN, PHASE);        // N modulo the cels of loop 0
 //!     ignore.objs(oN);           // never stops ego
 //!     ignore.horizon(oN);        // may be in the sky
-//!     assignv(vT, v1);           // for each area the room is in,
-//!     subn(vT, FIRST);           // outermost first: unless the previous
-//!     if (greatern(vT, LAST - FIRST)) {  // room, v1, is one of the
-//!         ...                    // area's, FIRST to LAST, initialize its
-//!     }                          // bindings
-//!     ...                        // then the same test for each area again,
+//!     ...                        // the same test for each area again,
 //!                                // outermost first, to run its on enter
 //!     ...                        // initialize the room's bindings
 //!     ...                        // on enter, where OBJECT.show(X, Y) is
@@ -100,12 +101,14 @@
 //! needs no `||`. Which areas an exit leaves is known when the game is
 //! compiled: those its room is in and the exit's room is not.
 
+use std::collections::BTreeSet;
+
 use crate::diagnostic::Diagnostic;
 use crate::fold;
 use crate::game::{Direction, Expr, Game, Position, Stmt};
 use crate::source::Span;
 
-use super::code::{self, Code};
+use super::code::{self, Code, PICTURE_VAR};
 use super::logic::{self, Cond, Instr};
 use super::view;
 
@@ -132,8 +135,6 @@ const STARTED_FLAG: u8 = 200;
 /// Set at the start of a game, until `ego` has been moved to its starting
 /// position.
 const PLACE_EGO_FLAG: u8 = 201;
-/// Holds the number of the picture being drawn.
-const PICTURE_VAR: u8 = 200;
 /// The direction `ego` is moving in, set by the interpreter from the
 /// arrow keys: 0 when it is not moving.
 const EGO_DIR_VAR: u8 = 6;
@@ -176,6 +177,15 @@ const MAX_OBJECTS: usize = 15;
 const HORIZON: u64 = 36;
 /// The highest logic number.
 const MAX_LOGIC: usize = 255;
+/// The entries in the interpreter's script buffer, which records every
+/// logic, view and picture loaded, and every picture drawn or discarded,
+/// since the last `new.room`, so that restoring a game can do them again
+/// (`SCRIPT.C` and `RESTORE.C`). It stops the game when the buffer is
+/// full.
+pub(super) const SCRIPT_SIZE: usize = 50;
+/// The script buffer entries a picture change records: `load.pic`,
+/// `draw.pic` and `discard.pic`.
+const PICTURE_ENTRIES: usize = 3;
 
 /// Encoded AGI resources, each indexed by its resource number.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -446,22 +456,27 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             }
         }
     }
-    let black = ((has_picture(true) || ego.is_some() || shows) && has_picture(false)).then(|| {
-        pictures.push(BLACK_PICTURE.to_vec());
-        u8::try_from(pictures.len() - 1).expect("room count checked")
-    });
+    let black =
+        ((!pictures.is_empty() || ego.is_some() || shows) && has_picture(false)).then(|| {
+            pictures.push(BLACK_PICTURE.to_vec());
+            u8::try_from(pictures.len() - 1).expect("room count checked")
+        });
 
     for (index, (room, folded_room)) in game.rooms.iter().zip(&folded.rooms).enumerate() {
         let mut messages = Messages::default();
         let chain = game.chain(room.area);
+        let mut prepare = Vec::new();
         let mut handler = Vec::new();
         let mut exits = Vec::new();
         let shown = {
-            let mut code = Code::new(&storage, Some(index), &mut messages, &mut diagnostics);
+            let mut code = Code::new(&storage, Some(index), &mut messages, &mut diagnostics)
+                .with_pictures(&numbers);
             // Each area the room is in is newly entered unless the previous
             // room was in it too. Every newly entered area initializes its
-            // bindings, outermost first, and then each runs its `on enter`,
-            // outermost first. Then the room's bindings and `on enter`.
+            // bindings, outermost first, and the room's `on draw` chooses
+            // its picture, before the room is shown. Then each newly
+            // entered area runs its `on enter`, outermost first, and the
+            // room initializes its bindings and runs its `on enter`.
             for initializing in [true, false] {
                 for &area in &chain {
                     let (first, last) = area_rooms[area].expect("an area with a room");
@@ -477,8 +492,15 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                             }
                         },
                         game.areas[area].span,
-                        &mut handler,
+                        if initializing {
+                            &mut prepare
+                        } else {
+                            &mut handler
+                        },
                     );
+                }
+                if initializing {
+                    code.draw(&folded_room.on_draw, &mut prepare);
                 }
             }
             code.initialize(&folded_room.bindings, &mut handler);
@@ -515,9 +537,14 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             Some(index) => Some(numbers[index].expect("a room's picture is used")),
             None => black,
         };
+        // The declared picture, which `on draw` may replace before it is
+        // drawn.
         if let Some(number) = picture {
+            on_enter.push(Instr::AssignN(PICTURE_VAR, number));
+        }
+        on_enter.extend(prepare);
+        if picture.is_some() {
             on_enter.extend([
-                Instr::AssignN(PICTURE_VAR, number),
                 Instr::LoadPic(PICTURE_VAR),
                 Instr::DrawPic(PICTURE_VAR),
                 Instr::DiscardPic(PICTURE_VAR),
@@ -560,6 +587,65 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             ]);
         }
         on_enter.extend(handler);
+
+        // The most a visit to the room can record in the script buffer:
+        // the room's logic, its first picture, the views it loads, every
+        // picture change its entry code can make, and those of the exit
+        // handlers that run before the `new.room` that leaves it.
+        let mut view_set: BTreeSet<u8> = ego.iter().map(|&(view, _, _)| view).collect();
+        view_set.extend(shown.iter().map(|&object| {
+            view_numbers[game.objects[object].view].expect("an object's view is used")
+        }));
+        let entering: usize = chain
+            .iter()
+            .map(|&area| picture_changes(&folded.areas[area].on_enter))
+            .sum::<usize>()
+            + picture_changes(&folded_room.on_enter);
+        let leaving = room
+            .exits
+            .iter()
+            .map(|exit| {
+                let target = game.chain(game.rooms[exit.room].area);
+                let common = chain
+                    .iter()
+                    .zip(&target)
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                chain[common..]
+                    .iter()
+                    .map(|&area| picture_changes(&folded.areas[area].on_exit))
+                    .sum::<usize>()
+            })
+            .max()
+            .unwrap_or(0);
+        let entries =
+            1 + if picture.is_some() {
+                PICTURE_ENTRIES
+            } else {
+                0
+            } + view_set.len()
+                + PICTURE_ENTRIES * (entering + leaving);
+        if entries > SCRIPT_SIZE {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "room `{}` may change its picture too many times for AGI",
+                    room.name
+                ))
+                .with_span(room.span)
+                .with_note(format!(
+                    "the interpreter records every logic, view and picture a room loads, and \
+                     every picture it draws or discards, in a buffer of {SCRIPT_SIZE} entries, \
+                     and stops the game when it is full"
+                ))
+                .with_note(format!(
+                    "a visit to this room may record {entries}: {PICTURE_ENTRIES} for each of \
+                     the {} picture changes its handlers and its areas' handlers can make, \
+                     and the rest for its logic, its first picture and its views",
+                    entering + leaving
+                )),
+            );
+        }
+
         let mut code = vec![Instr::If(Cond::IsSet(NEW_ROOM_FLAG), on_enter)];
         code.extend(exits);
         code.push(Instr::Return);
@@ -686,10 +772,41 @@ fn check_shows(
                 check_shows(otherwise, game, views, diagnostics);
             }
             Stmt::Block { body } => check_shows(body, game, views, diagnostics),
-            Stmt::Print { .. } | Stmt::Quit { .. } | Stmt::Assign { .. } | Stmt::Declare { .. } => {
-            }
+            Stmt::Print { .. }
+            | Stmt::Quit { .. }
+            | Stmt::Assign { .. }
+            | Stmt::Declare { .. }
+            | Stmt::Picture { .. } => {}
         }
     }
+}
+
+/// The most picture changes that `stmts` can make when they run: the
+/// picture assignments on the path through them with the most. Questive
+/// has no loops, so each runs at most once. An assignment of the picture
+/// already shown changes nothing, but is counted.
+fn picture_changes(stmts: &[Stmt]) -> usize {
+    stmts
+        .iter()
+        .map(|stmt| match stmt {
+            Stmt::Picture { .. } => 1,
+            Stmt::If {
+                branches,
+                otherwise,
+            } => branches
+                .iter()
+                .map(|branch| picture_changes(&branch.body))
+                .chain([picture_changes(otherwise)])
+                .max()
+                .unwrap_or(0),
+            Stmt::Block { body } => picture_changes(body),
+            Stmt::Print { .. }
+            | Stmt::Quit { .. }
+            | Stmt::Assign { .. }
+            | Stmt::Declare { .. }
+            | Stmt::Show { .. } => 0,
+        })
+        .sum()
 }
 
 /// Whether `stmts` contain a `show`, even one that can never run.
@@ -701,9 +818,11 @@ fn has_show(stmts: &[Stmt]) -> bool {
             otherwise,
         } => branches.iter().any(|branch| has_show(&branch.body)) || has_show(otherwise),
         Stmt::Block { body } => has_show(body),
-        Stmt::Print { .. } | Stmt::Quit { .. } | Stmt::Assign { .. } | Stmt::Declare { .. } => {
-            false
-        }
+        Stmt::Print { .. }
+        | Stmt::Quit { .. }
+        | Stmt::Assign { .. }
+        | Stmt::Declare { .. }
+        | Stmt::Picture { .. } => false,
     })
 }
 
@@ -858,6 +977,7 @@ mod tests {
             picture: None,
             exits: Vec::new(),
             bindings: Vec::new(),
+            on_draw: Vec::new(),
             on_enter,
             locals: Vec::new(),
         }
@@ -1197,6 +1317,220 @@ mod tests {
         );
     }
 
+    /// A game whose caves choose their pictures by candlelight. Pictures
+    /// are numbered `lit` 0, `dark` 1, `sand` 2, and the black picture 3.
+    const CANDLE: &str = "object ego { location = cove; view = v; x = 70; y = 100; }
+        view v { file = \"v.agv\"; }
+        picture lit { file = \"lit.agp\"; }
+        picture dark { file = \"dark.agp\"; }
+        picture sand { file = \"sand.agp\"; }
+        room cove { picture = sand; east = mouth; on enter { print(\"cove\"); } }
+        area caves {
+            var $candle = 2;
+            on enter { if $candle == 2 { print(\"fresh\"); } }
+            on exit { picture = sand; print(\"leaving\"); }
+            room mouth {
+                west = cove; east = pool;
+                on draw { if $candle == 0 { picture = dark; } else { picture = lit; } }
+                on enter { if $candle > 0 { picture = lit; } print(\"mouth\"); }
+            }
+            room pool {
+                picture = lit; west = mouth;
+                on draw { if $candle == 0 { picture = dark; } }
+                on enter {
+                    if $candle > 0 {
+                        $candle -= 1;
+                        if $candle == 0 { picture = dark; print(\"out\"); }
+                    }
+                }
+            }
+        }";
+
+    fn candle_game() -> super::super::sim::Machine {
+        let files = [
+            ("v.agv", DOT.to_vec()),
+            ("lit.agp", vec![0xF0, 1, 0xFF]),
+            ("dark.agp", vec![0xF0, 2, 0xFF]),
+            ("sand.agp", vec![0xF0, 3, 0xFF]),
+        ];
+        let resources = compile(CANDLE, &files).unwrap();
+        assert_eq!(resources.pictures.len(), 4);
+        let mut game = super::super::sim::Machine::new(resources.logics);
+        game.settle();
+        game
+    }
+
+    #[test]
+    fn choosing_and_changing_pictures() {
+        use super::super::sim::Event::{Draw, Picture, Print, ShowPic};
+        let (lit, dark, sand) = (Picture(0), Picture(1), Picture(2));
+        let print = |text: &str| Print(text.into());
+        let (east, west) = (2, 4);
+        let mut game = candle_game();
+        assert_eq!(game.take(), [sand.clone(), Draw(0), ShowPic, print("cove")]);
+        // Entering the caves initializes the candle before the mouth's `on
+        // draw` chooses a picture for it, without a default: only the
+        // chosen picture is drawn. Assigning the picture already shown
+        // does nothing.
+        game.walk(east);
+        assert_eq!(
+            game.take(),
+            [
+                lit.clone(),
+                Draw(0),
+                ShowPic,
+                print("fresh"),
+                print("mouth")
+            ]
+        );
+        game.walk(east);
+        assert_eq!(game.take(), [lit.clone(), Draw(0), ShowPic]);
+        game.walk(west);
+        game.take();
+        // The candle goes out: the pool goes dark before the message.
+        game.walk(east);
+        assert_eq!(
+            game.take(),
+            [
+                lit.clone(),
+                Draw(0),
+                ShowPic,
+                dark.clone(),
+                ShowPic,
+                print("out")
+            ]
+        );
+        let saved = game.save();
+        // With the candle out, both rooms are dark from their first frame.
+        game.walk(west);
+        assert_eq!(
+            game.take(),
+            [dark.clone(), Draw(0), ShowPic, print("mouth")]
+        );
+        game.walk(east);
+        assert_eq!(game.take(), [dark.clone(), Draw(0), ShowPic]);
+        // An area's `on exit` changes the picture of the room being left,
+        // before the next room is drawn.
+        game.walk(west);
+        game.take();
+        game.walk(west);
+        assert_eq!(
+            game.take(),
+            [
+                sand.clone(),
+                ShowPic,
+                print("leaving"),
+                sand.clone(),
+                Draw(0),
+                ShowPic,
+                print("cove")
+            ]
+        );
+        // A new trip has a new candle, so the mouth is lit.
+        game.walk(east);
+        assert_eq!(
+            game.take(),
+            [
+                lit.clone(),
+                Draw(0),
+                ShowPic,
+                print("fresh"),
+                print("mouth")
+            ]
+        );
+        // Restoring runs no handlers, and shows the picture on the screen
+        // when the game was saved: the interpreter draws each picture the
+        // visit drew again, off the screen, and shows only the last.
+        game.restore(&saved);
+        assert_eq!(game.room(), 3);
+        assert_eq!(game.take(), [lit.clone(), dark.clone(), ShowPic]);
+        game.walk(west);
+        assert_eq!(game.take(), [dark, Draw(0), ShowPic, print("mouth")]);
+        // Restarting starts again in the cove, and the caves are lit.
+        game.restart();
+        game.take();
+        game.walk(east);
+        assert_eq!(
+            game.take(),
+            [lit, Draw(0), ShowPic, print("fresh"), print("mouth")]
+        );
+    }
+
+    #[test]
+    fn on_draw_bindings_and_errors() {
+        use super::super::sim::Event::Print;
+        // `on draw` sees the bindings of the areas being entered, and what
+        // it assigns is seen by their `on enter` and the room's bindings.
+        let text = "object ego { location = r; }
+            area a {
+                var $n = 1;
+                on enter { if $n == 5 { print(\"area sees 5\"); } }
+                room r {
+                    let $m = $n;
+                    on draw { if $n == 1 { $n = 5; } }
+                    on enter { if $m == 5 { print(\"room sees 5\"); } }
+                }
+            }";
+        let mut game = super::super::sim::Machine::new(compile(text, &[]).unwrap().logics);
+        game.settle();
+        assert_eq!(game.printed(), ["area sees 5", "room sees 5"]);
+        // A division by zero in `on draw` is reported, and the game quits,
+        // before the room is shown.
+        let text = "object ego { location = r; }
+            picture p { file = \"p.agp\"; }
+            room r {
+                picture = p;
+                on draw { var $zero = 0; let $q = 10 / $zero; }
+                on enter { print(\"never\"); }
+            }";
+        let resources = compile(text, &[("p.agp", vec![0xF0, 1, 0xFF])]).unwrap();
+        let mut game = super::super::sim::Machine::new(resources.logics);
+        game.settle();
+        assert_eq!(game.take(), [Print(code::DIVISION_BY_ZERO.into())]);
+    }
+
+    #[test]
+    fn picture_changes_fit_the_script_buffer() {
+        // A visit records the room's logic, its first picture and `ego`'s
+        // view, 5 entries, and 3 for each picture change: 15 changes fill
+        // the 50 entries of the script buffer. An `if` counts its branch
+        // with the most.
+        let changes = "picture = dark; picture = lit; ".repeat(6)
+            + "picture = dark; \
+               if $g == 0 { picture = lit; picture = dark; } else { picture = lit; }";
+        let game = |exit: &str| {
+            format!(
+                "object ego {{ location = r; view = v; x = 70; y = 100; }}
+                 view v {{ file = \"v.agv\"; }}
+                 picture lit {{ file = \"lit.agp\"; }}
+                 picture dark {{ file = \"dark.agp\"; }}
+                 var $g = 0;
+                 area a {{
+                     on exit {{ {exit} }}
+                     room r {{ picture = lit; east = s; on enter {{ {changes} }} }}
+                 }}
+                 room s {{ west = r; }}"
+            )
+        };
+        let files = [
+            ("v.agv", DOT.to_vec()),
+            ("lit.agp", vec![0xF0, 1, 0xFF]),
+            ("dark.agp", vec![0xF0, 2, 0xFF]),
+        ];
+        let resources = compile(&game(""), &files).unwrap();
+        let mut machine = super::super::sim::Machine::new(resources.logics);
+        machine.settle();
+        assert_eq!(machine.most_script, SCRIPT_SIZE);
+        // A change in the `on exit` of an area an exit leaves counts too.
+        let errors = compile(&game("picture = dark;"), &files).unwrap_err();
+        let messages: Vec<_> = errors.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            ["room `r` may change its picture too many times for AGI"]
+        );
+        assert!(errors[0].notes[1].message.contains("may record 53"));
+    }
+
     #[test]
     fn tutorial_chapter_7_plays_as_described() {
         // Chapter 7 of the tutorial demonstrates area lifetimes with a
@@ -1304,7 +1638,7 @@ mod tests {
         // its bindings.
         game.restore(&saved);
         assert_eq!(game.room(), 4);
-        assert!(game.take().is_empty());
+        assert!(game.printed().is_empty());
         game.walk(south);
         assert_eq!(game.printed(), ["b1"]);
         game.walk(west);
