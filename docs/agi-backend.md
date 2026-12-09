@@ -313,6 +313,7 @@ Before dividing by a variable, the code tests it for zero. If it is zero, the ga
 These produce compilation errors:
 
 - More than 255 rooms (logics 1 to 255).
+- More than 256 pictures used, counting the black picture `qvc` adds for rooms that do not declare one (pictures 0 to 255). Picture assignments can use pictures no room declares, so there can be more pictures than rooms.
 - More than 255 distinct messages in one room.
 - A room whose logic exceeds 64 KiB.
 - Game data larger than one volume file (1 MiB). Splitting data across volumes is not supported yet.

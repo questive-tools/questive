@@ -411,16 +411,26 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         ),
     }
 
-    // Only rooms use pictures, so there are at most as many as rooms.
+    // Pictures are numbered from 0, and AGI has numbers up to 255. A
+    // picture beyond them has no number, and is reported below, with the
+    // black picture, once it is known whether that is needed.
     let mut pictures = Vec::new();
+    let mut too_many = None;
     let numbers: Vec<Option<u8>> = game
         .pictures
         .iter()
         .map(|picture| {
-            picture.used.then(|| {
-                pictures.push(picture.data.clone());
-                u8::try_from(pictures.len() - 1).expect("room count checked")
-            })
+            if !picture.used {
+                return None;
+            }
+            let number = u8::try_from(pictures.len()).ok();
+            match number {
+                Some(_) => pictures.push(picture.data.clone()),
+                None => {
+                    too_many.get_or_insert(picture.path_span);
+                }
+            }
+            number
         })
         .collect();
     // `new.room` leaves the picture buffer as it is, with the last room's
@@ -456,11 +466,40 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             }
         }
     }
-    let black =
-        ((!pictures.is_empty() || ego.is_some() || shows) && has_picture(false)).then(|| {
+    let needs_black = (!pictures.is_empty() || too_many.is_some() || ego.is_some() || shows)
+        && has_picture(false);
+    let black = if needs_black {
+        let number = u8::try_from(pictures.len()).ok();
+        if number.is_some() {
             pictures.push(BLACK_PICTURE.to_vec());
-            u8::try_from(pictures.len() - 1).expect("room count checked")
-        });
+        } else {
+            // The last picture with a number is where there is no room
+            // for the black picture.
+            let last = game.pictures.iter().rev().find(|picture| picture.used);
+            too_many.get_or_insert(last.expect("256 pictures used").path_span);
+        }
+        number
+    } else {
+        None
+    };
+    if let Some(span) = too_many {
+        diagnostics.push(
+            Diagnostic::error("too many pictures for AGI")
+                .with_span(span)
+                .with_note(format!(
+                    "AGI numbers pictures from 0 to {}, and this game uses more{}",
+                    u8::MAX,
+                    if needs_black {
+                        ", counting the black picture `qvc` adds for the rooms that do not \
+                         declare one"
+                    } else {
+                        ""
+                    }
+                ))
+                .with_note("pictures nothing declares or assigns are not counted"),
+        );
+        return Err(diagnostics);
+    }
 
     for (index, (room, folded_room)) in game.rooms.iter().zip(&folded.rooms).enumerate() {
         let mut messages = Messages::default();
@@ -1529,6 +1568,165 @@ mod tests {
             ["room `r` may change its picture too many times for AGI"]
         );
         assert!(errors[0].notes[1].message.contains("may record 53"));
+    }
+
+    #[test]
+    fn script_buffer_counts_each_view_once() {
+        // `ego`'s view, and four objects whose views are shared or not,
+        // with 14 picture changes: 1 + 3 + 4 + 42 = 50 entries if two
+        // objects share a view, and 51 if they do not.
+        let changes = "picture = dark; picture = lit; ".repeat(7);
+        let game = |b_view: &str| {
+            format!(
+                "object ego {{ location = r; view = v; x = 70; y = 100; }}
+                 view v {{ file = \"v.agv\"; }}
+                 view w {{ file = \"v.agv\"; }}
+                 view x {{ file = \"v.agv\"; }}
+                 view y {{ file = \"v.agv\"; }}
+                 view z {{ file = \"v.agv\"; }}
+                 object a {{ view = w; }}
+                 object b {{ view = {b_view}; }}
+                 object c {{ view = x; }}
+                 object d {{ view = y; }}
+                 picture lit {{ file = \"lit.agp\"; }}
+                 picture dark {{ file = \"dark.agp\"; }}
+                 room r {{
+                     picture = lit;
+                     on enter {{
+                         a.show(10, 50); b.show(20, 50); c.show(30, 50); d.show(40, 50);
+                         {changes}
+                     }}
+                 }}"
+            )
+        };
+        let files = [
+            ("v.agv", DOT.to_vec()),
+            ("lit.agp", vec![0xF0, 1, 0xFF]),
+            ("dark.agp", vec![0xF0, 2, 0xFF]),
+        ];
+        // `z` is unused when `b` shares `a`'s view, which is only a warning.
+        let resources = compile(&game("w"), &files).unwrap();
+        let mut machine = super::super::sim::Machine::new(resources.logics);
+        machine.settle();
+        assert_eq!(machine.most_script, SCRIPT_SIZE);
+        let errors = compile(&game("z"), &files).unwrap_err();
+        assert_eq!(
+            errors[0].message,
+            "room `r` may change its picture too many times for AGI"
+        );
+        assert!(errors[0].notes[1].message.contains("may record 51"));
+    }
+
+    #[test]
+    fn picture_numbers_are_limited() {
+        // AGI numbers pictures from 0 to 255, including the black picture
+        // `qvc` adds for rooms without one.
+        let game = |count: usize, declared: bool| {
+            let decls: String = (0..count)
+                .map(|i| format!("picture p{i} {{ file = \"p.agp\"; }}\n"))
+                .collect();
+            let first = usize::from(declared);
+            let assigned: String = (first..count)
+                .map(|i| format!("picture = p{i}; "))
+                .collect();
+            let picture = if declared { "picture = p0;" } else { "" };
+            format!(
+                "object ego {{ location = r; }}\n{decls}\
+                 room r {{ {picture} on draw {{ {assigned} }} }}"
+            )
+        };
+        let files = [("p.agp", vec![0xF0, 1, 0xFF])];
+        // Every room declares a picture, so there is no black one.
+        assert_eq!(
+            compile(&game(256, true), &files).unwrap().pictures.len(),
+            256
+        );
+        // 255 pictures and the black one.
+        assert_eq!(
+            compile(&game(255, false), &files).unwrap().pictures.len(),
+            256
+        );
+        for (count, declared, at) in [(257, true, 256), (256, false, 255)] {
+            let text = game(count, declared);
+            let errors = compile(&text, &files).unwrap_err();
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert_eq!(errors[0].message, "too many pictures for AGI");
+            let path = text.match_indices("\"p.agp\"").nth(at).unwrap().0;
+            assert_eq!(errors[0].span.unwrap().start, path);
+            assert_eq!(errors[0].notes[0].message.contains("black"), !declared);
+        }
+    }
+
+    #[test]
+    fn pictureless_rooms_fall_back_to_black() {
+        use super::super::sim::Event::{Picture, ShowPic};
+        // A room without a declared picture, whose `on draw` chooses the
+        // only picture on its first visit and none on its second, shows
+        // the black picture then, not the last picture shown. Pictures are
+        // `p` 0 and black 1.
+        let text = "object ego { location = r; }
+            picture p { file = \"p.agp\"; }
+            var $first = true;
+            room r { east = s; on draw { if $first { picture = p; } } }
+            room s { west = r; on enter { $first = false; } }";
+        let resources = compile(text, &[("p.agp", vec![0xF0, 1, 0xFF])]).unwrap();
+        let mut game = super::super::sim::Machine::new(resources.logics);
+        game.settle();
+        assert_eq!(game.take(), [Picture(0), ShowPic]);
+        game.walk(2);
+        assert_eq!(game.take(), [Picture(1), ShowPic]);
+        game.walk(4);
+        assert_eq!(game.take(), [Picture(1), ShowPic]);
+    }
+
+    #[test]
+    fn restoring_and_self_transitions_keep_the_picture_rules() {
+        use super::super::sim::Event::{Picture, Print, ShowPic};
+        // Pictures are `lit` 0 and `dark` 1.
+        let text = "object ego { location = r; }
+            picture lit { file = \"lit.agp\"; }
+            picture dark { file = \"dark.agp\"; }
+            var $visits = 0;
+            area a {
+                on exit { picture = dark; print(\"bye\"); }
+                room r {
+                    picture = lit; north = r; east = s;
+                    on draw { $visits += 1; if $visits == 1 { picture = dark; } }
+                    on enter {
+                        if $visits == 1 { print(\"first\"); }
+                        if $visits == 2 { print(\"second\"); }
+                    }
+                }
+            }
+            room s { picture = lit; }";
+        let files = [
+            ("lit.agp", vec![0xF0, 1, 0xFF]),
+            ("dark.agp", vec![0xF0, 2, 0xFF]),
+        ];
+        let resources = compile(text, &files).unwrap();
+        let mut game = super::super::sim::Machine::new(resources.logics);
+        game.settle();
+        let print = |text: &str| Print(text.into());
+        assert_eq!(game.take(), [Picture(1), ShowPic, print("first")]);
+        let saved = game.save();
+        // A self-transition starts from the declared picture again and runs
+        // `on draw` again, which chooses nothing this time.
+        game.walk(1);
+        assert_eq!(game.take(), [Picture(0), ShowPic, print("second")]);
+        // Restoring keeps the picture on the screen and the bindings `on
+        // draw` assigned, without running it again: the next visit is the
+        // second, not the third.
+        game.restore(&saved);
+        assert_eq!(game.take(), [Picture(1), ShowPic]);
+        assert_eq!(game.vars[usize::from(PICTURE_VAR)], 1);
+        game.walk(1);
+        assert_eq!(game.take(), [Picture(0), ShowPic, print("second")]);
+        // After restoring, assigning the picture on the screen draws
+        // nothing: leaving the area assigns `dark`, which is shown.
+        game.restore(&saved);
+        game.take();
+        game.walk(2);
+        assert_eq!(game.take(), [print("bye"), Picture(0), ShowPic]);
     }
 
     #[test]
