@@ -1,6 +1,6 @@
 # Changing a room's picture on AGI 2
 
-An investigation for M6.5 (#86), which lets a room choose its picture before it is shown (`on draw`) and change it during play (see [Choosing a room's picture](../DESIGN.md#choosing-a-rooms-picture)). It reads Sierra's recovered source for an older interpreter (<https://github.com/lanceewing/agi>, commit `3762f8a6aa99453c834ece98c2d905d26f15d26f`), as earlier investigations did. The source predates 2.936, so every conclusion here must still be checked on 2.936, on ScummVM and on the NuXT before it is relied on.
+An investigation for M6.5 (#86), which lets a room choose its picture before it is shown (`on draw`) and change it during play (see [Choosing a room's picture](../DESIGN.md#choosing-a-rooms-picture)). It reads Sierra's recovered source for an older interpreter (<https://github.com/lanceewing/agi>, commit `3762f8a6aa99453c834ece98c2d905d26f15d26f`), as earlier investigations did. The source predates 2.936, so every conclusion here must still be checked on 2.936, on ScummVM and on the NuXT before it is relied on. Chapter 7's dark caves have since been checked on all three: a room's first frame is the picture its `on draw` chose, and restoring a game shows the saved picture without a frame of any other (see [Verification](../agi-backend.md#verification)).
 
 ## Drawing and showing
 
