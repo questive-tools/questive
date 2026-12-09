@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
-"""Generates cave_mouth.agp, the cave mouth picture for chapter 7 of the Questive tutorial.
+"""Generates cave_mouth.agp and dark_cave_mouth.agp, the cave mouth pictures for chapter 7 of the Questive tutorial.
 
-The picture is an original drawing of the inside of the cave at the foot of
+The pictures are original drawings of the inside of the cave at the foot of
 the cliff in the cove on Gull Island, written directly as AGI picture
-commands. It is part of Questive and MIT licensed, like the rest of the
+commands. They are part of Questive and MIT licensed, like the rest of the
 repository. Looking in from the cove, the daylight comes through the mouth
 of the cave at the left, and a dark passage leads on to the right. Control
 lines keep `ego` on the cave's floor.
 
-    python3 cave_mouth.py                           # writes cave_mouth.agp next to this file
+cave_mouth.agp shows the cave by candlelight. dark_cave_mouth.agp shows it
+once the candle has gone out: only the daylight at the mouth, and the
+floor it falls on. The two are drawn with the same outlines and the
+same control lines, so `ego` can walk in the same places in both.
+
+    python3 cave_mouth.py                           # writes both pictures next to this file
     python3 cave_mouth.py --preview cave_mouth.png  # also writes an approximate preview
-    python3 cave_mouth.py --priority pri.png        # and a preview of the priority screen
+    python3 cave_mouth.py --dark dark.png           # and one of the dark picture
+    python3 cave_mouth.py --priority pri.png        # and one of the priority screen
 
 The previews are drawn by a simplified renderer in this script, enlarged and
 with AGI's wide pixels. They are only a guide while editing: the
@@ -64,8 +70,13 @@ class Picture:
         return bytes(self.data)
 
 
-def cave_mouth():
+def cave_mouth(lit=True):
+    """The picture by candlelight, or in the dark if `lit` is false."""
     pic = Picture()
+    # In the dark, the inside of the cave is black, apart from the floor
+    # the daylight falls on, and its details cannot be seen.
+    wall = DARK_GREY if lit else BLACK
+    floor = BROWN if lit else DARK_GREY
 
     # Outlines first, while every area is still white, then the fills.
 
@@ -76,7 +87,10 @@ def cave_mouth():
     pic.colour(BROWN)
     pic.line((0, GROUND), (MOUTH[-3][0], GROUND))
 
-    # The foot of the cave wall, where the floor starts.
+    # The foot of the cave wall, where the floor starts. By candlelight,
+    # it is the brown of the sand outside.
+    if not lit:
+        pic.colour(floor)
     pic.line(*FLOOR)
 
     # The passage leading on into the dark, at the right.
@@ -88,15 +102,31 @@ def cave_mouth():
     pic.fill((2, 60))
     pic.colour(YELLOW)
     pic.fill((2, 140))
-    pic.colour(DARK_GREY)
+    pic.colour(wall)
     pic.fill((80, 50))
-    pic.colour(BROWN)
+    pic.colour(floor)
     pic.fill((100, 140))
     pic.colour(BLACK)
     pic.fill((150, 85))
 
     # Details drawn over the fills: rocks hanging from the roof, cracks in
-    # the wall and stones on the floor.
+    # the wall and stones on the floor. They cannot be seen in the dark.
+    if lit:
+        details(pic)
+
+    # Block lines: the foot of the wall, drawn twice as thick, keeps ego on
+    # the floor. At the left it is at the height of the block line in the
+    # cove, and at the right at the height of the one in the underground
+    # pool, so that ego arrives on the floor from either side.
+    pic.no_colour()
+    pic.priority(BLOCK)
+    pic.line((0, GROUND), *FLOOR)
+    pic.line((0, GROUND + 1), *((x, y + 1) for x, y in FLOOR))
+    return pic.end()
+
+
+def details(pic):
+    """Draws the rocks, cracks and stones that the candle shows."""
     pic.colour(BLACK)
     for x, length in [(52, 10), (64, 6), (88, 14), (104, 7), (118, 11), (136, 8)]:
         pic.line((x - 3, 0), (x, length), (x + 3, 0))
@@ -109,16 +139,6 @@ def cave_mouth():
     pic.line((70, 120), (73, 120))
     pic.line((120, 150), (122, 150))
     pic.line((96, 132), (97, 132))
-
-    # Block lines: the foot of the wall, drawn twice as thick, keeps ego on
-    # the floor. At the left it is at the height of the block line in the
-    # cove, and at the right at the height of the one in the underground
-    # pool, so that ego arrives on the floor from either side.
-    pic.no_colour()
-    pic.priority(BLOCK)
-    pic.line((0, GROUND), *FLOOR)
-    pic.line((0, GROUND + 1), *((x, y + 1) for x, y in FLOOR))
-    return pic.end()
 
 
 # The edge of the cave's mouth, from the top of the screen to the bottom.
@@ -246,14 +266,19 @@ def write_png(path, screen, scale=3):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--preview", type=Path, help="also write a PNG preview")
+    parser.add_argument("--dark", type=Path, help="also write a PNG preview of the dark picture")
     parser.add_argument("--priority", type=Path,
                         help="also write a PNG preview of the priority screen")
     args = parser.parse_args()
     data = cave_mouth()
+    dark = cave_mouth(lit=False)
     Path(__file__).with_name("cave_mouth.agp").write_bytes(data)
+    Path(__file__).with_name("dark_cave_mouth.agp").write_bytes(dark)
     screen, priority_screen = render(data)
     if args.preview:
         write_png(args.preview, screen)
+    if args.dark:
+        write_png(args.dark, render(dark)[0])
     if args.priority:
         write_png(args.priority, priority_screen)
 

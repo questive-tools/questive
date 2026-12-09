@@ -1,16 +1,22 @@
 #!/usr/bin/env python3
-"""Generates underground_pool.agp, the underground pool picture for chapter 7 of the Questive tutorial.
+"""Generates underground_pool.agp and dark_underground_pool.agp, the underground pool pictures for chapter 7 of the Questive tutorial.
 
-The picture is an original drawing of the cavern at the end of the passage
+The pictures are original drawings of the cavern at the end of the passage
 from the mouth of the cave in the cove on Gull Island, written directly as
-AGI picture commands. It is part of Questive and MIT licensed, like the
+AGI picture commands. They are part of Questive and MIT licensed, like the
 rest of the repository. The passage comes in at the left, and a pool fills
 the middle of the cavern's floor. Control lines keep `ego` on the floor and
 out of the pool.
 
-    python3 underground_pool.py                                 # writes underground_pool.agp next to this file
+underground_pool.agp shows the cavern by candlelight.
+dark_underground_pool.agp shows it in the dark: nothing but a faint glint
+on the water. The two are drawn with the same outlines and the same control
+lines, so `ego` can walk in the same places in both.
+
+    python3 underground_pool.py                                 # writes both pictures next to this file
     python3 underground_pool.py --preview underground_pool.png  # also writes an approximate preview
-    python3 underground_pool.py --priority pri.png              # and a preview of the priority screen
+    python3 underground_pool.py --dark dark.png                 # and one of the dark picture
+    python3 underground_pool.py --priority pri.png              # and one of the priority screen
 
 The previews are drawn by a simplified renderer in this script, enlarged and
 with AGI's wide pixels. They are only a guide while editing: the
@@ -64,14 +70,19 @@ class Picture:
         return bytes(self.data)
 
 
-def underground_pool():
+def underground_pool(lit=True):
+    """The picture by candlelight, or in the dark if `lit` is false."""
     pic = Picture()
+    # In the dark, everything is black but a glint on the water.
+    wall = DARK_GREY if lit else BLACK
+    floor = BROWN if lit else BLACK
+    water = BLUE if lit else BLACK
 
     # Outlines first, while every area is still white, then the fills.
 
     # The foot of the cavern wall, where the floor starts, at the height of
     # the floor at the end of the passage, and the pool.
-    pic.colour(BROWN)
+    pic.colour(floor)
     pic.line(*FLOOR)
     pic.colour(BLACK)
     pic.line(*POOL)
@@ -80,17 +91,36 @@ def underground_pool():
     pic.line((0, 68), (10, 69), (18, 76), (21, 86), (22, 95))
 
     # Fills.
-    pic.colour(DARK_GREY)
+    pic.colour(wall)
     pic.fill((80, 40))
-    pic.colour(BROWN)
+    pic.colour(floor)
     pic.fill((10, 150))
-    pic.colour(BLUE)
+    pic.colour(water)
     pic.fill((90, 130))
     pic.colour(BLACK)
     pic.fill((4, 85))
 
     # Details drawn over the fills: rocks hanging from the roof and over the
-    # pool, cracks in the wall, ripples and stones.
+    # pool, cracks in the wall, ripples and stones. In the dark, only a
+    # glint of the ripples is left.
+    if lit:
+        details(pic)
+    else:
+        pic.colour(BLUE)
+        pic.line((92, 132), (106, 132))
+
+    # Block lines: the foot of the wall, drawn twice as thick, keeps ego on
+    # the floor, and the edge of the pool keeps it out of the water.
+    pic.no_colour()
+    pic.priority(BLOCK)
+    pic.line(*FLOOR)
+    pic.line(*((x, y + 1) for x, y in FLOOR))
+    pic.line(*POOL)
+    return pic.end()
+
+
+def details(pic):
+    """Draws the rocks, cracks, ripples and stones that the candle shows."""
     pic.colour(BLACK)
     for x, length in [(14, 8), (30, 14), (44, 6), (62, 18), (78, 9), (96, 22),
                       (112, 12), (130, 16), (146, 7)]:
@@ -106,15 +136,6 @@ def underground_pool():
     pic.line((20, 130), (22, 130))
     pic.line((140, 150), (141, 150))
     pic.line((150, 110), (152, 110))
-
-    # Block lines: the foot of the wall, drawn twice as thick, keeps ego on
-    # the floor, and the edge of the pool keeps it out of the water.
-    pic.no_colour()
-    pic.priority(BLOCK)
-    pic.line(*FLOOR)
-    pic.line(*((x, y + 1) for x, y in FLOOR))
-    pic.line(*POOL)
-    return pic.end()
 
 
 # The foot of the cavern wall, from the left edge to the right.
@@ -237,14 +258,19 @@ def write_png(path, screen, scale=3):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--preview", type=Path, help="also write a PNG preview")
+    parser.add_argument("--dark", type=Path, help="also write a PNG preview of the dark picture")
     parser.add_argument("--priority", type=Path,
                         help="also write a PNG preview of the priority screen")
     args = parser.parse_args()
     data = underground_pool()
+    dark = underground_pool(lit=False)
     Path(__file__).with_name("underground_pool.agp").write_bytes(data)
+    Path(__file__).with_name("dark_underground_pool.agp").write_bytes(dark)
     screen, priority_screen = render(data)
     if args.preview:
         write_png(args.preview, screen)
+    if args.dark:
+        write_png(args.dark, render(dark)[0])
     if args.priority:
         write_png(args.priority, priority_screen)
 

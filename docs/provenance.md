@@ -47,7 +47,7 @@ The tutorial's pictures and views are original works made for Questive and are M
 | `docs/tutorial/06-out-of-sight/art/gull.agv` | `art/gull.py` in the same chapter | Drawn as rows of letters and encoded as an AGI view, without an editor |
 | `docs/tutorial/07-into-the-caves/art/beach.agp`, `ego.agv`, `crab.agv`, `gull.agv` | `art/beach.py`, `art/ego.py`, `art/crab.py` and `art/gull.py` in the same chapter, unchanged from chapter 6's | As in chapters 3 to 6 |
 | `docs/tutorial/07-into-the-caves/art/cove.agp` | `art/cove.py` in the same chapter, extending chapter 4's with the mouth of a cave | Written as AGI picture commands, without an editor |
-| `docs/tutorial/07-into-the-caves/art/cave_mouth.agp`, `underground_pool.agp` | `art/cave_mouth.py` and `art/underground_pool.py` in the same chapter | Written as AGI picture commands, without an editor |
+| `docs/tutorial/07-into-the-caves/art/cave_mouth.agp`, `dark_cave_mouth.agp`, `underground_pool.agp`, `dark_underground_pool.agp` | `art/cave_mouth.py` and `art/underground_pool.py` in the same chapter, each of which writes a lit picture and a dark one | Written as AGI picture commands, without an editor |
 
 The compiled tutorial games in CI's `tutorial-games` artifact contain these assets.
 
