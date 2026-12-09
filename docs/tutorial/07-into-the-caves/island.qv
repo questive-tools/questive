@@ -1,5 +1,6 @@
 // Chapter 7 of the tutorial: into the caves. A cave at the foot of the cliff
 // in the cove leads to an underground pool, and a candle lights the way.
+// Without it, the caves are dark.
 
 object ego {
     location = beach;
@@ -20,8 +21,16 @@ picture cave_mouth_picture {
     file = "art/cave_mouth.agp";
 }
 
+picture dark_cave_mouth_picture {
+    file = "art/dark_cave_mouth.agp";
+}
+
 picture pool_picture {
     file = "art/underground_pool.agp";
+}
+
+picture dark_pool_picture {
+    file = "art/dark_underground_pool.agp";
 }
 
 view ego_view {
@@ -224,9 +233,20 @@ area island {
         }
 
         room cave_mouth {
-            picture = cave_mouth_picture;
             west = cove;
             east = underground_pool;
+
+            // Chooses the picture before the cave mouth is shown: lit by the
+            // candle, or only by the daylight from the cove. Coming in from
+            // the cove, the caves' bindings have just started again, so the
+            // candle is a new one.
+            on draw {
+                if $candle > 0 {
+                    picture = cave_mouth_picture;
+                } else {
+                    picture = dark_cave_mouth_picture;
+                }
+            }
 
             on enter {
                 if $candle > 0 {
@@ -241,6 +261,13 @@ area island {
             picture = pool_picture;
             west = cave_mouth;
 
+            // The pool is dark from the start if the candle was already out.
+            on draw {
+                if $candle == 0 {
+                    picture = dark_pool_picture;
+                }
+            }
+
             on enter {
                 // Whether the candle was still burning when you came in. It
                 // keeps this value even after the candle burns down.
@@ -253,6 +280,8 @@ area island {
 
                 if $candle == 0 {
                     if $was_lit {
+                        // The pool goes dark in front of you.
+                        picture = dark_pool_picture;
                         print("Your candle gutters and goes out. In the dark, you hear water lapping.");
                     } else {
                         print("It is pitch dark. Somewhere in front of you, water laps against the rock.");

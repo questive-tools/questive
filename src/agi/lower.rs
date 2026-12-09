@@ -1731,8 +1731,10 @@ mod tests {
 
     #[test]
     fn tutorial_chapter_7_plays_as_described() {
+        use super::super::sim::Event;
         // Chapter 7 of the tutorial demonstrates area lifetimes with a
-        // candle in the caves; this plays it as its README describes.
+        // candle in the caves, which are dark when it is out; this plays it
+        // as its README describes.
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("docs/tutorial/07-into-the-caves");
         let text = std::fs::read_to_string(dir.join("island.qv")).unwrap();
@@ -1740,7 +1742,9 @@ mod tests {
             "art/beach.agp",
             "art/cove.agp",
             "art/cave_mouth.agp",
+            "art/dark_cave_mouth.agp",
             "art/underground_pool.agp",
+            "art/dark_underground_pool.agp",
             "art/ego.agv",
             "art/crab.agv",
             "art/gull.agv",
@@ -1753,6 +1757,9 @@ mod tests {
         game.settle();
         const RIGHT: u8 = 2;
         const LEFT: u8 = 4;
+        // The pictures, numbered in declaration order, and what the
+        // player sees: pictures as they are shown, and messages.
+        const NAMES: [&str; 6] = ["beach", "cove", "mouth", "dark mouth", "pool", "dark pool"];
         const MOUTH: &str = "Daylight from the cove falls on the walls of the cave. \
                              A passage leads on into the dark.";
         const DARK_MOUTH: &str =
@@ -1761,60 +1768,99 @@ mod tests {
             "A still, black pool fills the cavern. Drops of water fall into it from the roof.";
         const BRIMMING: &str = "The sea has found a way in: the pool is brimming, \
                                 and rises and falls with the waves.";
-        let mut walk = |edge: u8| {
+        const OUT: &str = "Your candle gutters and goes out. In the dark, you hear water lapping.";
+        const PITCH: &str =
+            "It is pitch dark. Somewhere in front of you, water laps against the rock.";
+        // Each picture shown, as `[name]`, and each message, in order. A
+        // picture drawn but not shown, before another is drawn, would
+        // appear as `(name)`.
+        let seen = |events: Vec<Event>| {
+            let mut seen = Vec::new();
+            let mut drawn = None;
+            for event in events {
+                match event {
+                    Event::Picture(number) => {
+                        if let Some(previous) = drawn.replace(number) {
+                            seen.push(format!("({})", NAMES[usize::from(previous)]));
+                        }
+                    }
+                    Event::ShowPic => {
+                        if let Some(number) = drawn.take() {
+                            seen.push(format!("[{}]", NAMES[usize::from(number)]));
+                        }
+                    }
+                    Event::Print(text) => seen.push(text),
+                    Event::Draw(_) => {}
+                }
+            }
+            seen
+        };
+        let walk = |game: &mut super::super::sim::Machine, edge: u8| {
             game.walk(edge);
-            game.printed()
+            seen(game.take())
         };
         // The beach, then the cove, which turns the tide from out to
         // coming in.
-        walk(RIGHT);
+        walk(&mut game, RIGHT);
 
         // The first trip: the candle lasts three visits to the pool, and
         // moving between the cave rooms runs none of the caves' handlers.
         assert_eq!(
-            walk(RIGHT),
+            walk(&mut game, RIGHT),
             [
+                "[mouth]",
                 "You light the candle you brought with you, and step into the dark.",
                 MOUTH
             ]
         );
-        assert_eq!(walk(RIGHT), [STILL]);
-        assert_eq!(walk(LEFT), [MOUTH]);
-        assert_eq!(walk(RIGHT), [STILL, "Your candle is burning low."]);
-        assert_eq!(walk(LEFT), [MOUTH]);
+        assert_eq!(walk(&mut game, RIGHT), ["[pool]", STILL]);
+        assert_eq!(walk(&mut game, LEFT), ["[mouth]", MOUTH]);
         assert_eq!(
-            walk(RIGHT),
-            ["Your candle gutters and goes out. In the dark, you hear water lapping."]
+            walk(&mut game, RIGHT),
+            ["[pool]", STILL, "Your candle is burning low."]
         );
-        assert_eq!(walk(LEFT), [DARK_MOUTH]);
-        assert_eq!(
-            walk(RIGHT),
-            ["It is pitch dark. Somewhere in front of you, water laps against the rock."]
-        );
-        assert_eq!(walk(LEFT), [DARK_MOUTH]);
-        // Leaving with the candle out; the cove turns the tide to high.
-        let cove = walk(LEFT);
+        assert_eq!(walk(&mut game, LEFT), ["[mouth]", MOUTH]);
+        // The candle goes out: the pool goes dark before the message.
+        assert_eq!(walk(&mut game, RIGHT), ["[pool]", "[dark pool]", OUT]);
+        let saved = game.save();
+        // Without the candle, both rooms are dark from the start.
+        assert_eq!(walk(&mut game, LEFT), ["[dark mouth]", DARK_MOUTH]);
+        assert_eq!(walk(&mut game, RIGHT), ["[dark pool]", PITCH]);
+        assert_eq!(walk(&mut game, LEFT), ["[dark mouth]", DARK_MOUTH]);
+        // Leaving with the candle out, over the dark cave mouth; the cove
+        // turns the tide to high.
+        let cove = walk(&mut game, LEFT);
         assert_eq!(cove[0], "You stumble out into the daylight, blinking.");
-        assert!(cove[1].starts_with("The tide is coming in."));
+        assert_eq!(cove[1], "[cove]");
+        assert!(cove[2].starts_with("The tide is coming in."));
 
         // The second trip: the island still counts trips, the candle is
-        // new, and the pool sees the island's tide, now high.
+        // new, so the caves are lit, and the pool sees the island's tide,
+        // now high.
         assert_eq!(
-            walk(RIGHT),
+            walk(&mut game, RIGHT),
             [
+                "[mouth]",
                 "You light a new candle, and step into the dark again.",
                 MOUTH
             ]
         );
-        assert_eq!(walk(RIGHT), [BRIMMING]);
-        assert_eq!(walk(LEFT), [MOUTH]);
+        assert_eq!(walk(&mut game, RIGHT), ["[pool]", BRIMMING]);
+        assert_eq!(walk(&mut game, LEFT), ["[mouth]", MOUTH]);
         // Leaving with the candle still lit.
-        let cove = walk(LEFT);
+        let cove = walk(&mut game, LEFT);
         assert_eq!(
             cove[0],
             "You blow out your candle, and step out into the daylight."
         );
-        assert!(cove[1].starts_with("The tide is high."));
+        assert!(cove[2].starts_with("The tide is high."));
+
+        // Restoring the game saved when the candle went out shows the dark
+        // pool, drawing the lit one only off the screen, and runs nothing.
+        game.restore(&saved);
+        assert_eq!(seen(game.take()), ["(pool)", "[dark pool]"]);
+        game.walk(LEFT);
+        assert_eq!(seen(game.take()), ["[dark mouth]", DARK_MOUTH]);
     }
 
     #[test]
