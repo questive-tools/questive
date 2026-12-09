@@ -1437,6 +1437,25 @@ mod tests {
     }
 
     #[test]
+    fn each_area_pass_is_left_out_when_empty() {
+        // Initializing an area's bindings and running its `on enter` are
+        // tested for separately, and each test is left out when it has
+        // nothing to run.
+        let tests = |area: &str| {
+            let text = format!("object ego {{ location = r; }} area a {{ {area} room r {{}} }}");
+            let resources = compile(&text, &[]).unwrap();
+            let (code, _) = decode(&resources.logics[1]);
+            code.windows(3)
+                .filter(|w| w[0] == 0x04 && w[2] == PREVIOUS_ROOM_VAR)
+                .count()
+        };
+        assert_eq!(tests("let $k = 5; on enter {}"), 0);
+        assert_eq!(tests("var $n = 1;"), 1);
+        assert_eq!(tests("on enter { print(\"in\"); }"), 1);
+        assert_eq!(tests("var $n = 1; on enter { print(\"in\"); }"), 2);
+    }
+
+    #[test]
     fn objects_shown_by_areas() {
         // Objects shown by an area's handlers are set up in every room
         // logic that may run them: on entering the area, or leaving it by
