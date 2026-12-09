@@ -67,6 +67,11 @@ const VARS: &[RangeInclusive<u8>] = &[32..=199, 206..=255];
 /// uses, a margin above them, and f200 to f202, which the backend uses.
 const FLAGS: &[RangeInclusive<u8>] = &[32..=199, 203..=255];
 
+/// The number of the room's picture: the one chosen so far while the room
+/// is being prepared, and then the one on the screen. It is saved with the
+/// game, like every variable.
+pub const PICTURE_VAR: u8 = 200;
+
 /// The message shown when a program divides by zero.
 pub const DIVISION_BY_ZERO: &str = "Questive runtime error: division by zero.";
 
@@ -280,6 +285,11 @@ pub struct Code<'a> {
     /// The objects shown by this logic's code, by index into the game's
     /// objects, which its room sets up when it is entered.
     shown: BTreeSet<usize>,
+    /// The number of each of the game's pictures that is used.
+    pictures: &'a [Option<u8>],
+    /// Whether the code is a room's `on draw`, where assigning `picture`
+    /// only chooses the picture the room will be shown with.
+    drawing: bool,
     /// Whether a local binding in scope did not fit. No code is output
     /// after an error, so the statements that could use it, up to the end
     /// of its block, are only checked, which avoids errors caused by the
@@ -313,10 +323,26 @@ impl<'a> Code<'a> {
             owner: room.map(Owner::Room),
             locals,
             shown: BTreeSet::new(),
+            pictures: &[],
+            drawing: false,
             out_of_storage: false,
             messages,
             diagnostics,
         }
+    }
+
+    /// Gives the numbers of the game's pictures, for picture assignments.
+    pub fn with_pictures(mut self, pictures: &'a [Option<u8>]) -> Self {
+        self.pictures = pictures;
+        self
+    }
+
+    /// Generates a room's `on draw`, in which picture assignments only
+    /// choose the picture the room is shown with.
+    pub fn draw(&mut self, stmts: &[Stmt], out: &mut Vec<Instr>) {
+        self.drawing = true;
+        self.stmts(stmts, out);
+        self.drawing = false;
     }
 
     /// Initializes `bindings`, which are the global bindings in the main
@@ -436,6 +462,28 @@ impl<'a> Code<'a> {
                 }
             }
             Stmt::Quit { .. } => out.push(Instr::Quit(1)),
+            Stmt::Picture { picture, .. } => {
+                let number = self.pictures[*picture].expect("an assigned picture is used");
+                if self.drawing {
+                    out.push(Instr::AssignN(PICTURE_VAR, number));
+                } else {
+                    // Drawing a picture takes the objects out of the
+                    // picture buffer and puts them back over the new
+                    // picture, and `show.pic` shows the whole scene at
+                    // once (`Picture` and `ShowPic` in Sierra's
+                    // `PICTURE.C`).
+                    out.push(Instr::If(
+                        Cond::Not(Box::new(Cond::EqualN(PICTURE_VAR, number))),
+                        vec![
+                            Instr::AssignN(PICTURE_VAR, number),
+                            Instr::LoadPic(PICTURE_VAR),
+                            Instr::DrawPic(PICTURE_VAR),
+                            Instr::DiscardPic(PICTURE_VAR),
+                            Instr::ShowPic,
+                        ],
+                    ));
+                }
+            }
             Stmt::Assign { var, op, value, .. } => {
                 let slot = self.slot(*var);
                 self.statement(|code, out| code.assign(slot, *op, value, out), out);
@@ -672,7 +720,8 @@ impl<'a> Code<'a> {
                 Stmt::Quit { .. }
                 | Stmt::Assign { .. }
                 | Stmt::Declare { .. }
-                | Stmt::Show { .. } => {}
+                | Stmt::Show { .. }
+                | Stmt::Picture { .. } => {}
             }
         }
     }

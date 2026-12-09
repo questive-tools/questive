@@ -12,7 +12,7 @@
 //! binding    = ( "var" | "let" ) VAR "=" expr ";"
 //! handler    = "on" IDENT block
 //! block      = "{" stmt* "}"
-//! stmt       = call | assign | if | binding | block
+//! stmt       = call | assign | property | if | binding | block
 //! call       = IDENT "(" [ expr ( "," expr )* ] ")" ";"
 //! assign     = VAR ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expr ";"
 //! if         = "if" expr block [ "else" ( if | block ) ]
@@ -454,7 +454,21 @@ impl<'a> Parser<'a> {
             }
         }
         let name = self.ident("a statement or `}`")?;
-        if self.peek().kind == TokenKind::Dot {
+        let next = self.peek();
+        if next.kind == TokenKind::Eq {
+            return Ok(Stmt::SetProperty(self.property(name)?));
+        }
+        if ASSIGNMENTS.iter().any(|(kind, _)| *kind == next.kind) {
+            return Err(
+                Diagnostic::error("a property can only be assigned with `=`")
+                    .with_span(next.span)
+                    .with_note(format!(
+                        "`{}` has no sigil, so it names a property, not a variable",
+                        name.name
+                    )),
+            );
+        }
+        if next.kind == TokenKind::Dot {
             self.bump();
             let method = self.ident("a method name")?;
             let (args, close) = self.args()?;
@@ -964,6 +978,33 @@ mod tests {
         assert_eq!(op_span, Span::new(18, 19));
         assert_eq!(lhs.span(), Span::new(9, 17));
         assert_eq!(rhs.span(), Span::new(20, 23));
+    }
+
+    #[test]
+    fn property_assignments() {
+        let text = "room r { on draw { picture = dark; if $a { picture = lit; } } }";
+        let program = parse_text(text).unwrap();
+        let Item::Room(room) = &program.items[0] else {
+            panic!("expected a room");
+        };
+        let handler = &room.handlers[0];
+        assert_eq!(handler.event.name, "draw");
+        let Stmt::SetProperty(property) = &handler.body[0] else {
+            panic!("expected a property assignment");
+        };
+        assert_eq!(property.name, ident("picture", 19));
+        assert_eq!(show(&property.value), "dark");
+        let Stmt::If(chain) = &handler.body[1] else {
+            panic!("expected an `if`");
+        };
+        assert!(matches!(chain.branches[0].body[..], [Stmt::SetProperty(_)]));
+
+        let (message, at) = error_at("room r { on enter { picture += 1; } }");
+        assert_eq!(message, "a property can only be assigned with `=`");
+        assert_eq!(at, "+=");
+        let (message, at) = error_at("room r { on enter { picture = dark } }");
+        assert_eq!(message, "expected `;`, found `}`");
+        assert_eq!(at, "}");
     }
 
     #[test]

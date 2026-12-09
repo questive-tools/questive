@@ -50,6 +50,7 @@ pub struct FoldedArea {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoldedRoom {
     pub bindings: Vec<Binding>,
+    pub on_draw: Vec<Stmt>,
     pub on_enter: Vec<Stmt>,
     /// The room's local bindings, unchanged.
     pub locals: Vec<Local>,
@@ -64,6 +65,7 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
         globals: Vec::new(),
         areas: Vec::new(),
         room: Vec::new(),
+        room_bindings: Vec::new(),
         locals: Vec::new(),
         immutable: Vec::new(),
         diagnostics: Vec::new(),
@@ -109,6 +111,11 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
         .iter()
         .map(|room| {
             folder.room.clear();
+            folder.room_bindings = room
+                .bindings
+                .iter()
+                .map(|binding| (binding.name.clone(), binding.span))
+                .collect();
             folder.enter(&room.locals);
             let bindings = room
                 .bindings
@@ -119,9 +126,15 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
                     binding
                 })
                 .collect();
+            // `on draw` runs before the room's bindings are initialized, so
+            // it can only use those whose values are known: anywhere in it,
+            // even where folding skips an operand that is never evaluated.
+            folder.draw_uses(&room.on_draw);
+            let on_draw = folder.stmts(&room.on_draw);
             let on_enter = folder.stmts(&room.on_enter);
             FoldedRoom {
                 bindings,
+                on_draw,
                 on_enter,
                 locals: room.locals.clone(),
             }
@@ -153,6 +166,8 @@ struct Folder {
     areas: Vec<Vec<Option<Value>>>,
     /// The same for the bindings of the room being folded.
     room: Vec<Option<Value>>,
+    /// The name and declaration of each of those bindings.
+    room_bindings: Vec<(String, Span)>,
     /// The same for the local bindings of the room or area being folded,
     /// set as their declarations are folded, which is before any use.
     locals: Vec<Option<Value>>,
@@ -198,7 +213,7 @@ impl Folder {
 
     fn stmt(&mut self, stmt: &Stmt) -> Stmt {
         match stmt {
-            Stmt::Print { .. } | Stmt::Quit { .. } => stmt.clone(),
+            Stmt::Print { .. } | Stmt::Quit { .. } | Stmt::Picture { .. } => stmt.clone(),
             Stmt::Assign {
                 var,
                 op,
@@ -253,6 +268,78 @@ impl Folder {
                 span: *span,
             },
         }
+    }
+
+    /// Reports every use in `stmts`, a room's `on draw`, of a room binding
+    /// that needs initializing, which happens after `on draw` runs. Every
+    /// use is reported, including those in operands that are never
+    /// evaluated, as the rule is about what `on draw` can name.
+    fn draw_uses(&mut self, stmts: &[Stmt]) {
+        for stmt in stmts {
+            match stmt {
+                Stmt::Assign {
+                    var, value, span, ..
+                } => {
+                    self.draw_use(*var, *span);
+                    self.draw_expr_uses(value);
+                }
+                Stmt::If {
+                    branches,
+                    otherwise,
+                } => {
+                    for branch in branches {
+                        self.draw_expr_uses(&branch.condition);
+                        self.draw_uses(&branch.body);
+                    }
+                    self.draw_uses(otherwise);
+                }
+                Stmt::Declare { value, .. } => self.draw_expr_uses(value),
+                Stmt::Block { body } => self.draw_uses(body),
+                Stmt::Show { x, y, .. } => {
+                    self.draw_expr_uses(x);
+                    self.draw_expr_uses(y);
+                }
+                Stmt::Print { .. } | Stmt::Quit { .. } | Stmt::Picture { .. } => {}
+            }
+        }
+    }
+
+    fn draw_expr_uses(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Var { var, span } => self.draw_use(*var, *span),
+            Expr::Not { operand, .. } => self.draw_expr_uses(operand),
+            Expr::Binary { lhs, rhs, .. } => {
+                self.draw_expr_uses(lhs);
+                self.draw_expr_uses(rhs);
+            }
+            Expr::Int { .. } | Expr::Bool { .. } => {}
+        }
+    }
+
+    /// Reports a use, at `span`, of `var` in `on draw` if it is a room
+    /// binding that needs initializing.
+    fn draw_use(&mut self, var: Var, span: Span) {
+        if let Var::Room(index) = var
+            && self.room[index].is_none()
+        {
+            self.uninitialized(index, span);
+        }
+    }
+
+    /// Reports a use, at `span`, of the room binding at `index` in `on
+    /// draw`, which runs before it is initialized.
+    fn uninitialized(&mut self, index: usize, span: Span) {
+        let (name, declared) = &self.room_bindings[index];
+        self.diagnostics.push(
+            Diagnostic::error(format!("`{name}` cannot be used in `on draw`"))
+                .with_span(span)
+                .with_note_at(*declared, "it is a binding of the room, declared here")
+                .with_note(
+                    "`on draw` runs before the room's bindings are initialized, so it can only \
+                     use those that are `let` bindings with values known when the game is \
+                     compiled",
+                ),
+        );
     }
 
     /// Folds a coordinate given to `show`, which must be known.
@@ -521,6 +608,46 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn on_draw_cannot_use_room_bindings_that_need_initializing() {
+        let found = errors(
+            "",
+            "var $v = 1; let $k = 2; let $r = $v; \
+             on draw { if $v == 1 {} if $k == 2 {} if $r == 0 {} $v = 3; } \
+             on enter { $v = $r + $k; }",
+        );
+        let at: Vec<(&str, &str)> = found
+            .iter()
+            .map(|(message, at, _, _)| (message.as_str(), at.as_str()))
+            .collect();
+        assert_eq!(
+            at,
+            [
+                ("`$v` cannot be used in `on draw`", "$v"),
+                ("`$r` cannot be used in `on draw`", "$r"),
+                ("`$v` cannot be used in `on draw`", "$v"),
+            ]
+        );
+        assert_eq!(found[0].3[0], "it is a binding of the room, declared here");
+        // Even where `&&` and `||` would skip them.
+        let found = errors(
+            "",
+            "var $v = 1; let $k = true; \
+             on draw { if false && $v == 1 {} if $k || $v == 2 {} }",
+        );
+        let at: Vec<&str> = found.iter().map(|(_, at, _, _)| at.as_str()).collect();
+        assert_eq!(at, ["$v", "$v"]);
+        // A skipped division by zero is still not an error.
+        let (_, result) = folded("", "let $k = 0; on draw { if false && 1 / $k == 1 {} }");
+        assert!(result.is_ok());
+        // Area and global bindings, and the room's known `let`s, can be used.
+        let (_, result) = folded(
+            "var $g = 1; area a { var $n = 2; room s { on draw { $n = $g; } } }",
+            "let $k = 2; on draw { var $x = $k; }",
+        );
+        assert!(result.is_ok());
     }
 
     #[test]
