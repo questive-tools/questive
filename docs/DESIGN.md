@@ -59,7 +59,7 @@ Questive source files use UTF-8; invalid UTF-8 is a source-located compilation e
 
 The frontend and engine-independent semantic representation retain strings as Unicode text; target-native encoding belongs to target-specific lowering or serialization.
 
-M1 supports printable ASCII (U+0020 through U+007E) in emitted message strings, except that the AGI 2 target rejects `%` (see [Percent signs on AGI 2](#percent-signs-on-agi-2)). Characters outside the supported repertoire must produce source-located compilation errors rather than silent substitution, transliteration, or truncation. This is a limitation of the initial implementation, not a permanent restriction on Questive strings. This output repertoire is not the same as the set of characters expressible in M1 source string literals. Double quotes delimit string literals and cannot appear in their contents yet. M1 reserves backslash for future escape syntax: a backslash inside a string literal is a source-located error, not an ordinary literal character. String escape syntax and additional control characters remain open decisions.
+M1 supports printable ASCII (U+0020 through U+007E) in emitted message strings, except that the AGI 2 target rejects `%` (see [Percent signs on AGI 2](#percent-signs-on-agi-2)). Characters outside the supported repertoire must produce source-located compilation errors rather than silent substitution, transliteration, or truncation. This is a limitation of the initial implementation, not a permanent restriction on Questive strings. This output repertoire is not the same as the set of characters expressible in M1 source string literals. Double quotes delimit string literals and cannot appear in their contents yet. M1 reserved backslash for future escape syntax. Since #52, a string literal can show the values of bindings, and `\$` and `\\` write a dollar sign and a backslash; any other backslash is still a source-located error (see [String interpolation](#string-interpolation)). Other escapes, including one for a double quote, and additional control characters remain open decisions.
 
 Extended native character mapping (including CP437), interpreter/display-context compatibility testing, and distinct diagnostics for unrepresentable characters versus potentially unreliable rendering are post-MVP work tracked in #9.
 
@@ -374,12 +374,43 @@ Exact initialization ordering relative to other world and area initialization, a
 
 Accepted for M1 (#2), as the only new language features needed for a minimal game:
 
-- `print(text)` displays `text` in a message window and waits for the player to dismiss it. In M1, the argument must be a string literal.
+- `print(text)` displays `text` in a message window and waits for the player to dismiss it. In M1, the argument must be a string literal. Since #52, the literal can show the values of bindings (see [String interpolation](#string-interpolation)).
 - `quit()` ends the game immediately, without asking for confirmation.
 
-Built-ins use ordinary function call syntax. A call used as a statement ends with a semicolon. Operations on an object are methods instead, as in `crab.show(104, 128);` (see [Decorative animated objects](#decorative-animated-objects)). Like other functions, built-in names have no sigil. Still open: whether built-in names are reserved or are predefined library symbols that can be shadowed, string literal escapes, and non-literal or formatted text.
+Built-ins use ordinary function call syntax. A call used as a statement ends with a semicolon. Operations on an object are methods instead, as in `crab.show(104, 128);` (see [Decorative animated objects](#decorative-animated-objects)). Like other functions, built-in names have no sigil. Still open: whether built-in names are reserved or are predefined library symbols that can be shadowed, string literal escapes other than those of [String interpolation](#string-interpolation), and text that is not a string literal, or is formatted in other ways.
 
-A string literal denotes literal text, not an interpreter format string. For example, `print("The variable is called %v42.");` must display the characters `%v42`, not interpolate AGI variable 42. The backend must escape interpreter-specific formatting where supported, or emit a source-located compilation error for text it cannot preserve. Ordinary percent signs are literal text too, including an unrecognized formatting sequence or a trailing percent sign.
+A string literal denotes literal text, not an interpreter format string, apart from its interpolations (see [String interpolation](#string-interpolation)). For example, `print("The variable is called %v42.");` must display the characters `%v42`, not interpolate AGI variable 42. The backend must escape interpreter-specific formatting where supported, or emit a source-located compilation error for text it cannot preserve. Ordinary percent signs are literal text too, including an unrecognized formatting sequence or a trailing percent sign.
+
+### String interpolation
+
+Accepted for #52, before M7, as the [investigation](research/agi-interpolation.md) recommends: a string literal can show the values of bindings, as in Perl. It is part of the syntax of every string literal, and each place a string literal is used says whether it may interpolate: the text of `print` may, and a resource's `file` path may not.
+
+```text
+var $dollars = 10;
+var $visits = 4;
+let $rich = $dollars > 5;
+print("You have $dollars dollars.");    // You have 10 dollars.
+print("Your ${visits}th visit.");       // Your 4th visit.
+print("Rich: $rich. It costs \$5.");    // Rich: true. It costs $5.
+```
+
+**Syntax.**
+
+- In a string literal, `$` followed by an ASCII letter or `_` starts an interpolation. Its name is every ASCII letter, digit and `_` that follows, as for a binding in an expression, so `"$dollars."` interpolates `$dollars` and `"$dollars_2"` interpolates `$dollars_2`.
+- `${name}` delimits the name explicitly, for text that would otherwise continue it, as in `"${count}th"`. The braces hold exactly a name, without `$` or spaces.
+- `\$` is a dollar sign and `\\` a backslash. Any other backslash is a source-located error, reserved for future escapes.
+- Any other `$` is a source-located error: one followed by a digit, a space, punctuation, the closing quote or a `{` that does not start `${name}`. The error suggests `\$`. So `"It costs $5."` is an error, and every `$` in a string is either an interpolation or written `\$`, leaving `$` followed by a digit free for a later meaning.
+
+**Meaning.**
+
+- An interpolated name is resolved exactly as the same binding used in an expression at that point: the same lexical scope, shadowing, declaration before use and area rules, with the same source-located errors, located at the name in the string.
+- An integer is shown in decimal, with no padding and no sign. A boolean is shown as `true` or `false`.
+- The value shown is the binding's value when the text is displayed. A `let` whose value is worked out at run time shows the value it was given when it was initialized; its initializer is not worked out again. Whether a value known when the game is compiled is substituted then is the target's business, as it cannot be observed.
+- A string with no interpolations and no escapes means what it did before.
+
+**Not part of this.** Expressions in strings, such as `"${score + 1}"`, string values and bindings, concatenation, padding and other number formats, a `%`-style format syntax and localization are separate design topics. A literal `%` is still rejected by the AGI 2 target (see [Percent signs on AGI 2](#percent-signs-on-agi-2)).
+
+**AGI 2.** A value known when the game is compiled becomes text in the message. An integer binding becomes the interpreter's `%vN`. A boolean binding is copied into one of the interpreter's strings, `s1` to `s11`, with `set.string` just before the `print`, and becomes `%sN`; a binding used more than once in a message is copied once. So a message can show at most 11 different booleans whose values are not known when the game is compiled; more is a source-located error. A digit or `|` that follows a `%vN` or `%sN` in the finished message, from any segment, is written with a `\` before it, which the interpreter would otherwise read as part of the sequence. A message that could show more than 570 characters, counting an unknown integer as 3 and an unknown boolean as 5, is a source-located error, with or without interpolations: the original interpreter's formatter can write past its buffer beyond that, and stops. This was checked on 2.936 and ScummVM; the details are in [the investigation](research/agi-interpolation.md).
 
 ### Leaving a game
 
@@ -401,7 +432,7 @@ Later work, not required for M1: whether some `%` sequences are safe on 2.936 (#
 
 Literal text semantics do not imply control over interpreter word wrapping, spacing at wrap boundaries, or message-window layout. Diagnosing text that cannot fit a target message window remains an open implementation item, not a comprehensive M1 layout-validation requirement.
 
-Questive string escape syntax and explicit interpolation remain separate open decisions; neither is required by this clarification.
+Interpolations and the `\$` and `\\` escapes are described in [String interpolation](#string-interpolation). They do not change this rule: a `%` written in a string is still rejected by the AGI 2 target, and the values the target substitutes are digits and letters.
 
 The smallest complete game:
 
@@ -513,7 +544,7 @@ object ego {
 **Files.**
 
 - The `file` path is resolved relative to the directory of the source file containing the declaration, not the current directory or the file passed to `qvc`. A project therefore builds the same way wherever `qvc` is run from, and paths keep working once imports place declarations in other files.
-- Paths use `/` as the separator on every platform. Backslashes are already rejected in string literals. `..` components are allowed, so `art/beach.agp` and `../art/beach.agp` are both valid.
+- Paths use `/` as the separator on every platform. A path cannot contain a backslash, written `\\`, or an interpolation: either is a source-located error, as a path is fixed when the game is compiled (see [String interpolation](#string-interpolation)). `..` components are allowed, so `art/beach.agp` and `../art/beach.agp` are both valid.
 - Whether a path is relative is decided by these rules on every host, not by the host's own path rules. An empty path is an error, and so is any path that is not plainly relative: a rooted path (`/art/beach.agp`), a path with a Windows drive prefix, whether absolute (`C:/art/beach.agp`) or drive-relative (`C:beach.agp`), and a UNC-style path (`//server/share/beach.agp`). A name later in the path that starts like a drive prefix (`art/C:beach.agp`) is an error too, so no part of a path can change drives when it is joined on Windows. The tests include these cases and run on every CI platform.
 - A file that is missing or cannot be read is a source-located error at the path's string literal.
 
