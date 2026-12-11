@@ -17,11 +17,12 @@ use std::io;
 
 use crate::ast::{
     self, AreaDecl, Call, Expr, Ident, Item, MethodCall, ObjectDecl, Program, Property,
-    ResourceDecl, RoomDecl,
+    ResourceDecl, RoomDecl, StrPart,
 };
 use crate::diagnostic::Diagnostic;
 use crate::game::{
-    Area, Branch, Coordinate, Direction, Exit, Game, Object, Position, Resource, Room, Stmt, Type,
+    Area, Branch, Coordinate, Direction, Exit, Game, Object, Position, Resource, Room, Segment,
+    Stmt, Text, Type,
 };
 use crate::source::Span;
 use scope::Scope;
@@ -790,7 +791,7 @@ fn resource(
         );
         return resource;
     };
-    let Expr::Str { value, span } = &file.value else {
+    let Expr::Str { parts, span } = &file.value else {
         diagnostics.push(
             Diagnostic::error("`file` must be a string literal")
                 .with_span(file.value.span())
@@ -798,6 +799,14 @@ fn resource(
         );
         return resource;
     };
+    let value = match path_text(parts) {
+        Ok(value) => value,
+        Err(diagnostic) => {
+            diagnostics.push(diagnostic);
+            return resource;
+        }
+    };
+    let value = &value;
     resource.path = value.clone();
     resource.path_span = *span;
     if let Some(diagnostic) = path_problem(value) {
@@ -816,8 +825,39 @@ fn resource(
     resource
 }
 
+/// The text of a resource path, which is fixed when the game is compiled,
+/// so it cannot interpolate a binding, and uses `/` as the separator, so it
+/// cannot contain a backslash.
+fn path_text(parts: &[StrPart]) -> Result<String, Diagnostic> {
+    let mut path = String::new();
+    for part in parts {
+        match part {
+            StrPart::Var(name) => {
+                return Err(
+                    Diagnostic::error("a resource path cannot interpolate a binding")
+                        .with_span(name.span)
+                        .with_note("the path is fixed when the game is compiled")
+                        .with_note("write `\\$` for a dollar sign"),
+                );
+            }
+            StrPart::Text(written) => {
+                if let Some(index) = written.text.find('\\') {
+                    let at = written.text[..index].chars().count();
+                    return Err(
+                        Diagnostic::error("a resource path cannot contain a backslash")
+                            .with_span(written.spans[at])
+                            .with_note("paths use `/` as the separator on every platform"),
+                    );
+                }
+                path.push_str(&written.text);
+            }
+        }
+    }
+    Ok(path)
+}
+
 /// Reports a resource path that is not a plain relative path, judged the
-/// same way on every host. Backslashes cannot occur: string literals reject
+/// same way on every host. Backslashes cannot occur: [`path_text`] rejects
 /// them. A drive prefix is rejected in any component, not only the first,
 /// so that no component can redirect the path when it is joined on Windows.
 fn path_problem(path: &str) -> Option<Diagnostic> {
@@ -879,7 +919,7 @@ fn statement<'a>(
             let (local, value) = scope.local(binding, diagnostics)?;
             Some(Stmt::Declare { local, value })
         }
-        ast::Stmt::Call(call) => call_statement(call, world, diagnostics),
+        ast::Stmt::Call(call) => call_statement(call, scope, world, diagnostics),
         ast::Stmt::SetProperty(property) => property_statement(property, world, diagnostics),
         ast::Stmt::Method(call) => method_statement(call, scope, world, diagnostics),
         ast::Stmt::Assign(assign) => {
@@ -967,7 +1007,12 @@ fn property_statement(
 }
 
 /// Checks a call to a built-in function and converts it to a statement.
-fn call_statement(call: &Call, world: &World, diagnostics: &mut Vec<Diagnostic>) -> Option<Stmt> {
+fn call_statement(
+    call: &Call,
+    scope: &Scope,
+    world: &World,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Stmt> {
     let name = call.callee.name.as_str();
     if world.drawing && matches!(name, "print" | "quit") {
         let instead = if name == "print" {
@@ -1003,10 +1048,26 @@ fn call_statement(call: &Call, world: &World, diagnostics: &mut Vec<Diagnostic>)
         return None;
     }
     match (name, call.args.first()) {
-        ("print", Some(Expr::Str { value, span })) => Some(Stmt::Print {
-            text: value.clone(),
-            span: *span,
-        }),
+        ("print", Some(Expr::Str { parts, span })) => {
+            let mut ok = true;
+            let segments = parts
+                .iter()
+                .filter_map(|part| match part {
+                    StrPart::Text(written) => Some(Segment::Written(written.clone())),
+                    StrPart::Var(name) => {
+                        let value = scope.interpolation(name, diagnostics);
+                        ok &= value.is_some();
+                        value.map(|(value, ty)| Segment::Value { value, ty })
+                    }
+                })
+                .collect();
+            ok.then_some(Stmt::Print {
+                text: Text {
+                    segments,
+                    span: *span,
+                },
+            })
+        }
         ("print", Some(other)) => {
             diagnostics.push(
                 Diagnostic::error("`print` requires a string literal")
@@ -1151,7 +1212,8 @@ mod tests {
         assert_eq!(room.name, "hello");
         assert!(matches!(
             room.on_enter.as_slice(),
-            [Stmt::Print { text, .. }, Stmt::Quit { .. }] if text == "Hello, World!"
+            [Stmt::Print { text }, Stmt::Quit { .. }]
+                if text.written().as_deref() == Some("Hello, World!")
         ));
     }
 
@@ -1906,6 +1968,138 @@ mod tests {
     }
 
     #[test]
+    fn interpolations_are_resolved_like_expressions() {
+        let cases = [
+            (game("", r#"on enter { print("a $a b"); }"#), "$a", vec![]),
+            (
+                game("", r#"on enter { print("${a}th"); } var $a = 1;"#),
+                "${a}",
+                vec![
+                    "`$a` is declared later, here",
+                    "a variable can only be used after its declaration",
+                ],
+            ),
+            (
+                format!(
+                    "{} room s {{ var $a = 1; }}",
+                    game("", r#"on enter { print("$a"); }"#)
+                ),
+                "$a",
+                vec![
+                    "a variable `$a` is declared in room `s`",
+                    "a room variable can only be used in its own room",
+                ],
+            ),
+            (
+                format!(
+                    "{} area x {{ var $a = 1; room s {{}} }}",
+                    game("", r#"on enter { print("$a"); }"#)
+                ),
+                "$a",
+                vec![
+                    "a variable `$a` is declared in area `x`",
+                    "an area variable can only be used in its area, and in the rooms and areas \
+                     declared in it",
+                ],
+            ),
+            (
+                game("", r#"on enter { { let $a = 1; } print("$a"); }"#),
+                "$a",
+                vec![
+                    "`$a` is declared in a block here",
+                    "a variable declared in a block can only be used inside it",
+                ],
+            ),
+        ];
+        for (text, at, notes) in &cases {
+            assert_eq!(
+                explain(text),
+                [(
+                    format!(
+                        "cannot find variable `{}`",
+                        at.trim_matches(['{', '}']).replace("${", "$")
+                    ),
+                    *at,
+                    notes.iter().map(|n| n.to_string()).collect()
+                )],
+                "{text}"
+            );
+        }
+        // Each unknown name is reported, and the statement is dropped.
+        assert_eq!(
+            messages(&game("", r#"on enter { print("$a $b"); }"#)),
+            ["cannot find variable `$a`", "cannot find variable `$b`"]
+        );
+        // Integers and booleans can be interpolated, a shadowing binding is
+        // the one shown, and `\$` and `\\` are text.
+        let game = check_text(&game(
+            "var $n = 1; let $t = true;",
+            r#"on enter { var $n = false; print("$n ${t} \$n \\"); }"#,
+        ))
+        .unwrap();
+        let [Stmt::Declare { .. }, Stmt::Print { text }] = &game.rooms[0].on_enter[..] else {
+            panic!("expected a declaration and a print");
+        };
+        let segments: Vec<_> = text
+            .segments
+            .iter()
+            .map(|segment| match segment {
+                Segment::Written(written) => format!("{:?}", written.text),
+                Segment::Value { value, ty } => format!("{value:?} {ty:?}"),
+            })
+            .collect();
+        assert_eq!(segments.len(), 4, "{segments:?}");
+        assert!(segments[0].contains("Local(0)") && segments[0].ends_with("Bool"));
+        assert_eq!(segments[1], "\" \"");
+        assert!(segments[2].contains("Global(1)") && segments[2].ends_with("Bool"));
+        assert_eq!(segments[3], "\" $n \\\\\"");
+    }
+
+    #[test]
+    fn interpolations_in_on_draw_are_not_resolved() {
+        // `print` cannot be used in `on draw`, so its text is not checked.
+        assert_eq!(
+            messages(&game("", r#"on draw { print("$nope"); }"#)),
+            ["`print` cannot be used in `on draw`"]
+        );
+    }
+
+    #[test]
+    fn resource_paths_cannot_interpolate_or_contain_backslashes() {
+        assert_eq!(
+            explain(&game(
+                r#"picture p { file = "art/$name.agp"; }"#,
+                "picture = p;"
+            )),
+            [(
+                "a resource path cannot interpolate a binding".to_string(),
+                "$name",
+                vec![
+                    "the path is fixed when the game is compiled".to_string(),
+                    "write `\\$` for a dollar sign".to_string()
+                ]
+            )]
+        );
+        assert_eq!(
+            explain(&game(
+                r#"picture p { file = "art\\p.agp"; }"#,
+                "picture = p;"
+            )),
+            [(
+                "a resource path cannot contain a backslash".to_string(),
+                r"\\",
+                vec!["paths use `/` as the separator on every platform".to_string()]
+            )]
+        );
+        // An escaped dollar sign is part of the path.
+        let (_, diagnostics) = check_files(
+            "object ego { location = r; } room r { picture = p; } picture p { file = \"p\\$.agp\"; }",
+            &[("p$.agp", b"picture data")],
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    }
+
+    #[test]
     fn many_bindings() {
         // Each binding uses the one before it, and each room declares the
         // same names, so slow lookups would show.
@@ -2048,7 +2242,9 @@ mod tests {
             panic!("unexpected block: {body:?}");
         };
         assert!(empty.is_empty());
-        assert!(matches!(&print[..], [Stmt::Print { text, .. }] if text == "a"));
+        assert!(
+            matches!(&print[..], [Stmt::Print { text }] if text.written().as_deref() == Some("a"))
+        );
         assert!(matches!(
             &branches[0].body[..],
             [Stmt::Block { body }] if matches!(body[..], [Stmt::Quit { .. }])

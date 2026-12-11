@@ -52,11 +52,11 @@ use std::ops::RangeInclusive;
 
 use crate::diagnostic::Diagnostic;
 use crate::fold::Folded;
-use crate::game::{BinaryOp, Binding, Branch, Expr, Game, Local, Stmt, Type, Var};
+use crate::game::{BinaryOp, Binding, Branch, Expr, Game, Local, Segment, Stmt, Text, Type, Var};
 use crate::source::Span;
 
 use super::logic::{Cond, Instr};
-use super::lower::{Messages, check_repertoire, escape};
+use super::lower::{FORMAT_STRINGS, Messages, Piece, check_text, encode, escape};
 
 /// The variables Questive may use: all but v0 to v26, which the
 /// interpreter uses, a margin above them, and v200 to v205, which the
@@ -451,16 +451,7 @@ impl<'a> Code<'a> {
 
     fn stmt(&mut self, stmt: &Stmt, out: &mut Vec<Instr>) {
         match stmt {
-            Stmt::Print { text, span } => {
-                let errors = check_repertoire(text, *span);
-                if !errors.is_empty() {
-                    self.diagnostics.extend(errors);
-                    return;
-                }
-                if let Some(number) = self.message(escape(text), *span) {
-                    out.push(Instr::Print(number));
-                }
-            }
+            Stmt::Print { text } => self.print(text, out),
             Stmt::Quit { .. } => out.push(Instr::Quit(1)),
             Stmt::Picture { picture, .. } => {
                 let number = self.pictures[*picture].expect("an assigned picture is used");
@@ -699,14 +690,71 @@ impl<'a> Code<'a> {
         Some(())
     }
 
+    /// `print(text)`. A boolean whose value is not known is copied into one
+    /// of the [`FORMAT_STRINGS`] first, as `true` or `false`, once however
+    /// often the message shows it.
+    fn print(&mut self, text: &Text, out: &mut Vec<Instr>) {
+        let errors = check_text(text);
+        if !errors.is_empty() {
+            self.diagnostics.extend(errors);
+            return;
+        }
+        let mut strings: Vec<(Var, u8)> = Vec::new();
+        let mut setup = Vec::new();
+        let mut pieces = Vec::new();
+        for segment in &text.segments {
+            let piece = match segment {
+                Segment::Written(written) => Piece::Text(written.text.clone()),
+                Segment::Value { value, .. } => match value {
+                    Expr::Int { digits, .. } => Piece::Text(digits.clone()),
+                    Expr::Bool { value, .. } => Piece::Text(value.to_string()),
+                    Expr::Var { var, .. } => match self.slot(*var) {
+                        Slot::Var(n) => Piece::Var(n),
+                        Slot::Flag(flag) => {
+                            if let Some(&(_, string)) = strings.iter().find(|(v, _)| v == var) {
+                                Piece::Str(string)
+                            } else {
+                                let string = FORMAT_STRINGS
+                                    .clone()
+                                    .nth(strings.len())
+                                    .expect("check_text limits the booleans");
+                                strings.push((*var, string));
+                                let Some(yes) = self.message(b"true".to_vec(), text.span) else {
+                                    return;
+                                };
+                                let Some(no) = self.message(b"false".to_vec(), text.span) else {
+                                    return;
+                                };
+                                setup.extend([
+                                    Instr::SetString(string, no),
+                                    Instr::If(
+                                        Cond::IsSet(flag),
+                                        vec![Instr::SetString(string, yes)],
+                                    ),
+                                ]);
+                                Piece::Str(string)
+                            }
+                        }
+                    },
+                    Expr::Not { .. } | Expr::Binary { .. } => {
+                        unreachable!("an interpolation is a binding")
+                    }
+                },
+            };
+            pieces.push(piece);
+        }
+        if let Some(number) = self.message(encode(&pieces), text.span) {
+            out.extend(setup);
+            out.push(Instr::Print(number));
+        }
+    }
+
     /// Checks that the messages of statements that generate no code could
     /// be displayed, as for statements that do, without numbering them.
     fn check_messages(&mut self, stmts: &[Stmt]) {
         for stmt in stmts {
             match stmt {
-                Stmt::Print { text, span } => {
-                    self.diagnostics.extend(check_repertoire(text, *span));
-                }
+                Stmt::Print { text } => self.diagnostics.extend(check_text(text)),
                 Stmt::If {
                     branches,
                     otherwise,

@@ -160,11 +160,43 @@ pub struct MethodCall {
     pub span: Span,
 }
 
+/// Text written in a string literal, with its escapes replaced by the
+/// characters they stand for.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Written {
+    pub text: String,
+    /// Where each character of `text` comes from, in order: an escape's
+    /// covers both its characters.
+    pub spans: Vec<Span>,
+}
+
+impl Written {
+    /// Text written without escapes, starting at byte offset `start`.
+    pub fn plain(text: &str, start: usize) -> Self {
+        Written {
+            text: text.to_string(),
+            spans: text
+                .char_indices()
+                .map(|(i, c)| Span::new(start + i, start + i + c.len_utf8()))
+                .collect(),
+        }
+    }
+}
+
+/// A part of a string literal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StrPart {
+    Text(Written),
+    /// `$name` or `${name}`: the binding's name, with its `$`, and the
+    /// interpolation's span, including any braces.
+    Var(Ident),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Expr {
-    /// A string literal, without its quotes.
+    /// A string literal: its text and interpolations, in order.
     Str {
-        value: String,
+        parts: Vec<StrPart>,
         span: Span,
     },
     /// An integer literal, kept as its decimal digits: the language has no

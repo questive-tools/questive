@@ -6,9 +6,12 @@
 //! variable is `$` immediately followed by an identifier. Integer
 //! literals are decimal digits with no sign, and only `0` itself may start
 //! with `0`; a literal may not run into a following identifier. String
-//! literals are delimited by double quotes, must end on the same line and may
-//! not contain a backslash, which is reserved for future escape syntax.
+//! literals are delimited by double quotes and must end on the same line. In
+//! a string literal, `\$` and `\\` are a dollar sign and a backslash, and
+//! `$name` and `${name}` interpolate a binding; [`string_parts`] splits a
+//! literal into its text and interpolations.
 
+use crate::ast::{Ident, StrPart, Written};
 use crate::diagnostic::Diagnostic;
 use crate::source::{SourceFile, Span};
 
@@ -229,20 +232,19 @@ pub fn lex(file: &SourceFile) -> Result<Vec<Token>, Diagnostic> {
 }
 
 /// Consumes the rest of a string literal that starts at `start` and returns
-/// the byte offset just past its closing quote.
+/// the byte offset just past its closing quote. A backslash and the
+/// character after it are skipped over: [`string_parts`] checks escapes.
 fn string_end(
     start: usize,
     chars: &mut impl Iterator<Item = (usize, char)>,
 ) -> Result<usize, Diagnostic> {
+    let mut escaped = false;
     for (i, c) in chars {
         match c {
-            '"' => return Ok(i + 1),
-            '\\' => {
-                return Err(Diagnostic::error("backslash in string literal")
-                    .with_span(Span::new(i, i + 1))
-                    .with_label("reserved for future escape syntax"));
-            }
             '\n' | '\r' => break,
+            _ if escaped => escaped = false,
+            '"' => return Ok(i + 1),
+            '\\' => escaped = true,
             _ => {}
         }
     }
@@ -250,6 +252,90 @@ fn string_end(
         .with_span(Span::new(start, start + 1))
         .with_label("string literal starts here")
         .with_note("string literals must end on the line where they start"))
+}
+
+/// Splits a string literal into its written text and interpolations.
+/// `text` is the source file's text, and `span` the literal, including its
+/// quotes, as the lexer found it.
+///
+/// `\$` is a dollar sign and `\\` a backslash; any other backslash is an
+/// error. `$` followed by an ASCII letter or `_` interpolates the binding
+/// named by every ASCII letter, digit and `_` that follows, and `${name}`
+/// interpolates `name`. Any other `$` is an error.
+pub fn string_parts(text: &str, span: Span) -> Result<Vec<StrPart>, Diagnostic> {
+    let body_start = span.start + 1;
+    let body = &text[body_start..span.end - 1];
+    let mut parts = Vec::new();
+    let mut written = Written::default();
+    let mut chars = body.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let at = body_start + i;
+        match c {
+            '\\' => {
+                let (_, escaped) = chars.next().expect("the lexer found the literal's end");
+                if !matches!(escaped, '$' | '\\') {
+                    return Err(unknown_escape(escaped, at));
+                }
+                written.text.push(escaped);
+                written.spans.push(Span::new(at, at + 2));
+            }
+            '$' => {
+                let braced = chars.next_if(|&(_, c)| c == '{').is_some();
+                let name_start = at + 1 + usize::from(braced);
+                let mut name_end = name_start;
+                if chars
+                    .peek()
+                    .is_some_and(|&(_, c)| c.is_ascii_alphabetic() || c == '_')
+                {
+                    while let Some((j, _)) =
+                        chars.next_if(|&(_, c)| c.is_ascii_alphanumeric() || c == '_')
+                    {
+                        name_end = body_start + j + 1;
+                    }
+                }
+                let closed = !braced || chars.next_if(|&(_, c)| c == '}').is_some();
+                if name_end == name_start || !closed {
+                    return Err(bad_interpolation(at, braced));
+                }
+                if !written.text.is_empty() {
+                    parts.push(StrPart::Text(std::mem::take(&mut written)));
+                }
+                parts.push(StrPart::Var(Ident {
+                    name: format!("${}", &text[name_start..name_end]),
+                    span: Span::new(at, name_end + usize::from(braced)),
+                }));
+            }
+            c => {
+                written.text.push(c);
+                written.spans.push(Span::new(at, at + c.len_utf8()));
+            }
+        }
+    }
+    if !written.text.is_empty() {
+        parts.push(StrPart::Text(written));
+    }
+    Ok(parts)
+}
+
+fn unknown_escape(escaped: char, at: usize) -> Diagnostic {
+    Diagnostic::error(format!("unknown escape `\\{escaped}` in string literal"))
+        .with_span(Span::new(at, at + 1 + escaped.len_utf8()))
+        .with_note("a string literal can use `\\$` for a dollar sign and `\\\\` for a backslash")
+}
+
+/// An error for a `$` at `at` that starts no interpolation.
+fn bad_interpolation(at: usize, braced: bool) -> Diagnostic {
+    if braced {
+        Diagnostic::error("expected a binding name and `}` after `${`")
+            .with_span(Span::new(at, at + 2))
+            .with_note("`${name}` holds exactly a name, without `$` or spaces")
+    } else {
+        Diagnostic::error("expected a binding name after `$` in string literal")
+            .with_span(Span::new(at, at + 1))
+            .with_note(
+                "`$` followed by a name shows the binding's value; write `\\$` for a dollar sign",
+            )
+    }
 }
 
 fn unexpected_character(c: char, start: usize) -> Diagnostic {
@@ -329,11 +415,131 @@ mod tests {
         assert_eq!(diagnostic.span, Some(Span::new(4, 5)));
     }
 
+    /// The parts of the string literal that is all of `text`.
+    fn parts(text: &str) -> Result<Vec<StrPart>, Diagnostic> {
+        string_parts(text, Span::new(0, text.len()))
+    }
+
+    fn written(text: &str, spans: &[(usize, usize)]) -> StrPart {
+        StrPart::Text(Written {
+            text: text.to_string(),
+            spans: spans.iter().map(|&(a, b)| Span::new(a, b)).collect(),
+        })
+    }
+
+    fn var(name: &str, start: usize, end: usize) -> StrPart {
+        StrPart::Var(crate::ast::Ident {
+            name: name.to_string(),
+            span: Span::new(start, end),
+        })
+    }
+
     #[test]
-    fn backslash_in_string_is_an_error() {
-        let diagnostic = error("\"a\\n\"");
-        assert_eq!(diagnostic.message, "backslash in string literal");
-        assert_eq!(diagnostic.span, Some(Span::new(2, 3)));
+    fn escapes_do_not_end_a_string() {
+        // `\"` is skipped by the lexer, and rejected by `string_parts`.
+        let tokens = kinds(r#""a\"b" "\\""#);
+        assert_eq!(tokens, [TokenKind::Str, TokenKind::Str, TokenKind::Eof]);
+        assert!(error(r#""a\"#).message.contains("unterminated"));
+    }
+
+    #[test]
+    fn string_escapes() {
+        assert_eq!(
+            parts(r#""a\$b\\""#).unwrap(),
+            [written("a$b\\", &[(1, 2), (2, 4), (4, 5), (5, 7)])]
+        );
+        // An escaped `$` followed by a name is text.
+        assert_eq!(
+            parts(r#""\$x""#).unwrap(),
+            [written("$x", &[(1, 3), (3, 4)])]
+        );
+        for (text, escape) in [
+            (r#""a\n""#, r"`\n`"),
+            (r#""\"""#, r#"`\"`"#),
+            (r#""\é""#, r"`\é`"),
+        ] {
+            let diagnostic = parts(text).unwrap_err();
+            assert_eq!(
+                diagnostic.message,
+                format!("unknown escape {escape} in string literal")
+            );
+            let start = text.find('\\').unwrap();
+            let end = text.len() - 1;
+            assert_eq!(diagnostic.span, Some(Span::new(start, end)), "{text}");
+        }
+        assert_eq!(parts(r#""""#).unwrap(), []);
+    }
+
+    #[test]
+    fn string_interpolations() {
+        assert_eq!(
+            parts(r#""You have $dollars_2 dollars.""#).unwrap(),
+            [
+                written(
+                    "You have ",
+                    &[
+                        (1, 2),
+                        (2, 3),
+                        (3, 4),
+                        (4, 5),
+                        (5, 6),
+                        (6, 7),
+                        (7, 8),
+                        (8, 9),
+                        (9, 10)
+                    ]
+                ),
+                var("$dollars_2", 10, 20),
+                written(
+                    " dollars.",
+                    &(20..29).map(|i| (i, i + 1)).collect::<Vec<_>>()
+                ),
+            ]
+        );
+        assert_eq!(
+            parts(r#""${n}th$a$b\\$c""#).unwrap(),
+            [
+                var("$n", 1, 5),
+                written("th", &[(5, 6), (6, 7)]),
+                var("$a", 7, 9),
+                var("$b", 9, 11),
+                written("\\", &[(11, 13)]),
+                var("$c", 13, 15),
+            ]
+        );
+    }
+
+    #[test]
+    fn bare_dollars_are_errors() {
+        for (text, at) in [
+            (r#""$5""#, 1),
+            (r#""costs $ 5""#, 7),
+            (r#""$""#, 1),
+            (r#""a$.""#, 2),
+            (r#""$$x""#, 1),
+        ] {
+            let diagnostic = parts(text).unwrap_err();
+            assert_eq!(
+                diagnostic.message, "expected a binding name after `$` in string literal",
+                "{text}"
+            );
+            assert_eq!(diagnostic.span, Some(Span::new(at, at + 1)), "{text}");
+        }
+        for text in [
+            r#""${}""#,
+            r#""${x""#,
+            r#""${ x}""#,
+            r#""${$x}""#,
+            r#""${x y}""#,
+            r#""${5}""#,
+        ] {
+            let diagnostic = parts(text).unwrap_err();
+            assert_eq!(
+                diagnostic.message, "expected a binding name and `}` after `${`",
+                "{text}"
+            );
+            assert_eq!(diagnostic.span, Some(Span::new(1, 3)), "{text}");
+        }
     }
 
     #[test]

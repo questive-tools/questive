@@ -402,11 +402,12 @@ fn lexical_errors_are_source_located() {
     assert_eq!(
         check_errors("backslash", text.as_bytes()),
         "\
-error: backslash in string literal
+error: unknown escape `\\n` in string literal
  --> game.qv:2:24
   |
 2 |     on enter { print(\"a\\n\"); }
-  |                        ^ reserved for future escape syntax
+  |                        ^^
+  = note: a string literal can use `\\$` for a dollar sign and `\\\\` for a backslash
 "
     );
 }

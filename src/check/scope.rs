@@ -372,6 +372,24 @@ impl<'a> Scope<'a> {
         Some(checked)
     }
 
+    /// Checks a binding interpolated in a string literal in a handler,
+    /// which is resolved as the same binding would be in an expression
+    /// there, and may be an integer or a boolean.
+    pub fn interpolation(
+        &self,
+        name: &Ident,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Option<(Expr, Type)> {
+        let (var, decl) = self.lookup(name, diagnostics)?;
+        Some((
+            Expr::Var {
+                var,
+                span: name.span,
+            },
+            decl.ty?,
+        ))
+    }
+
     /// Checks an assignment statement in a handler.
     pub fn assign(
         &self,
