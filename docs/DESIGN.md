@@ -185,10 +185,10 @@ Area reentry resets area bindings, not necessarily every world object associated
 
 Accepted for M6 (#74):
 
-- **Contents.** An area may contain `var` and `let` bindings, rooms, nested areas, and `on enter` and `on exit` handlers. Areas may appear at the top level and inside other areas. Objects, pictures and views stay top-level declarations: declaring them in an area is not supported yet. Area handlers follow the existing rules for handlers: they can read and assign the bindings visible to them, and declare locals and blocks of their own. As for rooms, an area has at most one `on enter` and one `on exit` handler, and a second one is a source-located error. Additive handler contributions may be considered with open declarations in M7.
+- **Contents.** An area may contain `var` and `let` bindings, rooms, nested areas, and `on enter` and `on exit` handlers. Areas may appear at the top level and inside other areas. Objects, pictures and views stay top-level declarations: declaring them in an area is not supported yet. Area handlers follow the existing rules for handlers: they can read and assign the bindings visible to them, and declare locals and blocks of their own. As for rooms, an area has at most one `on enter` and one `on exit` handler, and a second one is a source-located error. M7 lets each fragment of a reopened area add handlers of its own (see [Open named declarations](#open-named-declarations)).
 - **Declaration order.** The M5 rules apply throughout the area chain, including nested areas. A room, nested area or handler sees the bindings of its enclosing areas declared before it, and the globals. A room, nested area or handler declared before an area binding cannot see that binding; if an earlier enclosing binding of the same name is visible, the name refers to it. An area binding may shadow a global or an enclosing area's binding, and room, handler and block bindings may shadow area bindings. Redeclaring a name in the same area is an error.
 - **Room names.** Rooms keep one game-wide namespace, wherever they are declared, and an exit names a room in another area by its bare name, as in `east = cave_entrance;`. Areas are lexical and lifetime scopes, not namespaces for world entities.
-- **Area names.** An area's name is unique in the game, and shares the namespace of the other named world declarations. Declaring an area twice is a source-located error saying that reopening areas is not supported yet; reopening belongs to open declarations (M7, #75).
+- **Area names.** An area's name is unique in the game, and shares the namespace of the other named world declarations. Declaring an area twice was a source-located error in M6, saying that reopening areas is not supported yet. M7 makes areas [open declarations](#open-named-declarations), so each declaration of the name adds to the same area.
 - **Empty areas and top-level rooms.** Rooms outside every area are valid, with only the globals around them. An area with no rooms in it or in its nested areas is valid, and is never active. Empty areas and unreachable rooms may later be reported by warnings or linting, but are not errors, and M6 needs no warning subsystem.
 - **Initializers.** An area binding's initializer may refer to earlier visible globals, bindings of enclosing areas and earlier bindings of the same area. It cannot refer to sibling or nested scopes, including the room being left, as none of them is in scope. It is evaluated on each entry to the area, when the lifecycle below reaches that area, and a run-time-computed `let` keeps its value as a snapshot, as M5 describes.
 - **Start, restart and restore.** At the start of a game and on restart, the whole area chain of the starting room is entered, as in steps 3 to 7 below: the bindings of every area in the chain are initialized, outermost to innermost, the starting room's `on draw` runs and the room is shown, each area's `on enter` runs, outermost to innermost, and then the starting room's bindings are initialized and its `on enter` runs. Restoring a saved game initializes nothing and runs no handlers.
@@ -280,23 +280,88 @@ area island {
 }
 ```
 
-There is one island scope and one beach room. Duplicate bindings in a reopened scope are same-scope redeclarations and are errors. Conflicting properties, methods, or superclass declarations should be rejected rather than silently overwritten. Multiple contributions to the same event handler and explicit extension or override mechanisms remain open design questions.
+There is one island scope and one beach room. Duplicate bindings in a reopened scope are same-scope redeclarations and are errors. Conflicting properties, methods, or superclass declarations should be rejected rather than silently overwritten.
 
 Reopening does not hoist bindings. Reversing the two fragments in the example makes the reference to `$fishing_attempts` invalid unless it resolves to a previously declared enclosing binding. Forward references to named world objects and rooms are allowed, enabling bidirectional exits. Forward references to functions, methods, and types are proposed but remain subject to detailed language design.
+
+Accepted for M7 (#75):
+
+- **What can be reopened.** Areas, rooms and objects are open declarations: each declaration of the same name is a *fragment* of one declaration. Pictures and views are resources and are not open, so declaring one twice is an error (see [Picture and view resources](#picture-and-view-resources)). Classes come with M10. Declaring one name as two different kinds of declaration remains an error.
+- **Where fragments go.** Every fragment of a room or area is in the same enclosing area as its first declaration: all at the top level, or all directly inside the same area. To add a room to `caves`, nested in `island`, another fragment writes `area island { area caves { room ... } }`. An area's rooms and nested areas are therefore decided by lexical nesting alone, and a fragment anywhere else is a source-located error that points to the first declaration. Objects stay top-level declarations, as in M6.
+- **Effective declaration order.** A program's declarations are ordered as written, with each imported file's declarations placed where it is first imported (see [Explicit imports and source order](#explicit-imports-and-source-order)). The fragments of one declaration keep their places in that order: merging them gives the declaration one identity and one scope, but moves nothing.
+- **Bindings.** The bindings of all of a scope's fragments form one scope. Redeclaring a name in a later fragment is a same-scope redeclaration, and an error. A binding is visible from its declaration onwards, in effective declaration order, so a fragment sees the bindings declared in earlier fragments of its scope, and not those of later ones. Each handler, and each interpolation in it, is resolved where it is declared. With a global `var $count = 10;`, in
+
+  ```text
+  area island {
+      room beach {
+          on enter {
+              print("$count");
+          }
+      }
+  }
+
+  area island {
+      var $count = 20;
+
+      room beach {
+          on enter {
+              print("$count");
+          }
+      }
+  }
+  ```
+
+  entering the beach prints `10`, then `20`.
+- **Initialization.** A scope's bindings, from all of its fragments, are initialized in effective declaration order at the step of the [transition lifecycle](#areas-and-runtime-lifetime) where the scope's bindings are initialized, before any of its handlers for that step run. Reopening adds no second initialization step. With
+
+  ```text
+  room beach {
+      var $visits = 0;
+
+      on enter {
+          $visits += 1;
+      }
+  }
+
+  room beach {
+      let $initial_visits = $visits;
+
+      on enter {
+          print("Initial: $initial_visits");
+          print("Current: $visits");
+      }
+  }
+  ```
+
+  entering the beach prints `Initial: 0`, then `Current: 1`.
+- **Handlers.** A room or area may have several handlers for the same event, one in each of its fragments, and all of them run, in effective declaration order, at the event's step of the lifecycle. A second handler for the same event in one fragment remains a source-located error. Each handler has its own local scope, so two handlers can each declare `var $n`. Restoring a game still runs no handler. Overriding or extending a handler, rather than adding to it, is left to classes (M10).
+- **`on draw`.** Every `on draw` handler of a room runs before the room is shown, and the picture chosen when the last of them ends is the one displayed: a later handler's assignment wins, and a handler that assigns no picture leaves the choice as it was. The restrictions on what `on draw` can do apply to each handler (see [Choosing a room's picture](#choosing-a-rooms-picture)).
+- **Properties.** A property, such as a room's `picture`, an exit, or an object's `view`, `x` or `y`, may be set in only one fragment. Setting it in another is a source-located error that points to the first, even if the value is the same. This differs from a picture assigned in `on draw`, which is a statement. Rules about which properties a declaration needs or which go together, such as `ego` needing a `location`, apply to the merged declaration, not to each fragment, so `ego`'s `x` and `y` may be set in different fragments.
 
 ## Explicit imports and source order
 
 Source files are included through explicit imports, processed in source order. Imports establish the effective declaration order across files; filesystem enumeration must not determine semantics.
 
 ```text
-import "world/island.qv";
-import "puzzles/fishing.qv";
-import "puzzles/harbor.qv";
+use world::island;
+use puzzles::fishing;
+use puzzles::harbor;
 ```
 
-If a puzzle references a binding declared in the world file, the world file must be imported first. Imports do not introduce implicit namespaces or permit forward references to bindings. Reopened declarations across files share the same named scope. The initial proposed import model processes each source file at most once per compilation and rejects circular imports. Exact path resolution, file identity, and future module or namespace semantics remain open.
+If a puzzle references a binding declared in the world file, the world file must be imported first. Imports do not introduce implicit namespaces or permit forward references to bindings. Reopened declarations across files share the same named scope.
 
 The frontend may collect symbolic world declarations before resolving references, but it must preserve effective source positions for lexical binding resolution. Runtime initialization must not be confused with compile-time visibility.
+
+Accepted for M7 (#75):
+
+- **Syntax.** `use foo::bar;` imports the file `foo/bar.qv`. `::` separates directories, `.qv` is implicit, and each component follows the rules for names. `use` is allowed only at the top level of a source file, anywhere among its declarations, and not inside an area, room or handler.
+- **Resolution.** A `use` path is resolved relative to the directory of the main source file, the one passed to `qvc`, wherever the `use` is written: `use puzzles::fishing;` in `world/island.qv` imports `puzzles/fishing.qv` beside the main file, not `world/puzzles/fishing.qv`. Only the main file and the files it imports, directly or indirectly, are compiled: no directory is scanned, and there is no project manifest. A file that is missing or cannot be read is a source-located error at the `use`.
+- **The standard library.** Paths starting with `std::` are reserved for the future Questive standard library (M11), and a project's own files cannot take their place. Until it exists, `use std::...;` is a source-located error saying that the standard library is not available yet.
+- **Order.** The first `use` of a file places the file's declarations at that point, so the effective declaration order is the order of a walk through the imports, depth first, in source order. After `let $stages = 4; use world::island;`, the island file can use `$stages`. In a diamond, where two files both import a third, the third file is placed at the first `use` that reaches it, and the second file sees its declarations.
+- **Import once.** A later `use` of a file that has been processed completely adds nothing. A `use` of a file that is still being processed, because it is one of the files whose imports led to this `use`, the main file included, is a circular import: a source-located error that shows the chain of imports.
+- **File identity.** A file is identified by its canonical path on the host, after following symbolic links, so two `use` paths that reach the same file import it once. Diagnostics name a file by the path of the first `use` that reached it, relative to the main file's directory, such as `world/caves.qv:12:5`. An error in an imported file need not show the imports that reached it. Diagnosing `use` paths whose case differs from the file's name, which only work on case-insensitive filesystems, and identifying files by hard links remain open.
+- **Directories of symbolic links.** A resource's `file` path is resolved from the directory of the canonical path of the source file that declares it, and `use` paths from the directory of the canonical path of the main file. Because a file is processed only once, resolving from the directory a link was reached through would depend on which link was imported first.
+- **No namespaces.** Imports do not introduce namespaces or qualified names. Every file contributes to the same game, and [open declarations](#open-named-declarations) in different files are fragments of the same declaration. Namespaces, imports inside areas and conditional imports are not planned.
 
 ## The player object
 
@@ -532,7 +597,7 @@ object ego {
 - The block takes exactly one property, `file`, whose value is a string literal. A missing `file`, a repeated property or any other property is a source-located error.
 - Each declaration is one resource. Declaring the same file under two names gives two resources.
 - Resource names follow the naming conventions (`snake_case`) and share one namespace with the other named world declarations: areas, rooms, objects and classes. Using one name for two different kinds of declaration is an error, so `room beach` and `picture beach` cannot both exist, and neither can `picture beach` and `view beach`.
-- Pictures and views are not open declarations. Declaring the same picture or view name twice is an error. Repeating the name of a room, object, area or class is still governed by the [open declaration rules](#open-named-declarations) where they are supported; M2 need not implement reopening.
+- Pictures and views are not open declarations. Declaring the same picture or view name twice is an error. Repeating the name of a room, object, area or class is governed by the [open declaration rules](#open-named-declarations).
 
 **References.**
 
@@ -543,7 +608,7 @@ object ego {
 
 **Files.**
 
-- The `file` path is resolved relative to the directory of the source file containing the declaration, not the current directory or the file passed to `qvc`. A project therefore builds the same way wherever `qvc` is run from, and paths keep working once imports place declarations in other files.
+- The `file` path is resolved relative to the directory of the source file containing the declaration, not the current directory or the file passed to `qvc`. A project therefore builds the same way wherever `qvc` is run from, and paths keep working when imports place declarations in other files. A source file reached through a symbolic link resolves paths from the directory of its canonical path (see [Explicit imports and source order](#explicit-imports-and-source-order)).
 - Paths use `/` as the separator on every platform. A path cannot contain a backslash, written `\\`, or an interpolation: either is a source-located error, as a path is fixed when the game is compiled (see [String interpolation](#string-interpolation)). `..` components are allowed, so `art/beach.agp` and `../art/beach.agp` are both valid.
 - Whether a path is relative is decided by these rules on every host, not by the host's own path rules. An empty path is an error, and so is any path that is not plainly relative: a rooted path (`/art/beach.agp`), a path with a Windows drive prefix, whether absolute (`C:/art/beach.agp`) or drive-relative (`C:beach.agp`), and a UNC-style path (`//server/share/beach.agp`). A name later in the path that starts like a drive prefix (`art/C:beach.agp`) is an error too, so no part of a path can change drives when it is joined on Windows. The tests include these cases and run on every CI platform.
 - A file that is missing or cannot be read is a source-located error at the path's string literal.
@@ -625,7 +690,7 @@ room underground_pool {
 
 - **Assigning the picture.** `picture = NAME;` is a statement, allowed in the handlers of rooms and areas. As for the declarative property, `NAME` must name a picture declaration, which may come later in the source; anything else is a source-located error. `picture` has no sigil, because it is the room's property, not a binding, and it is the only property that can be assigned. It cannot be read, and there are no picture-valued expressions, so a picture is chosen with `if` and `else`. In an area's handler, `picture` is the picture of the room the player is in: the room being entered in `on enter`, and the room being left in `on exit`.
 - **A picture for each visit.** Every entry to a room, including a self-transition, starts with its declared `picture`, or with none if it declares none. An assignment lasts until the player leaves, and the next visit starts from the declaration again: the picture is part of the visit's scene, not persistent state. Changing it changes neither the room's identity nor any binding. A room may declare a default and override it, or declare none and choose in `on draw` with `if` and `else`. A room that has no picture once `on draw` has run shows an empty black screen, as a room without a picture always has.
-- **`on draw`.** A room may have one `on draw` handler; a second is a source-located error, and so is `on draw` in an area. It runs on every entry to the room, before the room is shown (see the [transition lifecycle](#areas-and-runtime-lifetime)). Assigning `picture` in it chooses the picture the room is first shown with: only the picture chosen when the handler ends is ever displayed, and none before it. `on draw` prepares the scene and must not interact with the player, so `print`, `quit()` and `show` are source-located errors in it. The one exception is a fatal error the compiler's own code reports at run time, such as a [division by zero](#values-and-expressions) in `10 / $candle`: it is shown and the game quits, as in any other handler, over whatever is on the screen, which may still be the room being left. Ordinary arithmetic is not restricted further. `on draw` can declare locals and blocks, test conditions, and assign the bindings it can see, as other handlers can. It runs exactly once for each entry to the room, self-transitions included, and never when the picture is replaced during play or when a game is restored, so its assignments to bindings happen once per entry, like those of `on enter`. It is entry-time scene preparation, not a handler for redrawing the screen. Showing objects before the room is displayed is a possible later extension; for now `on enter` shows them, before any message.
+- **`on draw`.** A room may have one `on draw` handler in each of its fragments (see [Open named declarations](#open-named-declarations)); a second in the same fragment is a source-located error, and so is `on draw` in an area. It runs on every entry to the room, before the room is shown (see the [transition lifecycle](#areas-and-runtime-lifetime)). Assigning `picture` in it chooses the picture the room is first shown with: only the picture chosen when the last `on draw` handler ends is ever displayed, and none before it. `on draw` prepares the scene and must not interact with the player, so `print`, `quit()` and `show` are source-located errors in it. The one exception is a fatal error the compiler's own code reports at run time, such as a [division by zero](#values-and-expressions) in `10 / $candle`: it is shown and the game quits, as in any other handler, over whatever is on the screen, which may still be the room being left. Ordinary arithmetic is not restricted further. `on draw` can declare locals and blocks, test conditions, and assign the bindings it can see, as other handlers can. It runs exactly once for each entry to the room, self-transitions included, and never when the picture is replaced during play or when a game is restored, so its assignments to bindings happen once per entry, like those of `on enter`. It is entry-time scene preparation, not a handler for redrawing the screen. Showing objects before the room is displayed is a possible later extension; for now `on enter` shows them, before any message.
 - **What `on draw` can use.** `on draw` runs after the areas being entered have initialized their bindings, so every enclosing area binding that is lexically visible to it, under the usual [declaration order](#areas-and-runtime-lifetime) rules, has its value for this visit: walking from the cove into the caves, the caves' `$candle` is a new candle, not the one left from the last trip. The room's own bindings are initialized later, after the areas' `on enter` handlers, so a room `var`, or a room `let` whose value is computed at run time, cannot be used in `on draw`; using one is a source-located error that points to its declaration. A room `let` with a [compile-time-known](#values-and-expressions) value can be used if it is declared before `on draw`. Initializing areas earlier changes nothing about visibility: an area binding declared after the room is still out of scope in its `on draw`.
 - **Changing the picture during play.** Outside `on draw`, assigning `picture` replaces the picture on the screen before the next statement runs, so a message printed after the assignment appears over the new picture. The whole picture is replaced, including the places where `ego` can and cannot walk. `ego` and the objects shown stay where they are, as they are. Assigning the picture already shown does nothing. In an area's `on exit`, the room being left shows the new picture until the room changes. The pictures a room switches between should let `ego` stand in the same places; `qvc` does not check this, and the target need not move `ego` if the new picture blocks where it stands.
 - **Saving, restoring and restarting.** Restoring a saved game shows the picture that was on the screen when it was saved, without running `on draw` or any other handler. Restarting enters the starting room as a new game, so its `on draw` runs.
