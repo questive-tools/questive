@@ -49,6 +49,13 @@ pub struct Main<'a> {
 /// std;` imports a project's own `std.qv`.
 const STD: &str = "std";
 
+/// How deeply imports can be nested: the main file can import a file that
+/// imports another, and so on, down to this many files below the main file.
+/// Loading and expanding imports recurse once for each level, so the limit
+/// keeps a long chain of imports from exhausting the compiler's stack. It is
+/// a limit of the compiler, not of the language.
+pub const MAX_IMPORT_DEPTH: usize = 64;
+
 /// A loaded program.
 pub struct Loaded {
     /// The program, with each import replaced by the declarations of the
@@ -194,6 +201,24 @@ impl Loader<'_> {
             }
             Some(State::Loaded) => return,
             None => {}
+        }
+        // The main file is at depth 0, and the file imported here is one
+        // below the file importing it.
+        if self.stack.len() > MAX_IMPORT_DEPTH {
+            let (current, _) = *self.stack.last().expect("the main file is loading");
+            self.diagnostics.push(
+                Diagnostic::error(format!("`{name}` is imported too deeply"))
+                    .with_span(span)
+                    .with_label(format!(
+                        "`{}` is already {} imports below the main file",
+                        self.files.file(current).name(),
+                        MAX_IMPORT_DEPTH
+                    ))
+                    .with_note(format!(
+                        "imports can be nested at most {MAX_IMPORT_DEPTH} deep"
+                    )),
+            );
+            return;
         }
         let id = match SourceFile::decode(name, &bytes) {
             Ok(file) => self.add(file, identity.clone()),
@@ -558,6 +583,78 @@ room m {}
         let (program, report) = load_main(&mut host);
         assert!(report.diagnostics.is_empty(), "{}", rendered(&report));
         assert_eq!(names(&program.unwrap()), ["s", "m"]);
+    }
+
+    /// A chain of imports `main.qv`, `f1.qv`, ..., `f{depth}.qv`, each
+    /// declaring a room after its import.
+    fn chain(depth: usize) -> Memory {
+        let mut files = vec![("main.qv".to_string(), "use f1;\nroom m {}\n".to_string())];
+        for level in 1..=depth {
+            let text = if level < depth {
+                format!("use f{};\nroom r{level} {{}}\n", level + 1)
+            } else {
+                format!("room r{level} {{}}\n")
+            };
+            files.push((format!("f{level}.qv"), text));
+        }
+        Memory {
+            files: files
+                .into_iter()
+                .map(|(name, text)| (name, text.into_bytes()))
+                .collect(),
+            aliases: Vec::new(),
+            read: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn imports_can_be_nested_to_the_maximum_depth() {
+        let mut host = chain(MAX_IMPORT_DEPTH);
+        let (program, report) = load_main(&mut host);
+        assert!(report.diagnostics.is_empty(), "{}", rendered(&report));
+        let names = names(&program.unwrap()).len();
+        assert_eq!(names, MAX_IMPORT_DEPTH + 1);
+    }
+
+    #[test]
+    fn imports_nested_beyond_the_maximum_depth_are_errors() {
+        let mut host = chain(MAX_IMPORT_DEPTH + 1);
+        let (program, report) = load_main(&mut host);
+        assert!(program.is_none());
+        let [error] = &report.diagnostics[..] else {
+            panic!("{}", rendered(&report));
+        };
+        let deepest = format!("f{}.qv", MAX_IMPORT_DEPTH + 1);
+        assert_eq!(error.message, format!("`{deepest}` is imported too deeply"));
+        let span = error.span.unwrap();
+        assert_eq!(
+            report.files.slice(span),
+            format!("use f{};", MAX_IMPORT_DEPTH + 1)
+        );
+        let (file, _) = report.files.resolve(span).unwrap();
+        assert_eq!(file.name(), format!("f{MAX_IMPORT_DEPTH}.qv"));
+        // The file beyond the limit is read, to find whether it is already
+        // loaded, but not loaded.
+        assert_eq!(report.files.files().count(), MAX_IMPORT_DEPTH + 1);
+    }
+
+    #[test]
+    fn the_depth_limit_does_not_hide_cycles_or_loaded_files() {
+        // The deepest file imports the main file, which is circular, and a
+        // file the main file has loaded, which adds nothing.
+        let mut host = chain(MAX_IMPORT_DEPTH);
+        host.files[0].1 = b"use done;\nuse f1;\nroom m {}\n".to_vec();
+        host.files.last_mut().unwrap().1 = b"use main;\nuse done;\nroom deepest {}\n".to_vec();
+        host.files
+            .push(("done.qv".to_string(), b"room done {}\n".to_vec()));
+        let (program, report) = load_main(&mut host);
+        assert!(program.is_none());
+        let messages: Vec<&str> = report
+            .diagnostics
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(messages, ["circular import of `main.qv`"]);
     }
 
     #[test]
