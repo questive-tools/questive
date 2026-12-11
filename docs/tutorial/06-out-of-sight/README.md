@@ -115,7 +115,7 @@ room beach {
         if $beach_visits == 1 {
             print("You are on a sandy beach on Gull Island. Above you, the old lighthouse stands on its headland.");
         } else {
-            print("You are back on the beach. Above you, the lighthouse keeps watch from its headland.");
+            print("You are back on the beach, for visit number $beach_visits. Above you, the lighthouse keeps watch from its headland.");
         }
 
         // At high tide the waves drive the gulls up onto the headland, and
@@ -125,11 +125,11 @@ room beach {
             $noise *= 2;
         }
         if $noise < 6 {
-            print("A few gulls wheel over the headland.");
+            print("A few gulls wheel over the headland: you count $gulls.");
         } else if $noise < 12 {
-            print("Gulls crowd the ledges of the headland, calling to each other.");
+            print("Gulls crowd the ledges of the headland, calling to each other. You count $gulls.");
         } else {
-            print("The headland is white with gulls, and their cries drown out the sea.");
+            print("The headland is white with $gulls gulls, and their cries drown out the sea.");
         }
     }
 }
@@ -182,9 +182,9 @@ room cove {
         if $gulls < 3 {
             print("A gull drifts over the top of the cliff.");
         } else if $gulls < 6 {
-            print("Gulls glide over the top of the cliff, from the headland beyond.");
+            print("Gulls glide over the top of the cliff, from the headland beyond: you can see $gulls of them from here.");
         } else {
-            print("Gulls stream over the top of the cliff in a noisy cloud.");
+            print("Gulls stream over the top of the cliff in a noisy cloud: you can see $gulls of them from here.");
         }
 
         $tide = ($tide + 1) % $stages;
@@ -194,7 +194,7 @@ room cove {
 
 ## What's new
 
-Compared with chapter 5, there is a new global binding, `$gulls`, and three new kinds of declaration: one in a block, one in a handler, and a room binding with the same name as a global one. Six gulls join chapter 5's crab, to show how many gulls there are.
+Compared with chapter 5, there is a new global binding, `$gulls`, and three new kinds of declaration: one in a block, one in a handler, and a room binding with the same name as a global one. Six gulls join chapter 5's crab, to show how many gulls there are, and the messages count them.
 
 ### Bindings in handlers and blocks
 
@@ -211,6 +211,8 @@ A `let` can start from any binding, as chapter 5 showed: `let $returning = $beac
 ### One name, two bindings
 
 In the cove, `let $gulls = $gulls / 2;` declares a room binding with the same name as the global `$gulls`. It hides, or shadows, the global one: after its declaration, `$gulls` in the cove means the cove's binding, the gulls you can see from there. Its initializer is worked out before the new binding exists, so the `$gulls` in `$gulls / 2` is still the global one. Integers are whole numbers, so dividing drops any remainder, as `/` did in chapter 5: with five gulls on the headland, you can see two from the cove. The global is not changed, and outside the cove, `$gulls` means the global again.
+
+A message shows a binding by its name, looked up as anywhere else, so in the cove, `"... you can see $gulls of them from here."` shows the cove's `$gulls`, and the beach's `"You count $gulls."` the global. With five gulls on the headland, the beach counts 5, and the cove shows 2. Once the cove's binding is declared, the cove cannot name the global any more: a message there cannot show both numbers.
 
 A binding can shadow a binding of an outer scope: a room binding can shadow a global, and a local binding can shadow a global, a room binding, or a local binding of an enclosing block. The new binding can have a different type, and be a `var` where the other is a `let`, or the other way round. A name cannot be declared twice in the same block, or twice directly in the same room.
 
@@ -245,9 +247,9 @@ after creating the `island-saves` directory, or copy the interpreter files of an
 
 ## What happens
 
-Two gulls are already flying over the headland when the beach greets you as in chapter 5, and then a few gulls wheel over the headland. Walk right into the cove: one gull is over the cliff, the tide is out, and a gull drifts over the top of the cliff.
+Two gulls are already flying over the headland when the beach greets you as in chapter 5, and then a few gulls wheel over the headland: you count 5. Walk right into the cove: one gull is over the cliff, the tide is out, and a gull drifts over the top of the cliff.
 
-Each time you come back to the beach, more gulls have returned, and the headland gets noisier. On your second visit there are four gulls in the sky, and on your fifth, six. On your third visit the tide is high, the waves have driven the gulls up onto the headland, and it is white with them. From the cove you see half as many, so the cove's messages and gulls lag behind the beach's: by your fifth visit, gulls stream over the cliff in a noisy cloud, and three of them are in the sky.
+Each time you come back to the beach, more gulls have returned, and the headland gets noisier: you count 8 on your second visit. On your second visit there are four gulls in the sky, and on your fifth, six. On your third visit the tide is high, the waves have driven the gulls up onto the headland, and it is white with 9 gulls. From the cove you see half as many, so the cove's messages and gulls lag behind the beach's: on your second visit you can see 4 of the 8 from the cove, and by your fifth, gulls stream over the cliff in a noisy cloud, 7 of the beach's 14, and three of them are in the sky. Twenty gulls is the most, from your eighth visit.
 
 The tide and the crab are as in chapter 5. Press Alt+Z to leave.
 

@@ -10,7 +10,7 @@ Chapter 1 is a standalone Hello World. From chapter 2 on, the chapters build one
 | [2. A Room of Your Own](02-a-room-of-your-own/README.md) | `picture` declarations, a room's `picture`, resource files and paths | AGI 2 |
 | [3. Meet Ego](03-meet-ego/README.md) | `view` declarations, `ego`'s `view` and starting `x` and `y`, integers, walking, priority and control lines, Alt+Z | AGI 2 |
 | [4. A World to Explore](04-a-world-to-explore/README.md) | Room exits: `north`, `south`, `east` and `west`, moving between rooms | AGI 2 |
-| [5. The Turning Tide](05-the-turning-tide/README.md) | `var` and `let` bindings, integers and booleans, arithmetic, assignment, `if` and `else`, comparisons and conditions, saving, restoring and restarting | AGI 2 |
+| [5. The Turning Tide](05-the-turning-tide/README.md) | `var` and `let` bindings, integers and booleans, arithmetic, assignment, showing values in messages, `if` and `else`, comparisons and conditions, saving, restoring and restarting | AGI 2 |
 | [6. Out of Sight](06-out-of-sight/README.md) | Bindings in handlers and blocks, standalone blocks, `let` from run-time values, shadowing | AGI 2 |
 | [7. Into the Caves](07-into-the-caves/README.md) | Areas, nested areas, area bindings and how long they last, area `on enter` and `on exit`, choosing a room's picture with `on draw` and `picture = NAME;` | AGI 2 |
 

@@ -139,7 +139,7 @@ area island {
             if $beach_visits == 1 {
                 print("You are on a sandy beach on Gull Island. Above you, the old lighthouse stands on its headland.");
             } else {
-                print("You are back on the beach. Above you, the lighthouse keeps watch from its headland.");
+                print("You are back on the beach, for visit number $beach_visits. Above you, the lighthouse keeps watch from its headland.");
             }
 
             // At high tide the waves drive the gulls up onto the headland, and
@@ -149,11 +149,11 @@ area island {
                 $noise *= 2;
             }
             if $noise < 6 {
-                print("A few gulls wheel over the headland.");
+                print("A few gulls wheel over the headland: you count $gulls.");
             } else if $noise < 12 {
-                print("Gulls crowd the ledges of the headland, calling to each other.");
+                print("Gulls crowd the ledges of the headland, calling to each other. You count $gulls.");
             } else {
-                print("The headland is white with gulls, and their cries drown out the sea.");
+                print("The headland is white with $gulls gulls, and their cries drown out the sea.");
             }
         }
     }
@@ -208,9 +208,9 @@ area island {
             if $gulls < 3 {
                 print("A gull drifts over the top of the cliff.");
             } else if $gulls < 6 {
-                print("Gulls glide over the top of the cliff, from the headland beyond.");
+                print("Gulls glide over the top of the cliff, from the headland beyond: you can see $gulls of them from here.");
             } else {
-                print("Gulls stream over the top of the cliff in a noisy cloud.");
+                print("Gulls stream over the top of the cliff in a noisy cloud: you can see $gulls of them from here.");
             }
 
             $tide = ($tide + 1) % $stages;
@@ -231,7 +231,7 @@ area island {
             if $cave_trips == 1 {
                 print("You light the candle you brought with you, and step into the dark.");
             } else {
-                print("You light a new candle, and step into the dark again.");
+                print("You light a new candle for trip $cave_trips into the caves, and step into the dark again.");
             }
         }
 
@@ -334,7 +334,7 @@ Rooms have one set of names for the whole game, wherever they are declared, so t
 
 An area's bindings get their starting values when you come into the area, from a room outside it, and keep their values while you move between its rooms. When you leave the area, they are gone, and the next time you come in, they start again.
 
-`$candle` starts at 3 each time you walk into the caves from the cove. Moving between the cave mouth and the pool keeps it, so it burns down as you go back and forth. When you leave for the cove, it is gone, and the next trip starts with a new candle. `$cave_trips` is an island binding, so it is kept while you are in the caves, and when you leave them: it counts every trip.
+`$candle` starts at 3 each time you walk into the caves from the cove. Moving between the cave mouth and the pool keeps it, so it burns down as you go back and forth. When you leave for the cove, it is gone, and the next trip starts with a new candle. `$cave_trips` is an island binding, so it is kept while you are in the caves, and when you leave them: it counts every trip, and from the second trip on, the caves' `on enter` shows the count.
 
 Every room is on the island, so you never leave it, and the island's bindings last the whole game, like global ones. They would start again if you could leave the island and come back.
 
@@ -394,7 +394,7 @@ after creating the `island-saves` directory, or copy the interpreter files of an
 
 The game starts on the beach, as in chapter 6. Walk right into the cove, then up past the rock pool, and right along the foot of the cliff, into the cave. You light your candle, and when you close that message, the cave mouth is described. Walk right into the passage to reach the underground pool.
 
-Walk back and forth between the cave mouth and the pool. Each time you come to the pool, your candle burns down: on the second visit it is burning low, and on the third, it goes out, and the pool goes dark before your eyes. After that, the pool is pitch dark, and the cave mouth is lit only by the daylight from the cove: both are dark as soon as you see them. Walking between the two rooms runs neither of the caves' handlers. Walk left out of the cave: you stumble into the daylight, and then the cove greets you. Go back into the cave, and you light a new candle, which lasts as long as the first, so the cave mouth is lit again. Leave before it goes out, and you blow it out instead.
+Walk back and forth between the cave mouth and the pool. Each time you come to the pool, your candle burns down: on the second visit it is burning low, and on the third, it goes out, and the pool goes dark before your eyes. After that, the pool is pitch dark, and the cave mouth is lit only by the daylight from the cove: both are dark as soon as you see them. Walking between the two rooms runs neither of the caves' handlers. Walk left out of the cave: you stumble into the daylight, and then the cove greets you. Go back into the cave, and you light a new candle for trip 2 into the caves, which lasts as long as the first, so the cave mouth is lit again. Leave before it goes out, and you blow it out instead.
 
 The underground pool is joined to the sea, and the pool uses the island's `$tide` to know it. On the first trip, the tide is coming in, as the cove turned it on your first visit, and the pool is still. Coming out of the caves enters the cove, which turns the tide to high. Go straight back into the caves: with your new candle, the pool is brimming. The candle started again, but the tide did not, because it belongs to the island.
 
