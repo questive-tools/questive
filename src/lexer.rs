@@ -29,6 +29,7 @@ pub enum TokenKind {
     Semi,
     Eq,
     Colon,
+    ColonColon,
     Comma,
     /// `.`, between an object and a method.
     Dot,
@@ -200,6 +201,13 @@ pub fn lex(file: &SourceFile) -> Result<Vec<Token<Local>>, LexError> {
             '(' => tokens.push(punct(TokenKind::LParen)),
             ')' => tokens.push(punct(TokenKind::RParen)),
             ';' => tokens.push(punct(TokenKind::Semi)),
+            ':' if next_char == Some(':') => {
+                chars.next();
+                tokens.push(Token {
+                    kind: TokenKind::ColonColon,
+                    span: Local::new(start, start + 2),
+                });
+            }
             ':' => tokens.push(punct(TokenKind::Colon)),
             ',' => tokens.push(punct(TokenKind::Comma)),
             '.' => tokens.push(punct(TokenKind::Dot)),
@@ -428,6 +436,12 @@ mod tests {
             ]
         );
         assert_eq!(kinds("ego:x=,"), [Ident, Colon, Ident, Eq, Comma, Eof]);
+        assert_eq!(
+            kinds("use a::b: ::c;"),
+            [
+                Ident, Ident, ColonColon, Ident, Colon, ColonColon, Ident, Semi, Eof
+            ]
+        );
         assert_eq!(
             kinds("crab.show(1, 2);"),
             [

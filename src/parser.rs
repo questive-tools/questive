@@ -36,7 +36,7 @@
 
 use crate::ast::{
     AreaDecl, Assign, BinaryOp, Binding, Block, Branch, Call, Expr, Handler, Ident, If, Item,
-    MethodCall, ObjectDecl, Program, Property, ResourceDecl, RoomDecl, Stmt,
+    MethodCall, ObjectDecl, Program, Property, ResourceDecl, RoomDecl, Stmt, Use,
 };
 use crate::diagnostic::Diagnostic;
 use crate::lexer::{self, Token, TokenKind};
@@ -88,10 +88,24 @@ const MAX_NESTING: usize = 64;
 const MAX_OPERATORS: usize = 256;
 
 /// Declarations from the design that are not implemented yet.
-const UNSUPPORTED_DECLARATIONS: &[&str] = &["class", "import", "verb"];
+const UNSUPPORTED_DECLARATIONS: &[&str] = &["class", "verb"];
 
 /// Words that are never names. Other keywords are recognized by position.
 const RESERVED: &[&str] = &["false", "true"];
+
+/// An error for `use` inside an area or a room.
+fn nested_use(span: Span) -> Diagnostic {
+    Diagnostic::error("`use` is only allowed at the top level of a file")
+        .with_span(span)
+        .with_note("an imported file's declarations are placed where it is first imported")
+}
+
+/// An error for `import`, which Questive spells `use`.
+fn import(span: Span) -> Diagnostic {
+    Diagnostic::error("`import` is not a Questive declaration")
+        .with_span(span)
+        .with_note("import a file with `use`, as in `use world::island;` for `world/island.qv`")
+}
 
 /// Binary operators by precedence, from lowest to highest.
 const PRECEDENCE: &[&[(TokenKind, BinaryOp)]] = &[
@@ -248,6 +262,10 @@ impl<'a> Parser<'a> {
                 "var" | "let" if token.kind == TokenKind::Ident => {
                     items.push(Item::Binding(self.binding()?));
                 }
+                "use" if token.kind == TokenKind::Ident => {
+                    items.push(Item::Use(self.use_item()?));
+                }
+                "import" if token.kind == TokenKind::Ident => return Err(import(token.span)),
                 "on" if token.kind == TokenKind::Ident => {
                     return Err(
                         Diagnostic::error("game-level handlers are not supported yet")
@@ -261,7 +279,7 @@ impl<'a> Parser<'a> {
                 }
                 _ => {
                     return Err(self.unexpected(
-                        "`area`, `let`, `object`, `picture`, `room`, `var` or `view`",
+                        "`area`, `let`, `object`, `picture`, `room`, `use`, `var` or `view`",
                     ));
                 }
             }
@@ -321,6 +339,8 @@ impl<'a> Parser<'a> {
                 handlers.push(self.handler()?);
             } else if self.at_keyword("var") || self.at_keyword("let") {
                 bindings.push(self.binding()?);
+            } else if self.at_keyword("use") && self.tokens[self.pos + 1].kind != TokenKind::Eq {
+                return Err(nested_use(self.peek().span));
             } else {
                 let name = self.ident("`let`, `on`, `var`, a property name or `}`")?;
                 properties.push(self.property(name)?);
@@ -332,6 +352,21 @@ impl<'a> Parser<'a> {
             properties,
             bindings,
             handlers,
+        })
+    }
+
+    /// `use NAME::NAME::...;`
+    fn use_item(&mut self) -> Result<Use, Diagnostic> {
+        let keyword = self.bump();
+        let mut path = vec![self.ident("a file name")?];
+        while self.peek().kind == TokenKind::ColonColon {
+            self.bump();
+            path.push(self.ident("a file or directory name")?);
+        }
+        let semi = self.expect(TokenKind::Semi, "`::` or `;`")?;
+        Ok(Use {
+            path,
+            span: keyword.span.to(semi.span),
         })
     }
 
@@ -367,6 +402,8 @@ impl<'a> Parser<'a> {
                 "area" => items.push(Item::Area(self.area()?)),
                 "var" | "let" => items.push(Item::Binding(self.binding()?)),
                 "on" => handlers.push(self.handler()?),
+                "use" => return Err(nested_use(token.span)),
+                "import" => return Err(import(token.span)),
                 "object" | "picture" | "view" => {
                     return Err(Diagnostic::error(format!(
                         "declaring {} {word} in an area is not supported yet",
@@ -897,11 +934,11 @@ mod tests {
         let cases = [
             (
                 "hello",
-                "expected `area`, `let`, `object`, `picture`, `room`, `var` or `view`, found `hello`",
+                "expected `area`, `let`, `object`, `picture`, `room`, `use`, `var` or `view`, found `hello`",
             ),
             (
                 "\"x\"",
-                "expected `area`, `let`, `object`, `picture`, `room`, `var` or `view`, found a string literal",
+                "expected `area`, `let`, `object`, `picture`, `room`, `use`, `var` or `view`, found a string literal",
             ),
             ("object", "expected an object name, found end of file"),
             ("object ego location", "expected `{`, found `location`"),
@@ -1444,7 +1481,7 @@ mod tests {
             ),
             (
                 "$a = 1;".to_string(),
-                "expected `area`, `let`, `object`, `picture`, `room`, `var` or `view`, found `$a`",
+                "expected `area`, `let`, `object`, `picture`, `room`, `use`, `var` or `view`, found `$a`",
             ),
         ];
         for (text, message) in &cases {

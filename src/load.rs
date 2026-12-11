@@ -1,0 +1,626 @@
+//! Loading a program from its main source file and the files it imports.
+//!
+//! `use foo::bar;` imports `foo/bar.qv`, relative to the main file's
+//! directory, wherever the `use` is written. The first `use` of a file
+//! places the file's declarations at that point, so the program's effective
+//! declaration order is a depth-first walk of its imports, in source order.
+//! A later `use` of a file that has been loaded adds nothing, and a `use` of
+//! a file that is still being loaded, the main file included, is a circular
+//! import.
+//!
+//! Each file is placed in the [`SourceMap`] in pieces, split after each of
+//! its imports, with the imported files' pieces in between, so that the
+//! offsets of spans increase in effective declaration order (see
+//! [`crate::source`]). A file is parsed twice: once on its own, to find its
+//! imports, and again once its pieces have been placed, to give its syntax
+//! tree spans in the program's address space. Both parses read the same
+//! tokens, so they agree.
+
+use std::collections::HashMap;
+use std::io;
+use std::path::PathBuf;
+
+use crate::ast::{Item, Program, Use};
+use crate::diagnostic::{Diagnostic, Report};
+use crate::lexer::{self, Token};
+use crate::parser;
+use crate::source::{FileId, Local, SourceFile, SourceMap, Span};
+
+/// Where the program's files come from.
+pub trait Host {
+    /// Reads the source file at `path`, a relative path with `/` as the
+    /// separator, from the main source file's directory. Returns the file's
+    /// identity, which is the same for every path that reaches the same
+    /// file, such as its canonical path, and its contents.
+    fn read_source(&mut self, path: &str) -> io::Result<(PathBuf, Vec<u8>)>;
+}
+
+/// The main source file of a program.
+pub struct Main<'a> {
+    /// The name diagnostics show for it.
+    pub name: &'a str,
+    /// Its identity, as [`Host::read_source`] would give it.
+    pub identity: PathBuf,
+    pub bytes: &'a [u8],
+}
+
+/// The prefix of paths reserved for the standard library.
+const STD: &str = "std";
+
+/// Loads the main source file and every file it imports.
+///
+/// Returns the program, with each import replaced by the declarations of the
+/// file it imports the first time, and `None` if any file has an error, and
+/// the report of all diagnostics. The report's map has the main file first.
+pub fn load(main: Main, host: &mut dyn Host) -> (Option<Program>, Report) {
+    let file = match SourceFile::decode(main.name, main.bytes) {
+        Ok(file) => file,
+        Err(error) => return (None, error.into_report()),
+    };
+    let mut loader = Loader {
+        host,
+        files: SourceMap::new(),
+        loading: HashMap::new(),
+        stack: Vec::new(),
+        programs: Vec::new(),
+        imported: HashMap::new(),
+        diagnostics: Vec::new(),
+    };
+    let id = loader.add(file);
+    loader.loading.insert(main.identity, State::Loading(id));
+    loader.stack.push((id, None));
+    loader.visit(id);
+    let program = if loader.diagnostics.iter().any(Diagnostic::is_error) {
+        None
+    } else {
+        Some(Program {
+            items: loader.expand(id),
+        })
+    };
+    (program, Report::new(loader.files, loader.diagnostics))
+}
+
+/// How far a file has been loaded.
+#[derive(Clone, Copy)]
+enum State {
+    /// It is one of the files whose imports lead to the current one.
+    Loading(FileId),
+    /// It has been loaded, or it could not be.
+    Loaded,
+}
+
+struct Loader<'h> {
+    host: &'h mut dyn Host,
+    files: SourceMap,
+    /// The state of each file by identity.
+    loading: HashMap<PathBuf, State>,
+    /// The files being loaded, from the main file on, each with the span of
+    /// the `use` that imported it.
+    stack: Vec<(FileId, Option<Span>)>,
+    /// Each file's syntax tree, if it parsed, by [`FileId`].
+    programs: Vec<Option<Program>>,
+    /// The file each first import imports, by the start of its span.
+    imported: HashMap<usize, FileId>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl Loader<'_> {
+    fn add(&mut self, file: SourceFile) -> FileId {
+        self.programs.push(None);
+        self.files.add(file)
+    }
+
+    /// Places and parses a file, loading the files it imports as their
+    /// imports are reached.
+    fn visit(&mut self, id: FileId) {
+        let file = self.files.file(id);
+        let len = file.text().len();
+        let tokens = match lexer::lex(file) {
+            Ok(tokens) => tokens,
+            Err(error) => {
+                self.files.place(id, Local::new(0, len));
+                self.diagnostics.push(error.locate(&self.files, id));
+                return;
+            }
+        };
+        let Some(imports) = imports(file, &tokens) else {
+            // Parsing it in place reports its error in the program's map.
+            self.files.place(id, Local::new(0, len));
+            if let Err(diagnostic) = parse(&self.files, &tokens, id) {
+                self.diagnostics.push(diagnostic);
+            }
+            return;
+        };
+        let mut start = 0;
+        for import in imports {
+            self.files.place(id, Local::new(start, import.span.end));
+            start = import.span.end;
+            let span = self.files.span(id, import.span);
+            self.import(&import.path, span);
+        }
+        self.files.place(id, Local::new(start, len));
+        match parse(&self.files, &tokens, id) {
+            Ok(program) => self.programs[id.index()] = Some(program),
+            Err(diagnostic) => self.diagnostics.push(diagnostic),
+        }
+    }
+
+    /// Loads the file a `use` at `span` imports, unless it has been loaded
+    /// already.
+    fn import(&mut self, path: &[String], span: Span) {
+        if path[0] == STD {
+            self.diagnostics.push(
+                Diagnostic::error("the standard library is not available yet")
+                    .with_span(span)
+                    .with_note("paths starting with `std::` are reserved for it"),
+            );
+            return;
+        }
+        let name = format!("{}.qv", path.join("/"));
+        let (identity, bytes) = match self.host.read_source(&name) {
+            Ok(read) => read,
+            Err(error) => {
+                self.diagnostics.push(
+                    Diagnostic::error(format!("cannot read `{name}`"))
+                        .with_span(span)
+                        .with_label(error.to_string())
+                        .with_note("a `use` path is relative to the main source file's directory"),
+                );
+                return;
+            }
+        };
+        match self.loading.get(&identity) {
+            Some(&State::Loading(id)) => {
+                let cycle = self.cycle(id, span);
+                self.diagnostics.push(cycle);
+                return;
+            }
+            Some(State::Loaded) => return,
+            None => {}
+        }
+        let id = match SourceFile::decode(name, &bytes) {
+            Ok(file) => self.add(file),
+            Err(error) => {
+                let (_, diagnostic) = error.place(&mut self.files);
+                self.programs.push(None);
+                self.diagnostics.push(diagnostic);
+                self.loading.insert(identity, State::Loaded);
+                return;
+            }
+        };
+        self.imported.insert(span.start, id);
+        self.loading.insert(identity.clone(), State::Loading(id));
+        self.stack.push((id, Some(span)));
+        self.visit(id);
+        self.stack.pop();
+        self.loading.insert(identity, State::Loaded);
+    }
+
+    /// An error for a `use` at `span` of `id`, which is being loaded.
+    fn cycle(&self, id: FileId, span: Span) -> Diagnostic {
+        let name = |id: FileId| self.files.file(id).name().to_string();
+        let (current, _) = *self.stack.last().expect("the main file is loading");
+        let mut diagnostic = Diagnostic::error(format!("circular import of `{}`", name(id)))
+            .with_span(span)
+            .with_label(format!("`{}` imports `{}` here", name(current), name(id)));
+        let from = self
+            .stack
+            .iter()
+            .position(|&(file, _)| file == id)
+            .expect("a loading file is on the stack");
+        for pair in self.stack[from..].windows(2) {
+            let ((parent, _), (child, Some(at))) = (pair[0], pair[1]) else {
+                unreachable!("only the main file has no import");
+            };
+            diagnostic = diagnostic.with_note_at(
+                at,
+                format!("`{}` imports `{}` here", name(parent), name(child)),
+            );
+        }
+        diagnostic.with_note("files cannot import each other in a cycle")
+    }
+
+    /// The declarations of a file, with each first import replaced by the
+    /// imported file's declarations.
+    fn expand(&mut self, id: FileId) -> Vec<Item> {
+        let program = self.programs[id.index()]
+            .take()
+            .expect("every file parsed when there are no errors");
+        let mut items = Vec::new();
+        for item in program.items {
+            match item {
+                Item::Use(import) => {
+                    if let Some(&child) = self.imported.get(&import.span.start) {
+                        items.extend(self.expand(child));
+                    }
+                }
+                item => items.push(item),
+            }
+        }
+        items
+    }
+}
+
+/// An import found by parsing a file on its own, at a local range.
+struct Import {
+    path: Vec<String>,
+    span: Local,
+}
+
+/// The imports of a file, in order, found by parsing it on its own, or
+/// `None` if it does not parse.
+fn imports(file: &SourceFile, tokens: &[Token<Local>]) -> Option<Vec<Import>> {
+    let alone = SourceMap::from(SourceFile::new(file.name(), file.text()));
+    let program = parse(&alone, tokens, alone.main_id()).ok()?;
+    let imports = program
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Use(Use { path, span }) => Some(Import {
+                path: path.iter().map(|name| name.name.clone()).collect(),
+                span: alone.resolve(*span).expect("a span of the file").1,
+            }),
+            _ => None,
+        })
+        .collect();
+    Some(imports)
+}
+
+/// Parses a file's tokens, once the file has been placed in `files`.
+fn parse(files: &SourceMap, tokens: &[Token<Local>], id: FileId) -> Result<Program, Diagnostic> {
+    parser::parse(files, &lexer::place(tokens, files, id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Source files in memory, by path from the main file's directory. A
+    /// path in `aliases` reaches the file at another path, as a symbolic
+    /// link would.
+    struct Memory {
+        files: Vec<(String, Vec<u8>)>,
+        aliases: Vec<(&'static str, &'static str)>,
+        /// The paths read, in order.
+        read: Vec<String>,
+    }
+
+    impl Host for Memory {
+        fn read_source(&mut self, path: &str) -> io::Result<(PathBuf, Vec<u8>)> {
+            self.read.push(path.to_string());
+            let path = self
+                .aliases
+                .iter()
+                .find(|(alias, _)| *alias == path)
+                .map_or(path, |&(_, target)| target);
+            let (name, bytes) = self
+                .files
+                .iter()
+                .find(|(name, _)| name == path)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "not found"))?;
+            Ok((PathBuf::from(name), bytes.clone()))
+        }
+    }
+
+    fn memory(files: &[(&str, &str)]) -> Memory {
+        Memory {
+            files: files
+                .iter()
+                .map(|&(name, text)| (name.to_string(), text.as_bytes().to_vec()))
+                .collect(),
+            aliases: Vec::new(),
+            read: Vec::new(),
+        }
+    }
+
+    /// Loads `main.qv` from `host`.
+    fn load_main(host: &mut Memory) -> (Option<Program>, Report) {
+        let (_, bytes) = host.read_source("main.qv").unwrap();
+        host.read.clear();
+        let main = Main {
+            name: "main.qv",
+            identity: PathBuf::from("main.qv"),
+            bytes: &bytes,
+        };
+        load(main, host)
+    }
+
+    /// The names of a program's top-level declarations, in order.
+    fn names(program: &Program) -> Vec<&str> {
+        program
+            .items
+            .iter()
+            .map(|item| match item {
+                Item::Room(room) => room.name.name.as_str(),
+                Item::Area(area) => area.name.name.as_str(),
+                Item::Object(object) => object.name.name.as_str(),
+                Item::Picture(decl) | Item::View(decl) => decl.name.name.as_str(),
+                Item::Binding(binding) => binding.name.name.as_str(),
+                Item::Use(_) => panic!("an import is left in the program"),
+            })
+            .collect()
+    }
+
+    fn rendered(report: &Report) -> String {
+        report.render()
+    }
+
+    #[test]
+    fn imports_are_placed_where_first_used() {
+        let mut host = memory(&[
+            (
+                "main.qv",
+                "let $stages = 4;\nuse world::island;\nroom m {}\nuse world::island;\nroom n {}\n",
+            ),
+            ("world/island.qv", "room beach {}\nroom cove {}\n"),
+        ]);
+        let (program, report) = load_main(&mut host);
+        assert!(report.diagnostics.is_empty(), "{}", rendered(&report));
+        let program = program.unwrap();
+        assert_eq!(names(&program), ["$stages", "beach", "cove", "m", "n"]);
+        // Read once for each `use`, and loaded once.
+        assert_eq!(host.read, ["world/island.qv", "world/island.qv"]);
+        // Spans increase in effective declaration order, and read the text
+        // of the right file.
+        let spans: Vec<Span> = program
+            .items
+            .iter()
+            .map(|item| match item {
+                Item::Room(room) => room.name.span,
+                Item::Binding(binding) => binding.name.span,
+                _ => unreachable!(),
+            })
+            .collect();
+        assert!(spans.windows(2).all(|pair| pair[0].start < pair[1].start));
+        let texts: Vec<&str> = spans.iter().map(|&span| report.files.slice(span)).collect();
+        assert_eq!(texts, ["$stages", "beach", "cove", "m", "n"]);
+        let (file, _) = report.files.resolve(spans[1]).unwrap();
+        assert_eq!(file.name(), "world/island.qv");
+    }
+
+    #[test]
+    fn a_diamond_places_the_shared_file_at_its_first_import() {
+        let mut host = memory(&[
+            ("main.qv", "use a;\nuse b;\nroom m {}\n"),
+            ("a.qv", "room a1 {}\nuse shared;\nroom a2 {}\n"),
+            ("b.qv", "use shared;\nroom b1 {}\n"),
+            ("shared.qv", "room s {}\n"),
+        ]);
+        let (program, report) = load_main(&mut host);
+        assert!(report.diagnostics.is_empty(), "{}", rendered(&report));
+        assert_eq!(names(&program.unwrap()), ["a1", "s", "a2", "b1", "m"]);
+    }
+
+    #[test]
+    fn aliases_of_one_file_load_it_once() {
+        let mut host = memory(&[
+            ("main.qv", "use world::island;\nuse island;\nroom m {}\n"),
+            ("world/island.qv", "room beach {}\n"),
+        ]);
+        host.aliases.push(("island.qv", "world/island.qv"));
+        let (program, report) = load_main(&mut host);
+        assert!(report.diagnostics.is_empty(), "{}", rendered(&report));
+        assert_eq!(names(&program.unwrap()), ["beach", "m"]);
+        // Diagnostics name the file by the path of its first import.
+        assert_eq!(
+            report
+                .files
+                .files()
+                .map(SourceFile::name)
+                .collect::<Vec<_>>(),
+            ["main.qv", "world/island.qv"]
+        );
+    }
+
+    #[test]
+    fn importing_the_main_file_is_circular() {
+        let mut host = memory(&[("main.qv", "room m {}\nuse main;\n")]);
+        let (program, report) = load_main(&mut host);
+        assert!(program.is_none());
+        assert_eq!(
+            rendered(&report),
+            "\
+error: circular import of `main.qv`
+ --> main.qv:2:1
+  |
+2 | use main;
+  | ^^^^^^^^^ `main.qv` imports `main.qv` here
+  = note: files cannot import each other in a cycle
+"
+        );
+    }
+
+    #[test]
+    fn indirect_cycles_show_their_imports() {
+        let mut host = memory(&[
+            ("main.qv", "use a;\n"),
+            ("a.qv", "use b;\n"),
+            ("b.qv", "room b {}\nuse a;\n"),
+        ]);
+        let (program, report) = load_main(&mut host);
+        assert!(program.is_none());
+        assert_eq!(
+            rendered(&report),
+            "\
+error: circular import of `a.qv`
+ --> b.qv:2:1
+  |
+2 | use a;
+  | ^^^^^^ `b.qv` imports `a.qv` here
+note: `a.qv` imports `b.qv` here
+ --> a.qv:1:1
+  |
+1 | use b;
+  | ^^^^^^
+  = note: files cannot import each other in a cycle
+"
+        );
+    }
+
+    #[test]
+    fn import_errors_are_located_at_the_use() {
+        let mut host = memory(&[(
+            "main.qv",
+            "use missing;\nuse std::adventure;\nuse also::missing;\n",
+        )]);
+        let (program, report) = load_main(&mut host);
+        assert!(program.is_none());
+        let errors: Vec<(&str, &str)> = report
+            .diagnostics
+            .iter()
+            .map(|d| (d.message.as_str(), report.files.slice(d.span.unwrap())))
+            .collect();
+        assert_eq!(
+            errors,
+            [
+                ("cannot read `missing.qv`", "use missing;"),
+                (
+                    "the standard library is not available yet",
+                    "use std::adventure;"
+                ),
+                ("cannot read `also/missing.qv`", "use also::missing;"),
+            ]
+        );
+        // `std` is never read.
+        assert_eq!(host.read, ["missing.qv", "also/missing.qv"]);
+    }
+
+    #[test]
+    fn errors_in_imported_files_are_located_there() {
+        for (text, location) in [
+            ("room a {\n  # }\n", "a.qv:2:3"),
+            ("room a {\n  x }\n", "a.qv:2:5"),
+            ("room a {}\nroom b { area c {} }\n", "a.qv:2:15"),
+        ] {
+            let mut host = memory(&[("main.qv", "room m {}\nuse a;\n"), ("a.qv", text)]);
+            let (program, report) = load_main(&mut host);
+            assert!(program.is_none());
+            let shown = rendered(&report);
+            assert!(shown.contains(&format!("--> {location}\n")), "{shown}");
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_in_an_imported_file_is_located_there() {
+        let mut host = memory(&[("main.qv", "use a;\nroom m {}\n")]);
+        host.files
+            .push(("a.qv".to_string(), b"room a {}\n// \xFF\n".to_vec()));
+        let (program, report) = load_main(&mut host);
+        assert!(program.is_none());
+        assert_eq!(
+            rendered(&report),
+            "\
+error: source is not valid UTF-8
+ --> a.qv:2:4
+  |
+2 | // 
+  |    ^ invalid byte sequence starts here
+"
+        );
+    }
+
+    #[test]
+    fn imported_files_can_import_others_after_errors_elsewhere() {
+        // A missing file does not stop the rest of the program loading, so
+        // that every error is reported.
+        let mut host = memory(&[
+            ("main.qv", "use missing;\nuse a;\n"),
+            ("a.qv", "room a { # }\n"),
+        ]);
+        let (_, report) = load_main(&mut host);
+        let messages: Vec<&str> = report
+            .diagnostics
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(
+            messages,
+            ["cannot read `missing.qv`", "unexpected character `#`"]
+        );
+    }
+
+    #[test]
+    fn use_paths_are_parsed() {
+        let mut host = memory(&[("main.qv", "use a::b2::_c;\n"), ("a/b2/_c.qv", "")]);
+        let (program, report) = load_main(&mut host);
+        assert!(report.diagnostics.is_empty(), "{}", rendered(&report));
+        assert!(program.unwrap().items.is_empty());
+        for (text, message) in [
+            ("use;", "expected a file name, found `;`"),
+            ("use a::;", "expected a file or directory name, found `;`"),
+            ("use a b;", "expected `::` or `;`, found `b`"),
+            ("use a:b;", "expected `::` or `;`, found `:`"),
+            (
+                "use true;",
+                "`true` is reserved and cannot be used as a name",
+            ),
+            (
+                "area x { use a; }",
+                "`use` is only allowed at the top level of a file",
+            ),
+            (
+                "room x { use a; }",
+                "`use` is only allowed at the top level of a file",
+            ),
+            ("import \"a.qv\";", "`import` is not a Questive declaration"),
+        ] {
+            let mut host = memory(&[("main.qv", text)]);
+            let (_, report) = load_main(&mut host);
+            let messages: Vec<&str> = report
+                .diagnostics
+                .iter()
+                .map(|d| d.message.as_str())
+                .collect();
+            assert_eq!(messages, [message], "{text}");
+        }
+    }
+
+    /// Checks `main.qv` with `world.qv` beside it, and returns the
+    /// rendered diagnostics.
+    fn check_with_world(main: &str, world: &str) -> String {
+        let mut host = memory(&[("main.qv", main), ("world.qv", world)]);
+        let (program, mut report) = load_main(&mut host);
+        let mut read = |_: &str| Err(io::Error::from(io::ErrorKind::NotFound));
+        let (_, diagnostics) = crate::check::check(&program.unwrap(), &mut read);
+        report.diagnostics.extend(diagnostics);
+        rendered(&report)
+    }
+
+    #[test]
+    fn bindings_are_visible_after_the_import_that_declares_them() {
+        let world = "var $count = 0;\n";
+        let after =
+            "object ego { location = r; }\nuse world;\nroom r { on enter { $count += 1; } }\n";
+        assert_eq!(check_with_world(after, world), "");
+        let before =
+            "object ego { location = r; }\nroom r { on enter { $count += 1; } }\nuse world;\n";
+        assert_eq!(
+            check_with_world(before, world),
+            "\
+error: cannot find variable `$count`
+ --> main.qv:2:21
+  |
+2 | room r { on enter { $count += 1; } }
+  |                     ^^^^^^
+note: `$count` is declared later, here
+ --> world.qv:1:5
+  |
+1 | var $count = 0;
+  |     ^^^^^^
+  = note: a variable can only be used after its declaration
+"
+        );
+    }
+
+    #[test]
+    fn a_room_property_named_use_is_not_an_import() {
+        let mut host = memory(&[("main.qv", "room x { use = 1; }")]);
+        let (program, report) = load_main(&mut host);
+        assert!(report.diagnostics.is_empty(), "{}", rendered(&report));
+        let program = program.unwrap();
+        let Item::Room(room) = &program.items[0] else {
+            panic!("expected a room");
+        };
+        assert_eq!(room.properties[0].name.name, "use");
+    }
+}

@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
+use questive::FsHost;
 use questive::diagnostic::escape;
+use questive::load::Main;
 use questive::output::{OutputError, write_files};
 
 /// The Questive compiler. Compiles a game to AGI 2 files.
@@ -36,18 +38,30 @@ const STACK_SIZE: usize = 32 * 1024 * 1024;
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let name = cli.input.display().to_string();
-    let bytes = match std::fs::read(&cli.input) {
+    let cannot_read = |error: std::io::Error| {
+        eprintln!("error: cannot read `{}`: {error}", escape(&name));
+        ExitCode::FAILURE
+    };
+    let (mut host, identity) = match FsHost::new(&cli.input) {
+        Ok(host) => host,
+        Err(error) => return cannot_read(error),
+    };
+    let bytes = match std::fs::read(&identity) {
         Ok(bytes) => bytes,
-        Err(error) => {
-            eprintln!("error: cannot read `{}`: {error}", escape(&name));
-            return ExitCode::FAILURE;
-        }
+        Err(error) => return cannot_read(error),
     };
     let mut read = questive::read_relative_to(&cli.input, questive::agi::MAX_RESOURCE_LEN);
     let (files, report) = std::thread::scope(|scope| {
         let compiler = std::thread::Builder::new()
             .stack_size(STACK_SIZE)
-            .spawn_scoped(scope, || questive::compile_source(&name, &bytes, &mut read))
+            .spawn_scoped(scope, || {
+                let main = Main {
+                    name: &name,
+                    identity: identity.clone(),
+                    bytes: &bytes,
+                };
+                questive::compile_program(main, &mut host, &mut read)
+            })
             .expect("start the compiler thread");
         compiler
             .join()
