@@ -126,7 +126,7 @@ area island {
             if $beach_visits == 1 {
                 print("You are on a sandy beach on Gull Island. Above you, the old lighthouse stands on its headland.");
             } else {
-                print("You are back on the beach. Above you, the lighthouse keeps watch from its headland.");
+                print("You are back on the beach, for visit number $beach_visits. Above you, the lighthouse keeps watch from its headland.");
             }
 
             // At high tide the waves drive the gulls up onto the headland, and
@@ -136,11 +136,11 @@ area island {
                 $noise *= 2;
             }
             if $noise < 6 {
-                print("A few gulls wheel over the headland.");
+                print("A few gulls wheel over the headland: you count $gulls.");
             } else if $noise < 12 {
-                print("Gulls crowd the ledges of the headland, calling to each other.");
+                print("Gulls crowd the ledges of the headland, calling to each other. You count $gulls.");
             } else {
-                print("The headland is white with gulls, and their cries drown out the sea.");
+                print("The headland is white with $gulls gulls, and their cries drown out the sea.");
             }
         }
     }
@@ -195,9 +195,9 @@ area island {
             if $gulls < 3 {
                 print("A gull drifts over the top of the cliff.");
             } else if $gulls < 6 {
-                print("Gulls glide over the top of the cliff, from the headland beyond.");
+                print("Gulls glide over the top of the cliff, from the headland beyond: you can see $gulls of them from here.");
             } else {
-                print("Gulls stream over the top of the cliff in a noisy cloud.");
+                print("Gulls stream over the top of the cliff in a noisy cloud: you can see $gulls of them from here.");
             }
 
             $tide = ($tide + 1) % $stages;
@@ -218,7 +218,7 @@ area island {
             if $cave_trips == 1 {
                 print("You light the candle you brought with you, and step into the dark.");
             } else {
-                print("You light a new candle, and step into the dark again.");
+                print("You light a new candle for trip $cave_trips into the caves, and step into the dark again.");
             }
         }
 

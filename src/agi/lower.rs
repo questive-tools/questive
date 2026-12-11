@@ -1970,7 +1970,7 @@ mod tests {
             walk(&mut game, RIGHT),
             [
                 "[mouth]",
-                "You light a new candle, and step into the dark again.",
+                "You light a new candle for trip 2 into the caves, and step into the dark again.",
                 MOUTH
             ]
         );
