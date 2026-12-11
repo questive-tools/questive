@@ -117,3 +117,27 @@ The implementation's tests should cover, besides the language rules:
 - `\$`, `\\`, a backslash written before an interpolation, and `\$` followed by a name, which is text;
 - a boolean used more than once in a message, sharing one string, and the limit of 11 different booleans, with 11 accepted and 12 an error;
 - the length limit, with 569 shown characters accepted and 570 an error, counting unknown integers and booleans at their widest, and a message without interpolations over the limit.
+
+## Compiled interpolation
+
+The test game above was written by hand. To check what the compiler itself generates, [`agi-interpolation/probe.qv`](agi-interpolation/probe.qv) is an ordinary Questive game that uses interpolation, and it is compiled with `qvc`:
+
+```text
+qvc -o OUTPUT_DIR docs/research/agi-interpolation/probe.qv
+```
+
+Copy an interpreter's files beside the output to run it. Its room prints nine messages, each labelled with a letter and saying what it should show. The game was compiled with `qvc` from commit `32b57f3` with the source in this directory, and run on interpreter 2.936 under DOSBox-X 2026.01.02. Every message showed what it says it should:
+
+| Message | Covers | 2.936 shows |
+|---|---|---|
+| `A` | integers that are not known (`$n`, `$big`) and one that is (`$k`) | `n=7 big=255 k=5` |
+| `B` | one boolean shown three times, sharing a string | `true, true, true` |
+| `C` | an integer and a boolean assigned between messages | `n=42 ready=false` |
+| `D` | adjacent interpolations, and a written or known digit or `\|` after an integer or boolean | `425 420 42\|3 false5 false\| 4242` |
+| `E` | `\$`, `\\`, a backslash before and after an interpolation, and two backslashes | `$n \ \42 42\ \\` |
+| `F` | 11 different booleans in one message, using `s1` to `s11` | `true false true false true false true false true false true` |
+| `G` | three of those booleans changed, and one shown twice | `false true false false` |
+| `H` | 569 characters without spaces: `H:`, `$big` as 255, `$ready` as `false` and 559 dots | the whole message in 19 lines, the last of 29 characters |
+| `I` | the game going on after `H` | `done` |
+
+With one more dot, `H` is an error at compile time, as it could show 570 characters. The test `interpolation_probe_shows_what_2936_showed` in `src/agi/lower.rs` runs the same game in the simulator and checks that it shows this text, so the simulator and the interpreter can be compared.

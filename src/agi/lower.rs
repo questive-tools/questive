@@ -3169,6 +3169,33 @@ mod tests {
         ));
     }
 
+    /// The interpolation probe game shows what it showed on 2.936 (see
+    /// `docs/research/agi-interpolation.md`, "Compiled interpolation").
+    #[test]
+    fn interpolation_probe_shows_what_2936_showed() {
+        let source = include_str!("../../docs/research/agi-interpolation/probe.qv");
+        let resources = compile(source, &[]).unwrap_or_else(|errors| panic!("{errors:?}"));
+        let mut game = super::super::sim::Machine::new(resources.logics);
+        game.settle();
+        let h = format!("H:255false{}", ".".repeat(559));
+        assert_eq!(h.len(), MAX_MESSAGE_CHARS);
+        assert_eq!(
+            game.printed(),
+            [
+                "A: n=7 big=255 k=5 (want n=7 big=255 k=5)",
+                "B: true, true, true (want true, true, true)",
+                "C: n=42 ready=false (want n=42 ready=false)",
+                "D: 425 420 42|3 false5 false| 4242 (want 425 420 42|3 false5 false| 4242)",
+                r"E: $n \ \42 42\ \\ (want $n \ \42 42\ \\)",
+                "F: true false true false true false true false true false true (want true, \
+                 false, alternating, true last)",
+                "G: false true false false (want false true false false)",
+                &h,
+                "I: done (want the game to go on)",
+            ]
+        );
+    }
+
     fn compile_ok(globals: &str, handler: &str) -> bool {
         let source = format!(
             "object ego {{ location = r; }} {globals} room r {{ on enter {{ {handler} }} }}"
