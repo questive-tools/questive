@@ -403,6 +403,68 @@ fn chapter_7_views_are_packaged_unchanged() {
     views_are_packaged_unchanged("07-into-the-caves", &["ego.agv", "crab.agv", "gull.agv"]);
 }
 
+/// The error shown in chapter 8's "Mistakes" section is what `qvc` reports:
+/// `$stages` declared after the file that uses it is imported.
+#[test]
+fn import_order_mistake_matches_qvc() {
+    mistake_matches_qvc(
+        "08-charting-the-island",
+        "island.qv",
+        "let $stages = 4;\n\n// The island, with the beach and the cove, and then the caves.\n\
+         use world::island;\nuse world::caves;\n",
+        "// The island, with the beach and the cove, and then the caves.\n\
+         use world::island;\nuse world::caves;\n\nlet $stages = 4;\n",
+    );
+}
+
+/// Chapter 8's game is chapter 7's, split across files, and a chart. Without
+/// the chart, it compiles to chapter 7's files, byte for byte.
+#[test]
+fn chapter_8_without_its_chart_is_chapter_7() {
+    let chapter = tutorial_dir().join("08-charting-the-island");
+    let dir = scratch("chapter-8-without-chart");
+    copy_tree(&chapter, &dir);
+    let main = fs::read_to_string(dir.join("island.qv"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let without = main.replace("use world::chart;\n", "");
+    assert_ne!(without, main);
+    fs::write(dir.join("island.qv"), without).unwrap();
+    let out = qvc(&dir, &["island.qv", "-o", "game"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let chapter_7 = tutorial_dir().join("07-into-the-caves");
+    let out_dir = scratch("chapter-7-for-chapter-8");
+    let out = qvc(&chapter_7, &["island.qv", "-o", out_dir.to_str().unwrap()]);
+    assert!(out.status.success());
+    let mut names: Vec<_> = fs::read_dir(&out_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert!(!names.is_empty());
+    for name in names {
+        assert_eq!(
+            fs::read(dir.join("game").join(&name)).unwrap(),
+            fs::read(out_dir.join(&name)).unwrap(),
+            "{name:?}"
+        );
+    }
+}
+
+/// Chapter 8's views are chapter 7's, packaged unchanged.
+#[test]
+fn chapter_8_views_are_packaged_unchanged() {
+    views_are_packaged_unchanged(
+        "08-charting-the-island",
+        &["ego.agv", "crab.agv", "gull.agv"],
+    );
+}
+
 /// The tutorial's generated art matches the scripts that generate it.
 #[test]
 fn generated_art_is_up_to_date() {

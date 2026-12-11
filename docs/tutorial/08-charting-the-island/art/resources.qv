@@ -1,0 +1,39 @@
+// The pictures and views of Gull Island. Each file is in this directory,
+// beside this file: a resource's file is found relative to the source file
+// that declares it.
+
+picture beach_picture {
+    file = "beach.agp";
+}
+
+picture cove_picture {
+    file = "cove.agp";
+}
+
+picture cave_mouth_picture {
+    file = "cave_mouth.agp";
+}
+
+picture dark_cave_mouth_picture {
+    file = "dark_cave_mouth.agp";
+}
+
+picture pool_picture {
+    file = "underground_pool.agp";
+}
+
+picture dark_pool_picture {
+    file = "dark_underground_pool.agp";
+}
+
+view ego_view {
+    file = "ego.agv";
+}
+
+view crab_view {
+    file = "crab.agv";
+}
+
+view gull_view {
+    file = "gull.agv";
+}
