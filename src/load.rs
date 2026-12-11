@@ -44,7 +44,9 @@ pub struct Main<'a> {
     pub bytes: &'a [u8],
 }
 
-/// The prefix of paths reserved for the standard library.
+/// The first component of paths reserved for the standard library. Only
+/// paths that continue after it, as in `std::adventure`, are reserved: `use
+/// std;` imports a project's own `std.qv`.
 const STD: &str = "std";
 
 /// A loaded program.
@@ -163,7 +165,7 @@ impl Loader<'_> {
     /// Loads the file a `use` at `span` imports, unless it has been loaded
     /// already.
     fn import(&mut self, path: &[String], span: Span) {
-        if path[0] == STD {
+        if path.len() > 1 && path[0] == STD {
             self.diagnostics.push(
                 Diagnostic::error("the standard library is not available yet")
                     .with_span(span)
@@ -504,6 +506,58 @@ note: `a.qv` imports `b.qv` here
         );
         // `std` is never read.
         assert_eq!(host.read, ["missing.qv", "also/missing.qv"]);
+    }
+
+    #[test]
+    fn only_paths_inside_std_are_reserved() {
+        let mut host = memory(&[
+            (
+                "main.qv",
+                "use std;
+use std::std;
+room m {}
+",
+            ),
+            (
+                "std.qv",
+                "room s {}
+",
+            ),
+            (
+                "std/std.qv",
+                "room t {}
+",
+            ),
+        ]);
+        let (program, report) = load_main(&mut host);
+        assert!(program.is_none());
+        let errors: Vec<(&str, &str)> = report
+            .diagnostics
+            .iter()
+            .map(|d| (d.message.as_str(), report.files.slice(d.span.unwrap())))
+            .collect();
+        assert_eq!(
+            errors,
+            [("the standard library is not available yet", "use std::std;")]
+        );
+        assert_eq!(host.read, ["std.qv"]);
+
+        let mut host = memory(&[
+            (
+                "main.qv",
+                "use std;
+room m {}
+",
+            ),
+            (
+                "std.qv",
+                "room s {}
+",
+            ),
+        ]);
+        let (program, report) = load_main(&mut host);
+        assert!(report.diagnostics.is_empty(), "{}", rendered(&report));
+        assert_eq!(names(&program.unwrap()), ["s", "m"]);
     }
 
     #[test]
