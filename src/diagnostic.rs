@@ -118,12 +118,18 @@ impl Diagnostic {
 /// The reported column counts Unicode scalar values in the original source.
 /// The underline is positioned using the terminal display width of the
 /// escaped line, so wide characters take two cells and combining marks none.
+///
+/// # Panics
+///
+/// If the span is not within one placed piece of a source file, which is a
+/// compiler bug.
 fn snippet(out: &mut String, files: &SourceMap, span: Span, label: Option<&str>) {
-    let (file, start) = files.locate(span.start);
-    let end = (start + (span.end - span.start)).min(file.text().len());
-    let (line, column) = file.line_col(start);
+    let (file, range) = files
+        .resolve(span)
+        .unwrap_or_else(|| panic!("{span:?} is not in a placed piece"));
+    let (line, column) = file.line_col(range.start);
     let text = file.line_text(line);
-    let (end_line, end_column) = file.line_col(end);
+    let (end_line, end_column) = file.line_col(range.end);
     let start = column - 1;
     let end = if end_line == line {
         end_column - 1
@@ -214,7 +220,7 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::SourceFile;
+    use crate::source::{FileId, Local, SourceFile};
 
     #[test]
     fn renders_span_label_and_notes() {
@@ -242,28 +248,43 @@ note: first declared here
         );
     }
 
+    /// `main.qv` imports `world.qv` and then `caves.qv`, which imports
+    /// `empty.qv`. `caves.qv` has non-ASCII text before its declaration.
+    fn several() -> (SourceMap, [FileId; 4]) {
+        let mut files = SourceMap::new();
+        let main = files.add(SourceFile::new(
+            "main.qv",
+            "use world;\nuse caves;\nroom a {}\n",
+        ));
+        let world = files.add(SourceFile::new("world.qv", "room a {}\n"));
+        let caves = files.add(SourceFile::new(
+            "caves.qv",
+            "use empty;\n// Höhle 洞窟\nroom b { é }\n",
+        ));
+        let empty = files.add(SourceFile::new("empty.qv", ""));
+        files.place(main, Local::new(0, 10));
+        files.place(world, Local::new(0, 10));
+        files.place(main, Local::new(10, 21));
+        files.place(caves, Local::new(0, 10));
+        files.place(empty, Local::new(0, 0));
+        files.place(caves, Local::new(10, 42));
+        files.place(main, Local::new(21, 32));
+        (files, [main, world, caves, empty])
+    }
+
     #[test]
     fn renders_notes_in_other_files() {
-        // `main.qv` imports `world.qv` after its first line.
-        let mut files = SourceMap::new();
-        let main = files.add(SourceFile::new("main.qv", "use world;\nroom a {}\n"));
-        let world = files.add(SourceFile::new("world.qv", "room a {}\n"));
-        files.place(main, 0, 11);
-        let world_base = files.place(world, 0, 10);
-        let main_base = files.place(main, 11, 21);
+        let (files, [main, world, _, _]) = several();
         let diagnostic = Diagnostic::error("`a` is declared more than once")
-            .with_span(Span::new(main_base + 5, main_base + 6))
-            .with_note_at(
-                Span::new(world_base + 5, world_base + 6),
-                "first declared here",
-            );
+            .with_span(files.span(main, Local::new(27, 28)))
+            .with_note_at(files.span(world, Local::new(5, 6)), "first declared here");
         assert_eq!(
             diagnostic.render(&files),
             "\
 error: `a` is declared more than once
- --> main.qv:2:6
+ --> main.qv:3:6
   |
-2 | room a {}
+3 | room a {}
   |      ^
 note: first declared here
  --> world.qv:1:6
@@ -277,6 +298,47 @@ note: first declared here
             Diagnostic::error("x").render(&files),
             "error: x\n --> main.qv\n"
         );
+    }
+
+    #[test]
+    fn renders_columns_of_imported_text() {
+        let (files, [_, _, caves, _]) = several();
+        // `é` is two bytes, after a line of non-ASCII text.
+        let start = files.file(caves).text().find('é').unwrap();
+        let span = files.span(caves, Local::new(start, start + 2));
+        assert_eq!(
+            Diagnostic::error("x").with_span(span).render(&files),
+            "error: x\n --> caves.qv:3:10\n  |\n3 | room b { é }\n  |          ^\n"
+        );
+    }
+
+    #[test]
+    fn renders_empty_spans_at_piece_ends() {
+        let (files, [main, _, caves, empty]) = several();
+        let render = |span| Diagnostic::error("x").with_span(span).render(&files);
+        // The end of a piece, at an import, is the end of its line.
+        assert!(
+            render(files.span(main, Local::new(10, 10))).contains("main.qv:1:11\n"),
+            "{}",
+            render(files.span(main, Local::new(10, 10)))
+        );
+        // The end of a file, after its last line ending.
+        assert!(render(files.span(caves, Local::new(42, 42))).contains("caves.qv:4:1\n"));
+        assert!(render(files.span(main, Local::new(32, 32))).contains("main.qv:4:1\n"));
+        // An empty file.
+        assert_eq!(
+            render(files.span(empty, Local::new(0, 0))),
+            "error: x\n --> empty.qv:1:1\n  |\n1 | \n  | ^\n"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "is not in a placed piece")]
+    fn spans_across_pieces_are_not_rendered() {
+        let (files, _) = several();
+        Diagnostic::error("x")
+            .with_span(Span::new(5, 15))
+            .render(&files);
     }
 
     #[test]

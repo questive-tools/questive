@@ -1094,8 +1094,7 @@ fn flip(op: BinaryOp) -> BinaryOp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lexer::lex;
-    use crate::parser::parse;
+    use crate::parser::parse_source;
     use crate::source::SourceFile;
 
     const AGI: crate::fold::Limits = crate::fold::Limits {
@@ -1109,7 +1108,7 @@ mod tests {
     fn lower(items: &str, room: &str) -> Result<(Vec<Instr>, Vec<Instr>), Vec<Diagnostic>> {
         let text = format!("{items}\nobject ego {{ location = r; }}\nroom r {{ {room} }}");
         let file = SourceFile::new("t.qv", &text);
-        let program = parse(&file, &lex(&file).unwrap()).unwrap();
+        let program = parse_source(file).unwrap();
         let mut read = |_: &str| Err(std::io::Error::other("no files"));
         let (game, diagnostics) = crate::check::check(&program, &mut read);
         let game = game.unwrap_or_else(|| panic!("{diagnostics:?}"));
@@ -1183,7 +1182,7 @@ mod tests {
         let text = "var $g = 1;\nobject ego { location = r; }\n\
                     room r { var $a = 2; }\nroom s { var $b = true; var $c = 3; }";
         let file = SourceFile::new("t.qv", text);
-        let program = parse(&file, &lex(&file).unwrap()).unwrap();
+        let program = parse_source(file).unwrap();
         let mut read = |_: &str| Err(std::io::Error::other("no files"));
         let game = crate::check::check(&program, &mut read).0.unwrap();
         let storage = allocate(&game, &crate::fold::fold(&game, AGI).unwrap()).unwrap();
@@ -1197,7 +1196,7 @@ mod tests {
 
     fn allocated(text: &str) -> Result<Storage, Vec<Diagnostic>> {
         let file = SourceFile::new("t.qv", text);
-        let program = parse(&file, &lex(&file).unwrap()).unwrap();
+        let program = parse_source(file).unwrap();
         let mut read = |_: &str| Err(std::io::Error::other("no files"));
         let (game, diagnostics) = crate::check::check(&program, &mut read);
         let game = game.unwrap_or_else(|| panic!("{diagnostics:?}"));
@@ -1267,7 +1266,7 @@ mod tests {
             "t.qv",
             "object ego { location = r; } area empty { let $x = 200 + 100; } room r {}",
         );
-        let program = parse(&file, &lex(&file).unwrap()).unwrap();
+        let program = parse_source(file).unwrap();
         let mut read = |_: &str| Err(std::io::Error::other("no files"));
         let game = crate::check::check(&program, &mut read).0.unwrap();
         assert_eq!(crate::fold::fold(&game, AGI).unwrap_err().len(), 1);
@@ -1283,7 +1282,7 @@ mod tests {
                     on enter { $a = 20; $c = 0; if $b == 11 && $d == 36 { quit(); } }";
         let text = format!("{items}\nobject ego {{ location = r; }}\nroom r {{ {room} }}");
         let file = SourceFile::new("t.qv", &text);
-        let program = parse(&file, &lex(&file).unwrap()).unwrap();
+        let program = parse_source(file).unwrap();
         let mut read = |_: &str| Err(std::io::Error::other("no files"));
         let game = crate::check::check(&program, &mut read).0.unwrap();
         let storage = allocate(&game, &crate::fold::fold(&game, AGI).unwrap()).unwrap();

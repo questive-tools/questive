@@ -40,12 +40,26 @@ use crate::ast::{
 };
 use crate::diagnostic::Diagnostic;
 use crate::lexer::{self, Token, TokenKind};
-use crate::source::{SourceFile, Span};
+use crate::source::{FileId, SourceMap, Span};
 
-/// Parses a token list produced by [`crate::lexer::lex`].
-pub fn parse(file: &SourceFile, tokens: &[Token]) -> Result<Program, Diagnostic> {
+/// Lexes and parses `file`, which must have been placed in `files` whole.
+pub fn parse_file(files: &SourceMap, file: FileId) -> Result<Program, Diagnostic> {
+    let tokens = lexer::lex(files.file(file)).map_err(|error| error.locate(files, file))?;
+    parse(files, &lexer::place(&tokens, files, file))
+}
+
+/// Lexes and parses a single source file, for tests.
+#[cfg(test)]
+pub(crate) fn parse_source(file: crate::source::SourceFile) -> Result<Program, Diagnostic> {
+    let files = SourceMap::from(file);
+    parse_file(&files, files.main_id())
+}
+
+/// Parses a token list produced by [`crate::lexer::lex`] and placed in
+/// `files` by [`crate::lexer::place`].
+pub fn parse(files: &SourceMap, tokens: &[Token]) -> Result<Program, Diagnostic> {
     Parser {
-        file,
+        files,
         tokens,
         pos: 0,
         nesting: 0,
@@ -55,7 +69,7 @@ pub fn parse(file: &SourceFile, tokens: &[Token]) -> Result<Program, Diagnostic>
 }
 
 struct Parser<'a> {
-    file: &'a SourceFile,
+    files: &'a SourceMap,
     tokens: &'a [Token],
     pos: usize,
     /// How many areas, blocks, parentheses and `!` enclose the current
@@ -138,7 +152,7 @@ impl<'a> Parser<'a> {
     }
 
     fn text(&self, token: Token) -> &'a str {
-        self.file.slice(token.span)
+        self.files.slice(token.span)
     }
 
     fn at_keyword(&self, keyword: &str) -> bool {
@@ -625,7 +639,7 @@ impl<'a> Parser<'a> {
             TokenKind::Str => {
                 self.bump();
                 Ok(Expr::Str {
-                    parts: lexer::string_parts(self.file.text(), token.span)?,
+                    parts: lexer::string_parts(self.files, token.span)?,
                     span: token.span,
                 })
             }
@@ -671,12 +685,60 @@ impl<'a> Parser<'a> {
 mod tests {
     use super::*;
     use crate::ast::{StrPart, Written};
-    use crate::lexer::lex;
+    use crate::source::SourceFile;
 
     fn parse_text(text: &str) -> Result<Program, Diagnostic> {
-        let file = SourceFile::new("t.qv", text);
-        let tokens = lex(&file).unwrap();
-        parse(&file, &tokens)
+        let files = SourceMap::from(SourceFile::new("t.qv", text));
+        parse_file(&files, files.main_id())
+    }
+
+    /// A file placed after another, so that its spans' offsets differ from
+    /// its local byte offsets: tokens, names and string literals must all be
+    /// read through the map.
+    #[test]
+    fn spans_of_a_placed_file_are_read_through_the_map() {
+        let mut files = SourceMap::new();
+        let main = files.add(SourceFile::new("main.qv", "// main\n"));
+        let text = "room beach { on enter { print(\"Hé, \\$ $n ${m}!\"); } }";
+        let other = files.add(SourceFile::new("other.qv", text));
+        files.place(main, crate::source::Local::new(0, 8));
+        let base = files.place(other, crate::source::Local::new(0, text.len()));
+        assert_ne!(base, 0);
+        let program = parse_file(&files, other).unwrap();
+        let Item::Room(room) = &program.items[0] else {
+            panic!("expected a room")
+        };
+        assert_eq!(room.name.span, Span::new(base + 5, base + 10));
+        assert_eq!(files.slice(room.name.span), "beach");
+        let Expr::Str { parts, .. } = &call(&room.handlers[0].body[0]).args[0] else {
+            panic!("expected a string")
+        };
+        let StrPart::Text(written) = &parts[0] else {
+            panic!("expected text")
+        };
+        assert_eq!(written.text, "Hé, $ ");
+        let shown: Vec<&str> = written
+            .spans
+            .iter()
+            .map(|&span| files.slice(span))
+            .collect();
+        assert_eq!(shown, ["H", "é", ",", " ", "\\$", " "]);
+        let names: Vec<(&str, &str)> = parts
+            .iter()
+            .filter_map(|part| match part {
+                StrPart::Var(name) => Some((name.name.as_str(), files.slice(name.span))),
+                StrPart::Text(_) => None,
+            })
+            .collect();
+        assert_eq!(names, [("$n", "$n"), ("$m", "${m}")]);
+        // A lexical error is located in the placed file too.
+        let mut files = SourceMap::new();
+        let main = files.add(SourceFile::new("main.qv", "// main\n"));
+        let other = files.add(SourceFile::new("other.qv", "room # {}"));
+        files.place(main, crate::source::Local::new(0, 8));
+        let base = files.place(other, crate::source::Local::new(0, 9));
+        let error = parse_file(&files, other).unwrap_err();
+        assert_eq!(error.span, Some(Span::new(base + 5, base + 6)));
     }
 
     fn call(stmt: &Stmt) -> &Call {
