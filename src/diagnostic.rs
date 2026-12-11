@@ -4,7 +4,7 @@ use std::fmt::Write;
 
 use unicode_width::UnicodeWidthStr;
 
-use crate::source::{SourceFile, Span};
+use crate::source::{SourceMap, Span};
 
 /// How serious a diagnostic is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,19 +91,20 @@ impl Diagnostic {
         self
     }
 
-    /// Renders the diagnostic for a terminal, quoting the source.
-    pub fn render(&self, file: &SourceFile) -> String {
+    /// Renders the diagnostic for a terminal, quoting the source. A
+    /// diagnostic without a span is shown at the main source file.
+    pub fn render(&self, files: &SourceMap) -> String {
         let mut out = String::new();
         writeln!(out, "{}: {}", self.severity.label(), escape(&self.message)).unwrap();
         match self.span {
-            Some(span) => snippet(&mut out, file, span, self.label.as_deref()),
-            None => writeln!(out, " --> {}", escape(file.name())).unwrap(),
+            Some(span) => snippet(&mut out, files, span, self.label.as_deref()),
+            None => writeln!(out, " --> {}", escape(files.main().name())).unwrap(),
         }
         for note in &self.notes {
             match note.span {
                 Some(span) => {
                     writeln!(out, "note: {}", escape(&note.message)).unwrap();
-                    snippet(&mut out, file, span, None);
+                    snippet(&mut out, files, span, None);
                 }
                 None => writeln!(out, "  = note: {}", escape(&note.message)).unwrap(),
             }
@@ -117,10 +118,18 @@ impl Diagnostic {
 /// The reported column counts Unicode scalar values in the original source.
 /// The underline is positioned using the terminal display width of the
 /// escaped line, so wide characters take two cells and combining marks none.
-fn snippet(out: &mut String, file: &SourceFile, span: Span, label: Option<&str>) {
-    let (line, column) = file.line_col(span.start);
+///
+/// # Panics
+///
+/// If the span is not within one placed piece of a source file, which is a
+/// compiler bug.
+fn snippet(out: &mut String, files: &SourceMap, span: Span, label: Option<&str>) {
+    let (file, range) = files
+        .resolve(span)
+        .unwrap_or_else(|| panic!("{span:?} is not in a placed piece"));
+    let (line, column) = file.line_col(range.start);
     let text = file.line_text(line);
-    let (end_line, end_column) = file.line_col(span.end);
+    let (end_line, end_column) = file.line_col(range.end);
     let start = column - 1;
     let end = if end_line == line {
         end_column - 1
@@ -178,16 +187,19 @@ fn display_char(c: char) -> String {
     }
 }
 
-/// Diagnostics for one source file.
+/// Diagnostics for a program, with its source files.
 #[derive(Debug)]
 pub struct Report {
-    pub file: SourceFile,
+    pub files: SourceMap,
     pub diagnostics: Vec<Diagnostic>,
 }
 
 impl Report {
-    pub fn new(file: SourceFile, diagnostics: Vec<Diagnostic>) -> Self {
-        Report { file, diagnostics }
+    pub fn new(files: impl Into<SourceMap>, diagnostics: Vec<Diagnostic>) -> Self {
+        Report {
+            files: files.into(),
+            diagnostics,
+        }
     }
 
     /// Whether any diagnostic is an error, so compilation fails.
@@ -199,7 +211,7 @@ impl Report {
     pub fn render(&self) -> String {
         self.diagnostics
             .iter()
-            .map(|diagnostic| diagnostic.render(&self.file))
+            .map(|diagnostic| diagnostic.render(&self.files))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -208,6 +220,7 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::{FileId, Local, SourceFile};
 
     #[test]
     fn renders_span_label_and_notes() {
@@ -218,7 +231,7 @@ mod tests {
             .with_note_at(Span::new(5, 6), "first declared here")
             .with_note("reopening declarations is not supported yet");
         assert_eq!(
-            diagnostic.render(&file),
+            diagnostic.render(&SourceMap::from(file)),
             "\
 error: `a` is declared more than once
  --> game.qv:2:6
@@ -235,6 +248,99 @@ note: first declared here
         );
     }
 
+    /// `main.qv` imports `world.qv` and then `caves.qv`, which imports
+    /// `empty.qv`. `caves.qv` has non-ASCII text before its declaration.
+    fn several() -> (SourceMap, [FileId; 4]) {
+        let mut files = SourceMap::new();
+        let main = files.add(SourceFile::new(
+            "main.qv",
+            "use world;\nuse caves;\nroom a {}\n",
+        ));
+        let world = files.add(SourceFile::new("world.qv", "room a {}\n"));
+        let caves = files.add(SourceFile::new(
+            "caves.qv",
+            "use empty;\n// Höhle 洞窟\nroom b { é }\n",
+        ));
+        let empty = files.add(SourceFile::new("empty.qv", ""));
+        files.place(main, Local::new(0, 10));
+        files.place(world, Local::new(0, 10));
+        files.place(main, Local::new(10, 21));
+        files.place(caves, Local::new(0, 10));
+        files.place(empty, Local::new(0, 0));
+        files.place(caves, Local::new(10, 42));
+        files.place(main, Local::new(21, 32));
+        (files, [main, world, caves, empty])
+    }
+
+    #[test]
+    fn renders_notes_in_other_files() {
+        let (files, [main, world, _, _]) = several();
+        let diagnostic = Diagnostic::error("`a` is declared more than once")
+            .with_span(files.span(main, Local::new(27, 28)))
+            .with_note_at(files.span(world, Local::new(5, 6)), "first declared here");
+        assert_eq!(
+            diagnostic.render(&files),
+            "\
+error: `a` is declared more than once
+ --> main.qv:3:6
+  |
+3 | room a {}
+  |      ^
+note: first declared here
+ --> world.qv:1:6
+  |
+1 | room a {}
+  |      ^
+"
+        );
+        // A diagnostic without a span is shown at the main file.
+        assert_eq!(
+            Diagnostic::error("x").render(&files),
+            "error: x\n --> main.qv\n"
+        );
+    }
+
+    #[test]
+    fn renders_columns_of_imported_text() {
+        let (files, [_, _, caves, _]) = several();
+        // `é` is two bytes, after a line of non-ASCII text.
+        let start = files.file(caves).text().find('é').unwrap();
+        let span = files.span(caves, Local::new(start, start + 2));
+        assert_eq!(
+            Diagnostic::error("x").with_span(span).render(&files),
+            "error: x\n --> caves.qv:3:10\n  |\n3 | room b { é }\n  |          ^\n"
+        );
+    }
+
+    #[test]
+    fn renders_empty_spans_at_piece_ends() {
+        let (files, [main, _, caves, empty]) = several();
+        let render = |span| Diagnostic::error("x").with_span(span).render(&files);
+        // The end of a piece, at an import, is the end of its line.
+        assert!(
+            render(files.span(main, Local::new(10, 10))).contains("main.qv:1:11\n"),
+            "{}",
+            render(files.span(main, Local::new(10, 10)))
+        );
+        // The end of a file, after its last line ending.
+        assert!(render(files.span(caves, Local::new(42, 42))).contains("caves.qv:4:1\n"));
+        assert!(render(files.span(main, Local::new(32, 32))).contains("main.qv:4:1\n"));
+        // An empty file.
+        assert_eq!(
+            render(files.span(empty, Local::new(0, 0))),
+            "error: x\n --> empty.qv:1:1\n  |\n1 | \n  | ^\n"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "is not in a placed piece")]
+    fn spans_across_pieces_are_not_rendered() {
+        let (files, _) = several();
+        Diagnostic::error("x")
+            .with_span(Span::new(5, 15))
+            .render(&files);
+    }
+
     #[test]
     fn renders_warning() {
         let file = SourceFile::new("game.qv", "room a {}\n");
@@ -242,7 +348,7 @@ note: first declared here
         assert!(!diagnostic.is_error());
         assert!(
             diagnostic
-                .render(&file)
+                .render(&SourceMap::from(file))
                 .starts_with("warning: unused room\n")
         );
     }
@@ -261,7 +367,7 @@ note: first declared here
         let file = SourceFile::new("game.qv", "");
         let diagnostic = Diagnostic::error("no `ego` object is declared");
         assert_eq!(
-            diagnostic.render(&file),
+            diagnostic.render(&SourceMap::from(file)),
             "error: no `ego` object is declared\n --> game.qv\n"
         );
     }
@@ -271,7 +377,7 @@ note: first declared here
         let file = SourceFile::new("game.qv", "\tabc\ndef");
         let diagnostic = Diagnostic::error("x").with_span(Span::new(2, 7));
         assert_eq!(
-            diagnostic.render(&file),
+            diagnostic.render(&SourceMap::from(file)),
             "error: x\n --> game.qv:1:3\n  |\n1 |     abc\n  |      ^^\n"
         );
     }
@@ -282,7 +388,7 @@ note: first declared here
         let file = SourceFile::new("game.qv", "// \u{1b}[2J\u{9b}x\u{7f} $");
         let offset = file.text().find('$').unwrap();
         let diagnostic = Diagnostic::error("x").with_span(Span::new(offset, offset + 1));
-        let rendered = diagnostic.render(&file);
+        let rendered = diagnostic.render(&SourceMap::from(file));
         assert!(!rendered.contains(['\u{1b}', '\u{9b}', '\u{7f}']));
         assert!(
             rendered.ends_with(
@@ -301,7 +407,7 @@ note: first declared here
         let diagnostic = Diagnostic::error("x").with_span(Span::new(4, 5));
         assert!(
             diagnostic
-                .render(&file)
+                .render(&SourceMap::from(file))
                 .ends_with("1 | room<U+000D>hello\n  |     ^^^^^^^^\n")
         );
     }
@@ -313,7 +419,7 @@ note: first declared here
         let offset = file.text().find('$').unwrap();
         let rendered = Diagnostic::error("x")
             .with_span(Span::new(offset, offset + 1))
-            .render(&file);
+            .render(&SourceMap::from(file));
         assert!(rendered.contains("game.qv:1:10\n"), "{rendered}");
         assert!(
             rendered.ends_with(&format!("  | {}^\n", " ".repeat(10))),
@@ -323,7 +429,7 @@ note: first declared here
         let file = SourceFile::new("game.qv", "x 漢字 y");
         let rendered = Diagnostic::error("x")
             .with_span(Span::new(2, 8))
-            .render(&file);
+            .render(&SourceMap::from(file));
         assert!(rendered.ends_with("  |   ^^^^\n"), "{rendered}");
     }
 
@@ -338,7 +444,7 @@ note: first declared here
         let file = SourceFile::new("evil\u{1b}]0;x\u{7}.qv", "room");
         let diagnostic = Diagnostic::error("bad \u{1b}").with_note("n\u{1b}");
         assert_eq!(
-            diagnostic.render(&file),
+            diagnostic.render(&SourceMap::from(file)),
             "error: bad <U+001B>\n --> evil<U+001B>]0;x<U+0007>.qv\n  = note: n<U+001B>\n"
         );
     }

@@ -23,7 +23,7 @@ use std::path::Path;
 pub use check::ReadFile;
 pub use diagnostic::{Diagnostic, Report, Severity};
 pub use game::Game;
-pub use source::{SourceFile, Span};
+pub use source::{SourceFile, SourceMap, Span};
 
 /// Decodes, parses and checks one source file, reading the resource files
 /// it declares with `read`.
@@ -35,16 +35,13 @@ pub fn check_source(name: &str, bytes: &[u8], read: &mut ReadFile) -> (Option<Ga
         Ok(file) => file,
         Err(report) => return (None, report),
     };
-    let tokens = match lexer::lex(&file) {
-        Ok(tokens) => tokens,
-        Err(diagnostic) => return (None, Report::new(file, vec![diagnostic])),
-    };
-    let program = match parser::parse(&file, &tokens) {
+    let files = SourceMap::from(file);
+    let program = match parser::parse_file(&files, files.main_id()) {
         Ok(program) => program,
-        Err(diagnostic) => return (None, Report::new(file, vec![diagnostic])),
+        Err(diagnostic) => return (None, Report::new(files, vec![diagnostic])),
     };
     let (game, diagnostics) = check::check(&program, read);
-    (game, Report::new(file, diagnostics))
+    (game, Report::new(files, diagnostics))
 }
 
 /// Decodes, checks and compiles one source file to AGI 2 game files,

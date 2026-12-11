@@ -1166,20 +1166,18 @@ fn method_statement(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lexer::lex;
-    use crate::parser::parse;
+    use crate::parser::parse_source;
     use crate::source::SourceFile;
 
     /// Checks `text` with resource files read from `files`, recording the
     /// paths read.
     fn check_files(text: &str, files: &[(&str, &[u8])]) -> (Option<Game>, Vec<Diagnostic>) {
         let file = SourceFile::new("t.qv", text);
-        let tokens = lex(&file).unwrap();
         let mut read = |path: &str| match files.iter().find(|(name, _)| *name == path) {
             Some((_, data)) => Ok(data.to_vec()),
             None => Err(io::Error::new(io::ErrorKind::NotFound, "not found")),
         };
-        check(&parse(&file, &tokens).unwrap(), &mut read)
+        check(&parse_source(file).unwrap(), &mut read)
     }
 
     fn check_text(text: &str) -> Result<Game, Vec<Diagnostic>> {

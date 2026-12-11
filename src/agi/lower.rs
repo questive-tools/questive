@@ -1256,8 +1256,7 @@ mod tests {
     fn compile(text: &str, files: &[(&str, Vec<u8>)]) -> Result<Resources, Vec<Diagnostic>> {
         use crate::source::SourceFile;
         let file = SourceFile::new("t.qv", text);
-        let tokens = crate::lexer::lex(&file).unwrap();
-        let program = crate::parser::parse(&file, &tokens).unwrap();
+        let program = crate::parser::parse_source(file).unwrap();
         let mut read = |path: &str| match files.iter().find(|(name, _)| *name == path) {
             Some((_, data)) => Ok(data.clone()),
             None => Err(std::io::Error::other("no such file")),

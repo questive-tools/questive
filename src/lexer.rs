@@ -13,7 +13,7 @@
 
 use crate::ast::{Ident, StrPart, Written};
 use crate::diagnostic::Diagnostic;
-use crate::source::{SourceFile, Span};
+use crate::source::{FileId, Local, SourceFile, SourceMap, Span};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenKind {
@@ -54,15 +54,50 @@ pub enum TokenKind {
     Eof,
 }
 
+/// A token. The lexer gives each token a [`Local`] range in its file;
+/// [`place`] translates them to spans once the file has been placed in a
+/// [`SourceMap`], and the parser reads tokens with spans.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Token {
+pub struct Token<S = Span> {
     pub kind: TokenKind,
-    pub span: Span,
+    pub span: S,
+}
+
+/// A lexical error, at a local range of the file being lexed. Its
+/// diagnostic has no span until [`LexError::locate`] gives it one.
+#[derive(Debug)]
+pub struct LexError {
+    pub at: Local,
+    pub diagnostic: Diagnostic,
+}
+
+impl LexError {
+    fn new(at: Local, diagnostic: Diagnostic) -> Self {
+        LexError { at, diagnostic }
+    }
+
+    /// The diagnostic, at the error's span in `file`, which must have been
+    /// placed in `files`.
+    pub fn locate(self, files: &SourceMap, file: FileId) -> Diagnostic {
+        self.diagnostic.with_span(files.span(file, self.at))
+    }
+}
+
+/// Translates tokens lexed from `file` to spans, once the ranges they are
+/// in have been placed in `files`.
+pub fn place(tokens: &[Token<Local>], files: &SourceMap, file: FileId) -> Vec<Token> {
+    tokens
+        .iter()
+        .map(|token| Token {
+            kind: token.kind,
+            span: files.span(file, token.span),
+        })
+        .collect()
 }
 
 /// Tokenizes a source file, stopping at the first lexical error. The token
 /// list always ends with an [`TokenKind::Eof`] token.
-pub fn lex(file: &SourceFile) -> Result<Vec<Token>, Diagnostic> {
+pub fn lex(file: &SourceFile) -> Result<Vec<Token<Local>>, LexError> {
     let text = file.text();
     let mut chars = text.char_indices().peekable();
     let mut tokens = Vec::new();
@@ -71,17 +106,17 @@ pub fn lex(file: &SourceFile) -> Result<Vec<Token>, Diagnostic> {
         let next_char = chars.peek().map(|&(_, c)| c);
         let punct = |kind| Token {
             kind,
-            span: Span::new(start, start + 1),
+            span: Local::new(start, start + 1),
         };
         match c {
             ' ' | '\t' | '\n' => {}
             '\r' => {
                 if next_char != Some('\n') {
-                    return Err(
+                    return Err(LexError::new(
+                        Local::new(start, start + 1),
                         Diagnostic::error("carriage return not followed by a line feed")
-                            .with_span(Span::new(start, start + 1))
                             .with_note("line endings must be LF or CRLF"),
-                    );
+                    ));
                 }
             }
             '/' if next_char == Some('/') => {
@@ -111,7 +146,7 @@ pub fn lex(file: &SourceFile) -> Result<Vec<Token>, Diagnostic> {
                     chars.next();
                     tokens.push(Token {
                         kind: with_eq,
-                        span: Span::new(start, start + 2),
+                        span: Local::new(start, start + 2),
                     });
                 } else {
                     tokens.push(punct(single));
@@ -119,9 +154,11 @@ pub fn lex(file: &SourceFile) -> Result<Vec<Token>, Diagnostic> {
             }
             '&' | '|' => {
                 if next_char != Some(c) {
-                    return Err(Diagnostic::error(format!("unexpected character `{c}`"))
-                        .with_span(Span::new(start, start + 1))
-                        .with_note(format!("did you mean `{c}{c}`?")));
+                    return Err(LexError::new(
+                        Local::new(start, start + 1),
+                        Diagnostic::error(format!("unexpected character `{c}`"))
+                            .with_note(format!("did you mean `{c}{c}`?")),
+                    ));
                 }
                 chars.next();
                 tokens.push(Token {
@@ -130,7 +167,7 @@ pub fn lex(file: &SourceFile) -> Result<Vec<Token>, Diagnostic> {
                     } else {
                         TokenKind::OrOr
                     },
-                    span: Span::new(start, start + 2),
+                    span: Local::new(start, start + 2),
                 });
             }
             '$' => {
@@ -145,16 +182,17 @@ pub fn lex(file: &SourceFile) -> Result<Vec<Token>, Diagnostic> {
                     }
                 }
                 if end == start + 1 {
-                    return Err(Diagnostic::error("expected a variable name after `$`")
-                        .with_span(Span::new(start, start + 1))
-                        .with_note(
+                    return Err(LexError::new(
+                        Local::new(start, start + 1),
+                        Diagnostic::error("expected a variable name after `$`").with_note(
                             "a variable is `$` followed by a name of ASCII letters, digits \
                              and underscores, not starting with a digit",
-                        ));
+                        ),
+                    ));
                 }
                 tokens.push(Token {
                     kind: TokenKind::Var,
-                    span: Span::new(start, end),
+                    span: Local::new(start, end),
                 });
             }
             '{' => tokens.push(punct(TokenKind::LBrace)),
@@ -169,7 +207,7 @@ pub fn lex(file: &SourceFile) -> Result<Vec<Token>, Diagnostic> {
                 let end = string_end(start, &mut chars)?;
                 tokens.push(Token {
                     kind: TokenKind::Str,
-                    span: Span::new(start, end),
+                    span: Local::new(start, end),
                 });
             }
             c if c.is_ascii_digit() => {
@@ -181,25 +219,31 @@ pub fn lex(file: &SourceFile) -> Result<Vec<Token>, Diagnostic> {
                     end = i + 1;
                     chars.next();
                 }
-                let span = Span::new(start, end);
+                let span = Local::new(start, end);
                 let literal = &text[start..end];
                 if let Some(bad) = literal.find(|c: char| !c.is_ascii_digit()) {
-                    return Err(Diagnostic::error("invalid integer literal")
-                        .with_span(span)
-                        .with_label(format!("`{}` is not a decimal digit", &literal[bad..=bad]))
-                        .with_note(
-                            "integer literals are decimal digits, and names may not start \
+                    return Err(LexError::new(
+                        span,
+                        Diagnostic::error("invalid integer literal")
+                            .with_label(format!("`{}` is not a decimal digit", &literal[bad..=bad]))
+                            .with_note(
+                                "integer literals are decimal digits, and names may not start \
                              with a digit",
-                        ));
+                            ),
+                    ));
                 }
                 if literal.len() > 1 && literal.starts_with('0') {
                     let trimmed = literal.trim_start_matches('0');
                     let value = if trimmed.is_empty() { "0" } else { trimmed };
-                    return Err(Diagnostic::error("integer literal with a leading zero")
-                        .with_span(span)
-                        .with_note(format!(
-                            "write `{value}`; leading zeros are reserved for other number bases"
-                        )));
+                    return Err(LexError::new(
+                        span,
+                        Diagnostic::error("integer literal with a leading zero").with_note(
+                            format!(
+                                "write `{value}`; leading zeros are reserved for other \
+                                 number bases"
+                            ),
+                        ),
+                    ));
                 }
                 tokens.push(Token {
                     kind: TokenKind::Int,
@@ -217,7 +261,7 @@ pub fn lex(file: &SourceFile) -> Result<Vec<Token>, Diagnostic> {
                 }
                 tokens.push(Token {
                     kind: TokenKind::Ident,
-                    span: Span::new(start, end),
+                    span: Local::new(start, end),
                 });
             }
             c => return Err(unexpected_character(c, start)),
@@ -226,7 +270,7 @@ pub fn lex(file: &SourceFile) -> Result<Vec<Token>, Diagnostic> {
 
     tokens.push(Token {
         kind: TokenKind::Eof,
-        span: Span::new(text.len(), text.len()),
+        span: Local::new(text.len(), text.len()),
     });
     Ok(tokens)
 }
@@ -237,7 +281,7 @@ pub fn lex(file: &SourceFile) -> Result<Vec<Token>, Diagnostic> {
 fn string_end(
     start: usize,
     chars: &mut impl Iterator<Item = (usize, char)>,
-) -> Result<usize, Diagnostic> {
+) -> Result<usize, LexError> {
     let mut escaped = false;
     for (i, c) in chars {
         match c {
@@ -248,23 +292,28 @@ fn string_end(
             _ => {}
         }
     }
-    Err(Diagnostic::error("unterminated string literal")
-        .with_span(Span::new(start, start + 1))
-        .with_label("string literal starts here")
-        .with_note("string literals must end on the line where they start"))
+    Err(LexError::new(
+        Local::new(start, start + 1),
+        Diagnostic::error("unterminated string literal")
+            .with_label("string literal starts here")
+            .with_note("string literals must end on the line where they start"),
+    ))
 }
 
 /// Splits a string literal into its written text and interpolations.
-/// `text` is the source file's text, and `span` the literal, including its
-/// quotes, as the lexer found it.
+/// `span` is the literal, including its quotes, as the lexer found it, in
+/// `files`.
 ///
 /// `\$` is a dollar sign and `\\` a backslash; any other backslash is an
 /// error. `$` followed by an ASCII letter or `_` interpolates the binding
 /// named by every ASCII letter, digit and `_` that follows, and `${name}`
 /// interpolates `name`. Any other `$` is an error.
-pub fn string_parts(text: &str, span: Span) -> Result<Vec<StrPart>, Diagnostic> {
+pub fn string_parts(files: &SourceMap, span: Span) -> Result<Vec<StrPart>, Diagnostic> {
+    // A token is within one piece, so its text and its span are contiguous,
+    // and an offset into the body gives a span by adding the body's start.
+    let text = files.slice(span);
+    let body = &text[1..text.len() - 1];
     let body_start = span.start + 1;
-    let body = &text[body_start..span.end - 1];
     let mut parts = Vec::new();
     let mut written = Written::default();
     let mut chars = body.char_indices().peekable();
@@ -301,7 +350,7 @@ pub fn string_parts(text: &str, span: Span) -> Result<Vec<StrPart>, Diagnostic> 
                     parts.push(StrPart::Text(std::mem::take(&mut written)));
                 }
                 parts.push(StrPart::Var(Ident {
-                    name: format!("${}", &text[name_start..name_end]),
+                    name: format!("${}", &body[name_start - body_start..name_end - body_start]),
                     span: Span::new(at, name_end + usize::from(braced)),
                 }));
             }
@@ -338,19 +387,19 @@ fn bad_interpolation(at: usize, braced: bool) -> Diagnostic {
     }
 }
 
-fn unexpected_character(c: char, start: usize) -> Diagnostic {
+fn unexpected_character(c: char, start: usize) -> LexError {
     let shown = if c.is_ascii_graphic() {
         format!("`{c}`")
     } else {
         format!("U+{:04X}", c as u32)
     };
-    let diagnostic = Diagnostic::error(format!("unexpected character {shown}"))
-        .with_span(Span::new(start, start + c.len_utf8()));
-    if !c.is_ascii() && c.is_alphabetic() {
+    let diagnostic = Diagnostic::error(format!("unexpected character {shown}"));
+    let diagnostic = if !c.is_ascii() && c.is_alphabetic() {
         diagnostic.with_note("identifiers may only contain ASCII letters, digits and underscores")
     } else {
         diagnostic
-    }
+    };
+    LexError::new(Local::new(start, start + c.len_utf8()), diagnostic)
 }
 
 #[cfg(test)]
@@ -364,7 +413,9 @@ mod tests {
     }
 
     fn error(text: &str) -> Diagnostic {
-        lex(&SourceFile::new("t.qv", text)).unwrap_err()
+        let files = SourceMap::from(SourceFile::new("t.qv", text));
+        let error = lex(files.main()).unwrap_err();
+        error.locate(&files, files.main_id())
     }
 
     #[test]
@@ -417,7 +468,8 @@ mod tests {
 
     /// The parts of the string literal that is all of `text`.
     fn parts(text: &str) -> Result<Vec<StrPart>, Diagnostic> {
-        string_parts(text, Span::new(0, text.len()))
+        let files = SourceMap::from(SourceFile::new("t.qv", text));
+        string_parts(&files, Span::new(0, text.len()))
     }
 
     fn written(text: &str, spans: &[(usize, usize)]) -> StrPart {

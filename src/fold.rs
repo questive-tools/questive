@@ -567,8 +567,7 @@ fn division_by_zero(diagnostics: &mut Vec<Diagnostic>, divisor: &Expr) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lexer::lex;
-    use crate::parser::parse;
+    use crate::parser::parse_source;
     use crate::source::SourceFile;
 
     const AGI: Limits = Limits {
@@ -581,8 +580,7 @@ mod tests {
     fn folded(items: &str, room: &str) -> (String, Result<Folded, Vec<Diagnostic>>) {
         let text = format!("{items}\nobject ego {{ location = r; }}\nroom r {{ {room} }}");
         let file = SourceFile::new("t.qv", &text);
-        let tokens = lex(&file).unwrap();
-        let program = parse(&file, &tokens).unwrap();
+        let program = parse_source(file).unwrap();
         let mut read = |_: &str| Err(std::io::Error::other("no files"));
         let (game, diagnostics) = crate::check::check(&program, &mut read);
         let game = game.unwrap_or_else(|| panic!("{diagnostics:?}"));
@@ -976,8 +974,7 @@ mod tests {
             let text =
                 format!("{objects}\n{items}\nobject ego {{ location = r; }}\nroom r {{ {room} }}");
             let file = SourceFile::new("t.qv", &text);
-            let tokens = lex(&file).unwrap();
-            let program = parse(&file, &tokens).unwrap();
+            let program = parse_source(file).unwrap();
             let mut read = |_: &str| Ok(b"view data".to_vec());
             let (game, diagnostics) = crate::check::check(&program, &mut read);
             let game = game.unwrap_or_else(|| panic!("{diagnostics:?}"));
