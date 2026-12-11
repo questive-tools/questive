@@ -1,11 +1,12 @@
 //! Lowers a checked [`Game`] to AGI resources.
 //!
 //! Each room, including those in areas, becomes a logic, numbered from 1 in
-//! declaration order. Each picture that a room uses is numbered from 0 in
-//! declaration order, and so is each view used by `ego` or another object;
-//! unused pictures and views are left out. `ego` is animated object 0, and the other objects follow in
-//! declaration order. Logic 0 is the main logic, which the interpreter runs
-//! every cycle:
+//! the order of the area tree (see `room_numbers`), which is declaration
+//! order unless an area is reopened. Each picture that a room uses is
+//! numbered from 0 in declaration order, and so is each view used by `ego`
+//! or another object; unused pictures and views are left out. `ego` is
+//! animated object 0, and the other objects follow in declaration order.
+//! Logic 0 is the main logic, which the interpreter runs every cycle:
 //!
 //! ```text
 //! if (!isset(f_started)) {       // first cycle of a new game
@@ -92,7 +93,7 @@
 //! return();
 //! ```
 //!
-//! An area's rooms, including those of the areas nested in it, are declared
+//! An area's rooms, including those of the areas nested in it, are numbered
 //! together, so their numbers are a range. `new.room` sets v1 to the room
 //! being left, and to 0 at the start of a game, so a room knows which of
 //! its areas are newly entered without bookkeeping of its own: those whose
@@ -372,7 +373,8 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         _ => None,
     };
 
-    let start = u8::try_from(game.start_room + 1).expect("room count checked");
+    let room_numbers = room_numbers(game);
+    let start = room_numbers[game.start_room];
     let mut new_game = vec![
         Instr::Set(STARTED_FLAG),
         Instr::AssignN(SPEED_VAR, NORMAL_SPEED),
@@ -452,13 +454,13 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             .iter()
             .any(|area| has_show(&area.on_enter) || has_show(&area.on_exit));
 
-    // The rooms in each area, and the areas nested in it, are declared
+    // The rooms in each area, and the areas nested in it, are numbered
     // together, so their numbers are a range: the first and last room's.
     // An area without rooms is never entered.
     let mut area_rooms: Vec<Option<(u8, u8)>> = vec![None; game.areas.len()];
-    for (index, room) in game.rooms.iter().enumerate() {
-        let number = room_number(index);
-        for area in game.chain(room.area) {
+    for &index in &order(&room_numbers) {
+        let number = room_numbers[index];
+        for area in game.chain(game.rooms[index].area) {
             let range = area_rooms[area].get_or_insert((number, number));
             if range.1 != number {
                 debug_assert_eq!(range.1 + 1, number, "an area's rooms are consecutive");
@@ -501,7 +503,9 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         return Err(diagnostics);
     }
 
-    for (index, (room, folded_room)) in game.rooms.iter().zip(&folded.rooms).enumerate() {
+    // Logics are made in the order of their numbers.
+    for index in order(&room_numbers) {
+        let (room, folded_room) = (&game.rooms[index], &folded.rooms[index]);
         let mut messages = Messages::default();
         let chain = game.chain(room.area);
         let mut prepare = Vec::new();
@@ -565,7 +569,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                 for &area in chain[common..].iter().rev() {
                     code.area_handler(area, &folded.areas[area].on_exit, &mut body);
                 }
-                body.push(Instr::NewRoom(room_number(exit.room)));
+                body.push(Instr::NewRoom(room_numbers[exit.room]));
                 exits.push(Instr::If(Cond::EqualN(EGO_EDGE_VAR, edge), body));
             }
             code.shown().clone()
@@ -715,9 +719,57 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     }
 }
 
-/// The logic number of the room at `index` in the game's rooms.
-fn room_number(index: usize) -> u8 {
-    u8::try_from(index + 1).expect("room count checked")
+/// The logic number of each of the game's rooms, by index, from 1, in the
+/// order of the area tree: the rooms and areas declared directly in the game
+/// or in an area, ordered by their first declarations, with each area's rooms
+/// numbered where the area is. The rooms of an area, and of the areas nested
+/// in it, are therefore numbered together, even if the area is reopened
+/// after other rooms. When no area is reopened, this is declaration order.
+/// There must be at most [`MAX_LOGIC`] rooms.
+fn room_numbers(game: &Game) -> Vec<u8> {
+    /// A room or area, by index.
+    #[derive(Clone, Copy)]
+    enum Node {
+        Room(usize),
+        Area(usize),
+    }
+    // What is declared directly in the game, at index 0, and in each area,
+    // at its index + 1, ordered by first declaration.
+    let mut children: Vec<Vec<(Span, Node)>> = vec![Vec::new(); game.areas.len() + 1];
+    let slot = |area: Option<usize>| area.map_or(0, |area| area + 1);
+    for (index, room) in game.rooms.iter().enumerate() {
+        children[slot(room.area)].push((room.span, Node::Room(index)));
+    }
+    for (index, area) in game.areas.iter().enumerate() {
+        children[slot(area.parent)].push((area.span, Node::Area(index)));
+    }
+    for nodes in &mut children {
+        nodes.sort_by_key(|(span, _)| span.start);
+    }
+    // Walked depth first, without recursion.
+    let mut numbers = vec![0; game.rooms.len()];
+    let mut next = 1;
+    let mut stack: Vec<std::slice::Iter<(Span, Node)>> = vec![children[0].iter()];
+    while let Some(nodes) = stack.last_mut() {
+        match nodes.next() {
+            None => {
+                stack.pop();
+            }
+            Some(&(_, Node::Room(index))) => {
+                numbers[index] = u8::try_from(next).expect("room count checked");
+                next += 1;
+            }
+            Some(&(_, Node::Area(index))) => stack.push(children[index + 1].iter()),
+        }
+    }
+    numbers
+}
+
+/// The indexes of the game's rooms in the order of their numbers.
+fn order(room_numbers: &[u8]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..room_numbers.len()).collect();
+    order.sort_by_key(|&index| room_numbers[index]);
+    order
 }
 
 /// Checks `ego`'s starting position, returning the coordinates. They must
