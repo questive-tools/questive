@@ -155,14 +155,20 @@ pub struct Scope<'a> {
 }
 
 impl<'a> Scope<'a> {
-    /// A scope for checking `program`, whose areas and rooms, in
-    /// declaration order, are `areas` and `rooms`. No bindings are declared
-    /// yet.
-    pub fn new(program: &'a Program, areas: &[&'a AreaDecl], rooms: &[&'a RoomDecl]) -> Self {
+    /// A scope for checking `program`, whose areas and rooms, in the order
+    /// of their first declarations, are `areas` and `rooms`, each given by
+    /// its fragments in declaration order. No bindings are declared yet.
+    pub fn new(program: &'a Program, areas: &[&[&'a AreaDecl]], rooms: &[&[&'a RoomDecl]]) -> Self {
         let globals = bindings(&program.items);
+        let area_bindings = |fragments: &[&'a AreaDecl]| {
+            fragments
+                .iter()
+                .flat_map(|fragment| bindings(&fragment.items))
+                .collect::<Vec<_>>()
+        };
         let mut area_vars: HashMap<&str, Vec<(usize, Span)>> = HashMap::new();
-        for (index, area) in areas.iter().enumerate() {
-            for binding in bindings(&area.items) {
+        for (index, &area) in areas.iter().enumerate() {
+            for binding in area_bindings(area) {
                 area_vars
                     .entry(&binding.name.name)
                     .or_default()
@@ -171,7 +177,7 @@ impl<'a> Scope<'a> {
         }
         let room_decls = rooms;
         let mut rooms: HashMap<&str, [Option<(&str, Span)>; 2]> = HashMap::new();
-        for room in room_decls {
+        for room in room_decls.iter().flat_map(|fragments| fragments.iter()) {
             for binding in &room.bindings {
                 let found = rooms.entry(&binding.name.name).or_default();
                 let place = Some((room.name.name.as_str(), binding.name.span));
@@ -186,9 +192,12 @@ impl<'a> Scope<'a> {
             globals: Bindings::new(globals),
             areas: areas
                 .iter()
-                .map(|area| Bindings::new(bindings(&area.items)))
+                .map(|&area| Bindings::new(area_bindings(area)))
                 .collect(),
-            area_names: areas.iter().map(|area| area.name.name.as_str()).collect(),
+            area_names: areas
+                .iter()
+                .map(|area| area[0].name.name.as_str())
+                .collect(),
             chain: Vec::new(),
             area_vars,
             room: Bindings::default(),
@@ -218,11 +227,12 @@ impl<'a> Scope<'a> {
         checked.map(|(value, ty)| new_binding(binding, ty, value))
     }
 
-    /// Starts checking `room`, in the areas `chain`, outermost first. Its
-    /// bindings are then declared with [`Scope::room_binding`].
-    pub fn enter_room(&mut self, room: &'a RoomDecl, chain: Vec<usize>) {
-        self.room = Bindings::new(&room.bindings);
-        self.room_name = Some(&room.name.name);
+    /// Starts checking the room whose fragments are `room`, in the areas
+    /// `chain`, outermost first. Its bindings, from all of its fragments,
+    /// are then declared with [`Scope::room_binding`].
+    pub fn enter_room(&mut self, room: &[&'a RoomDecl], chain: Vec<usize>) {
+        self.room = Bindings::new(room.iter().flat_map(|fragment| &fragment.bindings));
+        self.room_name = Some(&room[0].name.name);
         self.enter(chain);
     }
 

@@ -87,31 +87,105 @@ struct World<'a> {
 /// relative path using `/` separators.
 pub type ReadFile<'a> = dyn FnMut(Span, &str) -> io::Result<Vec<u8>> + 'a;
 
-/// A program's areas and rooms, in declaration order, wherever they are
-/// declared, each with the index in `areas` of the innermost area it is
-/// in. An area comes before the areas nested in it.
+/// The fragments of an open declaration, in declaration order, and the
+/// index in [`Tree::areas`] of the innermost area its first fragment is in.
+struct Merged<'a, T> {
+    fragments: Vec<&'a T>,
+    /// The first fragment's name.
+    first: Span,
+    area: Option<usize>,
+}
+
+impl<'a, T> Merged<'a, T> {
+    fn first(&self) -> &'a T {
+        self.fragments[0]
+    }
+}
+
+/// Adds `decl`, named `name` and declared in `area`, to `list`, which
+/// `index` indexes by name: as a declaration of its own, or as a fragment of
+/// one already there. Returns its index, and, if it is a fragment in another
+/// area than the first declaration, the first declaration's name and area.
+fn merge<'a, T>(
+    list: &mut Vec<Merged<'a, T>>,
+    index: &mut HashMap<&'a str, usize>,
+    name: &'a Ident,
+    decl: &'a T,
+    area: Option<usize>,
+) -> (usize, Option<(Span, Option<usize>)>) {
+    let mut misplaced = None;
+    let at = *index.entry(&name.name).or_insert_with(|| {
+        list.push(Merged {
+            fragments: Vec::new(),
+            first: name.span,
+            area,
+        });
+        list.len() - 1
+    });
+    let merged = &mut list[at];
+    if merged.area != area {
+        misplaced = Some((merged.first, merged.area));
+    }
+    merged.fragments.push(decl);
+    (at, misplaced)
+}
+
+/// A program's areas and rooms, wherever they are declared, each with all
+/// of its fragments, in the order of their first declarations. An area
+/// comes before the areas nested in it.
 #[derive(Default)]
 struct Tree<'a> {
-    areas: Vec<(&'a AreaDecl, Option<usize>)>,
-    rooms: Vec<(&'a RoomDecl, Option<usize>)>,
+    areas: Vec<Merged<'a, AreaDecl>>,
+    rooms: Vec<Merged<'a, RoomDecl>>,
+    /// Indexes into `areas` and `rooms` by name.
+    area_index: HashMap<&'a str, usize>,
+    room_index: HashMap<&'a str, usize>,
 }
 
 impl<'a> Tree<'a> {
-    fn new(program: &'a Program) -> Self {
+    /// Merges the fragments of the program's areas and rooms, reporting
+    /// fragments that are not in the same area as the first.
+    fn new(program: &'a Program, diagnostics: &mut Vec<Diagnostic>) -> Self {
         let mut tree = Tree::default();
-        tree.add(&program.items, None);
+        tree.add(&program.items, None, diagnostics);
         tree
     }
 
     /// Adds the areas and rooms among `items`, which are in `area`. Areas
     /// nest at most as deeply as the parser allows.
-    fn add(&mut self, items: &'a [Item], area: Option<usize>) {
+    fn add(&mut self, items: &'a [Item], area: Option<usize>, diagnostics: &mut Vec<Diagnostic>) {
         for item in items {
             match item {
-                Item::Room(room) => self.rooms.push((room, area)),
+                Item::Room(room) => {
+                    let (_, first) = merge(
+                        &mut self.rooms,
+                        &mut self.room_index,
+                        &room.name,
+                        room,
+                        area,
+                    );
+                    if let Some((span, expected)) = first {
+                        let diagnostic =
+                            self.misplaced(Kind::Room, &room.name, span, expected, area);
+                        diagnostics.push(diagnostic);
+                    }
+                }
                 Item::Area(decl) => {
-                    self.areas.push((decl, area));
-                    self.add(&decl.items, Some(self.areas.len() - 1));
+                    let (index, first) = merge(
+                        &mut self.areas,
+                        &mut self.area_index,
+                        &decl.name,
+                        decl,
+                        area,
+                    );
+                    if let Some((span, expected)) = first {
+                        let diagnostic =
+                            self.misplaced(Kind::Area, &decl.name, span, expected, area);
+                        diagnostics.push(diagnostic);
+                    }
+                    // A misplaced fragment is still merged, so that what is
+                    // declared in it is checked without further errors.
+                    self.add(&decl.items, Some(index), diagnostics);
                 }
                 // Loading a program replaces its imports by the files
                 // they import, so the checker never sees one.
@@ -128,11 +202,63 @@ impl<'a> Tree<'a> {
     /// and the areas enclosing it.
     fn chain(&self, area: Option<usize>) -> Vec<usize> {
         let mut chain: Vec<usize> =
-            std::iter::successors(area, |&index| self.areas[index].1).collect();
+            std::iter::successors(area, |&index| self.areas[index].area).collect();
         chain.reverse();
         chain
     }
+
+    /// An error for a fragment of a room or area declared in `area`, whose
+    /// first declaration, at `first`, is in `expected`.
+    fn misplaced(
+        &self,
+        kind: Kind,
+        name: &Ident,
+        first: Span,
+        expected: Option<usize>,
+        area: Option<usize>,
+    ) -> Diagnostic {
+        let place = |area: Option<usize>| match area {
+            Some(index) => format!("in area `{}`", self.areas[index].first().name.name),
+            None => "at the top level".to_string(),
+        };
+        Diagnostic::error(format!(
+            "{} `{}` is reopened {}",
+            kind.noun(),
+            name.name,
+            place(area)
+        ))
+        .with_span(name.span)
+        .with_note_at(first, format!("first declared {} here", place(expected)))
+        .with_note(format!(
+            "all of {} {}'s fragments must be at the top level, or all directly in the same area",
+            kind.article(),
+            kind.noun()
+        ))
+    }
 }
+
+/// The bodies of a room's or area's handlers for one event, one from each
+/// fragment that has one, in declaration order.
+#[derive(Default)]
+struct Handlers(Vec<Vec<Stmt>>);
+
+impl Handlers {
+    /// The statements that run them all, in order. The body of each of
+    /// several handlers is a block, so that its local bindings end with it.
+    fn into_stmts(self) -> Vec<Stmt> {
+        let mut bodies = self.0;
+        if bodies.len() <= 1 {
+            return bodies.pop().unwrap_or_default();
+        }
+        bodies
+            .into_iter()
+            .map(|body| Stmt::Block { body })
+            .collect()
+    }
+}
+
+const ONE_HANDLER_NOTE: &str =
+    "a room or area can have one handler for each event in each of its fragments";
 
 const START_NOTE: &str = "the game starts in the room named by `ego`'s `location` property";
 
@@ -140,7 +266,7 @@ const START_NOTE: &str = "the game starts in the room named by `ego`'s `location
 /// `None` if any diagnostic is an error; warnings do not prevent it.
 pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagnostic>) {
     let mut diagnostics = Vec::new();
-    let tree = Tree::new(program);
+    let tree = Tree::new(program, &mut diagnostics);
     let names = declare(program, &tree, &mut diagnostics);
 
     // Resources by kind. A duplicate name keeps the first declaration's
@@ -149,8 +275,16 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
     let mut views = Resources::default();
     // Bindings are only added to the game if every one is valid, so their
     // indexes match the scope's.
-    let area_decls: Vec<&AreaDecl> = tree.areas.iter().map(|&(area, _)| area).collect();
-    let room_decls: Vec<&RoomDecl> = tree.rooms.iter().map(|&(room, _)| room).collect();
+    let area_decls: Vec<&[&AreaDecl]> = tree
+        .areas
+        .iter()
+        .map(|area| area.fragments.as_slice())
+        .collect();
+    let room_decls: Vec<&[&RoomDecl]> = tree
+        .rooms
+        .iter()
+        .map(|room| room.fragments.as_slice())
+        .collect();
     let mut scope = Scope::new(program, &area_decls, &room_decls);
     let mut globals = Vec::new();
     for item in &program.items {
@@ -162,22 +296,34 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
         }
     }
 
+    // Objects by name, each with its fragments, in the order of their first
+    // declarations.
+    let mut object_decls: Vec<Vec<&ObjectDecl>> = Vec::new();
+    let mut object_names: HashMap<&str, usize> = HashMap::new();
+    for item in &program.items {
+        let Item::Object(object) = item else { continue };
+        let index = *object_names
+            .entry(object.name.name.as_str())
+            .or_insert_with(|| {
+                object_decls.push(Vec::new());
+                object_decls.len() - 1
+            });
+        object_decls[index].push(object);
+    }
     let mut ego = None;
     let mut objects = Vec::new();
     let mut object_index = HashMap::new();
-    for item in &program.items {
-        let Item::Object(object) = item else { continue };
-        if object.name.name == "ego" {
-            ego.get_or_insert(object);
-        } else if !object_index.contains_key(object.name.name.as_str()) {
-            // A repeated name has been reported; the first declaration is
-            // the object.
-            let checked = check_object(object, &names, &mut views, &mut diagnostics);
+    for fragments in &object_decls {
+        let name = fragments[0].name.name.as_str();
+        if name == "ego" {
+            ego = Some(fragments.as_slice());
+        } else {
+            let checked = check_object(fragments, &names, &mut views, &mut diagnostics);
             let index = checked.map(|checked| {
                 objects.push(checked);
                 objects.len() - 1
             });
-            object_index.insert(object.name.name.as_str(), index);
+            object_index.insert(name, index);
         }
     }
     let picture_index = pictures.index.clone();
@@ -204,82 +350,92 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
         .areas
         .iter()
         .enumerate()
-        .map(|(index, &(decl, parent))| {
+        .map(|(index, area)| {
+            let decl = area.first();
             scope.enter_area(tree.chain(Some(index)));
-            let bindings = ast_bindings(&decl.items)
+            let bindings = area
+                .fragments
+                .iter()
+                .flat_map(|fragment| ast_bindings(&fragment.items))
                 .filter_map(|binding| scope.area_binding(binding, &mut diagnostics))
                 .collect();
-            let mut handlers: [(Option<Span>, Vec<Stmt>); 2] = Default::default();
-            for handler in &decl.handlers {
-                let handler_span = handler.on.to(handler.event.span);
-                let event = handler.event.name.as_str();
-                let slot = match event {
-                    "enter" => 0,
-                    "exit" => 1,
-                    "draw" => {
+            // Each fragment may have one handler for each event, and they
+            // all run, in declaration order.
+            let mut on_enter = Handlers::default();
+            let mut on_exit = Handlers::default();
+            for fragment in &area.fragments {
+                let mut handlers: [Option<Span>; 2] = Default::default();
+                for handler in &fragment.handlers {
+                    let handler_span = handler.on.to(handler.event.span);
+                    let event = handler.event.name.as_str();
+                    let slot = match event {
+                        "enter" => 0,
+                        "exit" => 1,
+                        "draw" => {
+                            diagnostics.push(
+                                Diagnostic::error("`on draw` is not supported in areas")
+                                    .with_span(handler_span)
+                                    .with_note(
+                                        "a room's `on draw` chooses the picture it is shown with",
+                                    ),
+                            );
+                            continue;
+                        }
+                        _ => {
+                            diagnostics.push(
+                                Diagnostic::error(format!("unknown event `{event}`"))
+                                    .with_span(handler.event.span)
+                                    .with_note("areas have `on enter` and `on exit` handlers"),
+                            );
+                            continue;
+                        }
+                    };
+                    if let Some(first) = handlers[slot] {
                         diagnostics.push(
-                            Diagnostic::error("`on draw` is not supported in areas")
-                                .with_span(handler_span)
-                                .with_note(
-                                    "a room's `on draw` chooses the picture it is shown with",
-                                ),
+                            Diagnostic::error(format!(
+                                "area `{}` has more than one `on {event}` handler",
+                                decl.name.name
+                            ))
+                            .with_span(handler_span)
+                            .with_note_at(first, "first handler is here")
+                            .with_note(ONE_HANDLER_NOTE),
                         );
                         continue;
                     }
-                    _ => {
-                        diagnostics.push(
-                            Diagnostic::error(format!("unknown event `{event}`"))
-                                .with_span(handler.event.span)
-                                .with_note("areas have `on enter` and `on exit` handlers"),
-                        );
-                        continue;
-                    }
-                };
-                if let Some(first) = handlers[slot].0 {
-                    diagnostics.push(
-                        Diagnostic::error(format!(
-                            "area `{}` has more than one `on {event}` handler",
-                            decl.name.name
-                        ))
-                        .with_span(handler_span)
-                        .with_note_at(first, "first handler is here"),
-                    );
-                    continue;
+                    handlers[slot] = Some(handler_span);
+                    let body = block(&handler.body, &mut scope, &world, &mut diagnostics).0;
+                    [&mut on_enter, &mut on_exit][slot].0.push(body);
                 }
-                handlers[slot] = (
-                    Some(handler_span),
-                    block(&handler.body, &mut scope, &world, &mut diagnostics).0,
-                );
             }
-            let [(_, on_enter), (_, on_exit)] = handlers;
             Area {
                 name: decl.name.name.clone(),
                 span: decl.name.span,
-                parent,
+                parent: area.area,
                 bindings,
-                on_enter,
-                on_exit,
+                on_enter: on_enter.into_stmts(),
+                on_exit: on_exit.into_stmts(),
                 locals: scope.locals(),
             }
         })
         .collect();
 
-    // Rooms by name. A duplicate name keeps the first room, as for
-    // resources; the duplicate has already been reported.
-    let mut room_index: HashMap<&str, usize> = HashMap::new();
-    for (index, room) in room_decls.iter().enumerate() {
-        room_index.entry(room.name.name.as_str()).or_insert(index);
-    }
     let mut first_exit: Option<Span> = None;
     let rooms: Vec<Room> = tree
         .rooms
         .iter()
-        .map(|&(room, area)| {
+        .map(|merged| {
+            let room = merged.first();
+            let area = merged.area;
             let mut picture = None;
             let mut picture_set: Option<&Property> = None;
             let mut exits = Vec::new();
             let mut exits_set: [Option<&Property>; 4] = [None; 4];
-            for property in &room.properties {
+            // A property may be set in only one fragment.
+            let properties = merged
+                .fragments
+                .iter()
+                .flat_map(|fragment| &fragment.properties);
+            for property in properties {
                 let name = property.name.name.as_str();
                 let direction = Direction::ALL.into_iter().find(|d| d.name() == name);
                 let slot = match direction {
@@ -314,7 +470,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                         first_exit.get_or_insert(property.name.span);
                         exits.push(Exit {
                             direction,
-                            room: room_index[target],
+                            room: tree.room_index[target],
                             span: property.name.span,
                         });
                     }
@@ -326,50 +482,54 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 }
             }
 
-            scope.enter_room(room, tree.chain(area));
-            let bindings = room
-                .bindings
+            scope.enter_room(&merged.fragments, tree.chain(area));
+            let bindings = merged
+                .fragments
                 .iter()
+                .flat_map(|fragment| &fragment.bindings)
                 .filter_map(|binding| scope.room_binding(binding, &mut diagnostics))
                 .collect();
 
-            let mut handlers: [(Option<Span>, Vec<Stmt>); 2] = Default::default();
-            for handler in &room.handlers {
-                let handler_span = handler.on.to(handler.event.span);
-                let event = handler.event.name.as_str();
-                let slot = match event {
-                    "enter" => 0,
-                    "draw" => 1,
-                    _ => {
+            let mut on_enter = Handlers::default();
+            let mut on_draw = Handlers::default();
+            for fragment in &merged.fragments {
+                let mut handlers: [Option<Span>; 2] = Default::default();
+                for handler in &fragment.handlers {
+                    let handler_span = handler.on.to(handler.event.span);
+                    let event = handler.event.name.as_str();
+                    let slot = match event {
+                        "enter" => 0,
+                        "draw" => 1,
+                        _ => {
+                            diagnostics.push(
+                                Diagnostic::error(format!("unknown event `{event}`"))
+                                    .with_span(handler.event.span)
+                                    .with_note("rooms have `on enter` and `on draw` handlers"),
+                            );
+                            continue;
+                        }
+                    };
+                    if let Some(first) = handlers[slot] {
                         diagnostics.push(
-                            Diagnostic::error(format!("unknown event `{event}`"))
-                                .with_span(handler.event.span)
-                                .with_note("rooms have `on enter` and `on draw` handlers"),
+                            Diagnostic::error(format!(
+                                "room `{}` has more than one `on {event}` handler",
+                                room.name.name
+                            ))
+                            .with_span(handler_span)
+                            .with_note_at(first, "first handler is here")
+                            .with_note(ONE_HANDLER_NOTE),
                         );
                         continue;
                     }
-                };
-                if let Some(first) = handlers[slot].0 {
-                    diagnostics.push(
-                        Diagnostic::error(format!(
-                            "room `{}` has more than one `on {event}` handler",
-                            room.name.name
-                        ))
-                        .with_span(handler_span)
-                        .with_note_at(first, "first handler is here"),
-                    );
-                    continue;
+                    let world = World {
+                        drawing: slot == 1,
+                        ..world
+                    };
+                    handlers[slot] = Some(handler_span);
+                    let body = block(&handler.body, &mut scope, &world, &mut diagnostics).0;
+                    [&mut on_enter, &mut on_draw][slot].0.push(body);
                 }
-                let world = World {
-                    drawing: slot == 1,
-                    ..world
-                };
-                handlers[slot] = (
-                    Some(handler_span),
-                    block(&handler.body, &mut scope, &world, &mut diagnostics).0,
-                );
             }
-            let [(_, on_enter), (_, on_draw)] = handlers;
             let locals = scope.locals();
             Room {
                 name: room.name.name.clone(),
@@ -378,8 +538,8 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 picture,
                 exits,
                 bindings,
-                on_draw,
-                on_enter,
+                on_draw: on_draw.into_stmts(),
+                on_enter: on_enter.into_stmts(),
                 locals,
             }
         })
@@ -456,7 +616,8 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
 }
 
 /// Collects named declarations, wherever they are, reporting names declared
-/// more than once.
+/// more than once. The fragments of an open declaration are one declaration,
+/// found by the first.
 fn declare<'a>(
     program: &'a Program,
     tree: &Tree<'a>,
@@ -471,24 +632,34 @@ fn declare<'a>(
             Item::View(view) => Some((Kind::View, &view.name)),
             Item::Room(_) | Item::Area(_) | Item::Binding(_) | Item::Use(_) => None,
         })
-        .chain(tree.rooms.iter().map(|(room, _)| (Kind::Room, &room.name)))
-        .chain(tree.areas.iter().map(|(area, _)| (Kind::Area, &area.name)))
+        .chain(
+            tree.rooms
+                .iter()
+                .map(|room| (Kind::Room, &room.first().name)),
+        )
+        .chain(
+            tree.areas
+                .iter()
+                .map(|area| (Kind::Area, &area.first().name)),
+        )
         .collect();
     // In source order, so that the first declaration is the one kept.
     declarations.sort_by_key(|(_, name)| name.span.start);
     let mut names = HashMap::new();
     for (kind, name) in declarations {
         match names.get(name.name.as_str()) {
+            // Another fragment of an object.
+            Some(&(first_kind, _)) if first_kind == kind && !kind.is_resource() => {}
             Some(&(first_kind, first_span)) => {
                 let mut diagnostic =
                     Diagnostic::error(format!("`{}` is declared more than once", name.name))
                         .with_span(name.span)
                         .with_note_at(first_span, "first declared here");
-                // Resources are not open declarations, so they can never be
-                // reopened.
-                if first_kind == kind && !kind.is_resource() {
-                    diagnostic =
-                        diagnostic.with_note("reopening declarations is not supported yet");
+                if first_kind == kind {
+                    diagnostic = diagnostic.with_note(format!(
+                        "{}s are resources, not open declarations, so they cannot be reopened",
+                        kind.noun()
+                    ));
                 }
                 diagnostics.push(diagnostic);
             }
@@ -588,16 +759,17 @@ fn resolve<'a>(
     }
 }
 
-/// Checks an object other than `ego`, whose only property, for now, is its
-/// required `view`, which is marked as used.
+/// Checks an object other than `ego`, given its fragments, whose only
+/// property, for now, is its required `view`, which is marked as used.
 fn check_object(
-    object: &ObjectDecl,
+    fragments: &[&ObjectDecl],
     names: &Names,
     views: &mut Resources,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Object> {
+    let object = fragments[0];
     let mut view: Option<&Property> = None;
-    for property in &object.properties {
+    for property in fragments.iter().flat_map(|fragment| &fragment.properties) {
         if property.name.name != "view" {
             diagnostics.push(
                 Diagnostic::error(format!(
@@ -649,18 +821,19 @@ struct Ego<'a> {
 
 const POSITION_NOTE: &str = "`x` and `y` give `ego`'s position when the game starts";
 
-/// Checks `ego`'s properties.
+/// Checks `ego`'s properties, given its fragments.
 fn check_ego<'a>(
-    ego: &'a ObjectDecl,
+    fragments: &[&'a ObjectDecl],
     names: &Names,
     views: &mut Resources,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Ego<'a> {
+    let ego = fragments[0];
     let mut location: Option<&Property> = None;
     let mut view: Option<&Property> = None;
     let mut x: Option<&Property> = None;
     let mut y: Option<&Property> = None;
-    for property in &ego.properties {
+    for property in fragments.iter().flat_map(|fragment| &fragment.properties) {
         let slot = match property.name.name.as_str() {
             "location" => &mut location,
             "view" => &mut view,
@@ -1678,15 +1851,8 @@ mod tests {
 
     #[test]
     fn declaration_errors() {
-        assert_eq!(
-            messages("object ego { location = r; } room r {} room r {}"),
-            ["`r` is declared more than once"]
-        );
-        let errors = check_text("object ego { location = r; } room r {} room r {}").unwrap_err();
-        assert_eq!(
-            errors[0].notes[1].message,
-            "reopening declarations is not supported yet"
-        );
+        // Rooms are open: a second declaration is a fragment.
+        assert!(check_text("object ego { location = r; } room r {} room r {}").is_ok());
         let errors = check_text("object ego { location = r; } room r {} object r {}").unwrap_err();
         assert_eq!(errors[0].notes.len(), 1);
         // Pictures cannot be reopened, and share the namespace.
@@ -1696,7 +1862,10 @@ mod tests {
         ))
         .unwrap_err();
         assert_eq!(errors[0].message, "`p` is declared more than once");
-        assert_eq!(errors[0].notes.len(), 1);
+        assert_eq!(
+            errors[0].notes[1].message,
+            "pictures are resources, not open declarations, so they cannot be reopened"
+        );
         assert_eq!(
             messages("object ego { location = r; } room r {} picture r { file = \"p.agp\"; }"),
             ["`r` is declared more than once"]
@@ -1707,7 +1876,10 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(errors[0].message, "`v` is declared more than once");
-        assert_eq!(errors[0].notes.len(), 1);
+        assert_eq!(
+            errors[0].notes[1].message,
+            "views are resources, not open declarations, so they cannot be reopened"
+        );
         assert_eq!(
             messages(
                 "object ego { location = r; } room r { picture = p; }\n\
@@ -2659,13 +2831,14 @@ mod tests {
             "cannot assign to `$a`"
         );
         assert_eq!(
-            explained("area island { room r {} } area island {}"),
+            explained("area a { area c { room r {} } } area c {}"),
             [error(
-                "`island` is declared more than once",
-                "island",
+                "area `c` is reopened at the top level",
+                "c",
                 &[
-                    "first declared here (island)",
-                    "reopening declarations is not supported yet"
+                    "first declared in area `a` here (c)",
+                    "all of an area's fragments must be at the top level, or all directly in \
+                     the same area"
                 ]
             )]
         );
@@ -2677,10 +2850,19 @@ mod tests {
                 &["first declared here (r)"]
             )]
         );
-        // Rooms in different areas share one namespace.
+        // Rooms in different areas share one namespace, so a room in
+        // another area is a misplaced fragment.
         assert_eq!(
-            explained("area a { room r {} } area b { room r {} }")[0].0,
-            "`r` is declared more than once"
+            explained("area a { room r {} } area b { room r {} }"),
+            [error(
+                "room `r` is reopened in area `b`",
+                "r",
+                &[
+                    "first declared in area `a` here (r)",
+                    "all of a room's fragments must be at the top level, or all directly in the \
+                     same area"
+                ]
+            )]
         );
         assert_eq!(
             explained("area a { room r { east = a; } }"),
@@ -2707,12 +2889,12 @@ mod tests {
                 error(
                     "area `a` has more than one `on exit` handler",
                     "on exit",
-                    &["first handler is here (on exit)"]
+                    &["first handler is here (on exit)", ONE_HANDLER_NOTE]
                 ),
                 error(
                     "area `a` has more than one `on enter` handler",
                     "on enter",
-                    &["first handler is here (on enter)"]
+                    &["first handler is here (on enter)", ONE_HANDLER_NOTE]
                 )
             ]
         );
@@ -3286,6 +3468,225 @@ mod tests {
         assert_eq!(
             messages("object ego { location = $r; } room r {}"),
             ["`location` must name a room"]
+        );
+    }
+
+    #[test]
+    fn reopened_declarations_are_merged() {
+        use crate::game::Var::{Area, Global, Local, Room};
+        // One area and one room, with the second fragment's handler using
+        // the first's binding.
+        let game = check_text(&world(
+            "area island { var $fishing = 0; room r { picture = p; } } \
+             area island { room r { on enter { $fishing += 1; } } room harbor {} } \
+             picture p { file = \"p.agp\"; }",
+        ))
+        .unwrap();
+        assert_eq!(game.areas.len(), 1);
+        assert_eq!(game.areas[0].bindings.len(), 1);
+        let rooms: Vec<(&str, Option<usize>)> = game
+            .rooms
+            .iter()
+            .map(|room| (room.name.as_str(), room.area))
+            .collect();
+        assert_eq!(rooms, [("r", Some(0)), ("harbor", Some(0))]);
+        assert_eq!(game.rooms[0].picture, Some(0));
+        assert_eq!(var_uses(&game.rooms[0].on_enter), [Area(0, 0)]);
+
+        // Bindings are visible after their declarations, in declaration
+        // order across fragments: the first handler sees the global, the
+        // second the area's binding.
+        let game = check_text(&world(
+            "var $count = 10; var $seen = 0; \
+             area island { room r { on enter { $seen = $count; } } } \
+             area island { var $count = 20; room r { on enter { $seen = $count; } } }",
+        ))
+        .unwrap();
+        let [Stmt::Block { body: first }, Stmt::Block { body: second }] =
+            &game.rooms[0].on_enter[..]
+        else {
+            panic!("unexpected statements: {:?}", game.rooms[0].on_enter);
+        };
+        assert_eq!(var_uses(first), [Global(0), Global(1)]);
+        assert_eq!(var_uses(second), [Area(0, 0), Global(1)]);
+
+        // A room's bindings from every fragment are initialized in order,
+        // before its handlers, which each have their own locals.
+        let game = check_text(&world(
+            "room r { var $visits = 0; on enter { var $n = 1; $visits += $n; } } \
+             room r { let $initial = $visits; on enter { var $n = $initial; } }",
+        ))
+        .unwrap();
+        let room = &game.rooms[0];
+        let bindings: Vec<&str> = room.bindings.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(bindings, ["$visits", "$initial"]);
+        assert_eq!(
+            var_uses(&[Stmt::Declare {
+                local: 0,
+                value: room.bindings[1].value.clone()
+            }]),
+            [Room(0)]
+        );
+        let locals: Vec<&str> = room.locals.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(locals, ["$n", "$n"]);
+        assert_eq!(var_uses(&room.on_enter), [Local(0), Room(0), Room(1)]);
+
+        // A single handler is not wrapped in a block.
+        let game = check_text(&world(
+            "room r { on enter { quit(); } } room r { on draw { picture = p; } } \
+             picture p { file = \"p.agp\"; }",
+        ))
+        .unwrap();
+        assert!(matches!(game.rooms[0].on_enter[..], [Stmt::Quit { .. }]));
+        assert!(matches!(game.rooms[0].on_draw[..], [Stmt::Picture { .. }]));
+
+        // Areas' handlers are additive too.
+        let game = check_text(&world(
+            "area island { on exit { quit(); } room r {} } \
+             area island { on exit { quit(); } on enter { quit(); } }",
+        ))
+        .unwrap();
+        assert_eq!(game.areas[0].on_exit.len(), 2);
+        assert!(matches!(game.areas[0].on_enter[..], [Stmt::Quit { .. }]));
+
+        // Objects' properties come from all of their fragments, and the
+        // required ones are checked on the merged object.
+        let game = check_text(
+            "object ego { location = r; view = v; x = 10; } room r {} \
+             object crab {} object ego { y = 120; } object crab { view = v; } \
+             view v { file = \"v.agv\"; }",
+        )
+        .unwrap();
+        assert_eq!(game.objects.len(), 1);
+        assert_eq!(game.objects[0].view, 0);
+        let position = game.ego_position.unwrap();
+        assert_eq!(
+            (position.x.digits.as_str(), position.y.digits.as_str()),
+            ("10", "120")
+        );
+    }
+
+    #[test]
+    fn reopening_errors() {
+        fn error<'a>(message: &str, at: &'a str, notes: &[&str]) -> (String, &'a str, Vec<String>) {
+            (
+                message.to_string(),
+                at,
+                notes.iter().map(|n| n.to_string()).collect(),
+            )
+        }
+        // A property may be set in one fragment only.
+        let text = world(
+            "room r { picture = p; north = r; } room r { picture = p; } \
+             picture p { file = \"p.agp\"; }",
+        );
+        assert_eq!(
+            explain(&text),
+            [error(
+                "`picture` is set more than once",
+                "picture",
+                &["first set here"]
+            )]
+        );
+        let text = "object ego { location = r; } object ego { location = r; } room r {}";
+        assert_eq!(
+            explain(text),
+            [error(
+                "`location` is set more than once",
+                "location",
+                &["first set here"]
+            )]
+        );
+        // Same-scope redeclarations across fragments.
+        let text = world(
+            "var $a = 0; area island { var $b = 0; room r { var $c = 0; } } \
+             area island { var $b = 1; room r { var $c = 1; var $a = 1; } }",
+        );
+        let errors: Vec<(String, &str)> = explain(&text)
+            .into_iter()
+            .map(|(message, at, _)| (message, at))
+            .collect();
+        assert_eq!(
+            errors,
+            [
+                ("`$b` is declared more than once".to_string(), "$b"),
+                ("`$c` is declared more than once".to_string(), "$c"),
+            ]
+        );
+        // Bindings are not hoisted: a handler in an earlier fragment cannot
+        // see a binding of a later one.
+        let text = world(
+            "area island { room r { on enter { $fishing += 1; } } } \
+             area island { var $fishing = 0; }",
+        );
+        assert_eq!(
+            explain(&text),
+            [error(
+                "cannot find variable `$fishing`",
+                "$fishing",
+                &[
+                    "`$fishing` is declared later, here",
+                    "a variable can only be used after its declaration"
+                ]
+            )]
+        );
+        // One handler for each event in each fragment.
+        let text = world("room r { on enter {} } room r { on enter {} on enter {} }");
+        assert_eq!(
+            explain(&text),
+            [error(
+                "room `r` has more than one `on enter` handler",
+                "on enter",
+                &["first handler is here", ONE_HANDLER_NOTE]
+            )]
+        );
+        // A fragment in another area.
+        let text = world("room r {} area island { room r {} }");
+        assert_eq!(
+            explain(&text),
+            [error(
+                "room `r` is reopened in area `island`",
+                "r",
+                &[
+                    "first declared at the top level here",
+                    "all of a room's fragments must be at the top level, or all directly in the \
+                     same area"
+                ]
+            )]
+        );
+        let text = world("area island { area caves { room r {} } area caves {} } area caves {}");
+        assert_eq!(
+            explain(&text),
+            [error(
+                "area `caves` is reopened at the top level",
+                "caves",
+                &[
+                    "first declared in area `island` here",
+                    "all of an area's fragments must be at the top level, or all directly in \
+                     the same area"
+                ]
+            )]
+        );
+        // Merged objects still need their required properties.
+        let text = "object ego { view = v; x = 10; } object ego { y = 120; } room r {} \
+                    view v { file = \"v.agv\"; }";
+        assert_eq!(
+            explain(text),
+            [error(
+                "`ego` has no `location`",
+                "ego",
+                &["the game starts in the room named by `ego`'s `location` property"]
+            )]
+        );
+        // Declaring one name as two kinds is still an error.
+        let text = world("room r {} area r { room s {} }");
+        assert_eq!(
+            explain(&text),
+            [error(
+                "`r` is declared more than once",
+                "r",
+                &["first declared here"]
+            )]
         );
     }
 

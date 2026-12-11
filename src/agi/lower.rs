@@ -1,11 +1,12 @@
 //! Lowers a checked [`Game`] to AGI resources.
 //!
 //! Each room, including those in areas, becomes a logic, numbered from 1 in
-//! declaration order. Each picture that a room uses is numbered from 0 in
-//! declaration order, and so is each view used by `ego` or another object;
-//! unused pictures and views are left out. `ego` is animated object 0, and the other objects follow in
-//! declaration order. Logic 0 is the main logic, which the interpreter runs
-//! every cycle:
+//! the order of the area tree (see `room_numbers`), which is declaration
+//! order unless an area is reopened. Each picture that a room uses is
+//! numbered from 0 in declaration order, and so is each view used by `ego`
+//! or another object; unused pictures and views are left out. `ego` is
+//! animated object 0, and the other objects follow in declaration order.
+//! Logic 0 is the main logic, which the interpreter runs every cycle:
 //!
 //! ```text
 //! if (!isset(f_started)) {       // first cycle of a new game
@@ -92,7 +93,7 @@
 //! return();
 //! ```
 //!
-//! An area's rooms, including those of the areas nested in it, are declared
+//! An area's rooms, including those of the areas nested in it, are numbered
 //! together, so their numbers are a range. `new.room` sets v1 to the room
 //! being left, and to 0 at the start of a game, so a room knows which of
 //! its areas are newly entered without bookkeeping of its own: those whose
@@ -372,7 +373,8 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         _ => None,
     };
 
-    let start = u8::try_from(game.start_room + 1).expect("room count checked");
+    let room_numbers = room_numbers(game);
+    let start = room_numbers[game.start_room];
     let mut new_game = vec![
         Instr::Set(STARTED_FLAG),
         Instr::AssignN(SPEED_VAR, NORMAL_SPEED),
@@ -452,13 +454,13 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             .iter()
             .any(|area| has_show(&area.on_enter) || has_show(&area.on_exit));
 
-    // The rooms in each area, and the areas nested in it, are declared
+    // The rooms in each area, and the areas nested in it, are numbered
     // together, so their numbers are a range: the first and last room's.
     // An area without rooms is never entered.
     let mut area_rooms: Vec<Option<(u8, u8)>> = vec![None; game.areas.len()];
-    for (index, room) in game.rooms.iter().enumerate() {
-        let number = room_number(index);
-        for area in game.chain(room.area) {
+    for &index in &order(&room_numbers) {
+        let number = room_numbers[index];
+        for area in game.chain(game.rooms[index].area) {
             let range = area_rooms[area].get_or_insert((number, number));
             if range.1 != number {
                 debug_assert_eq!(range.1 + 1, number, "an area's rooms are consecutive");
@@ -501,7 +503,9 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         return Err(diagnostics);
     }
 
-    for (index, (room, folded_room)) in game.rooms.iter().zip(&folded.rooms).enumerate() {
+    // Logics are made in the order of their numbers.
+    for index in order(&room_numbers) {
+        let (room, folded_room) = (&game.rooms[index], &folded.rooms[index]);
         let mut messages = Messages::default();
         let chain = game.chain(room.area);
         let mut prepare = Vec::new();
@@ -565,7 +569,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                 for &area in chain[common..].iter().rev() {
                     code.area_handler(area, &folded.areas[area].on_exit, &mut body);
                 }
-                body.push(Instr::NewRoom(room_number(exit.room)));
+                body.push(Instr::NewRoom(room_numbers[exit.room]));
                 exits.push(Instr::If(Cond::EqualN(EGO_EDGE_VAR, edge), body));
             }
             code.shown().clone()
@@ -715,9 +719,57 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     }
 }
 
-/// The logic number of the room at `index` in the game's rooms.
-fn room_number(index: usize) -> u8 {
-    u8::try_from(index + 1).expect("room count checked")
+/// The logic number of each of the game's rooms, by index, from 1, in the
+/// order of the area tree: the rooms and areas declared directly in the game
+/// or in an area, ordered by their first declarations, with each area's rooms
+/// numbered where the area is. The rooms of an area, and of the areas nested
+/// in it, are therefore numbered together, even if the area is reopened
+/// after other rooms. When no area is reopened, this is declaration order.
+/// There must be at most [`MAX_LOGIC`] rooms.
+fn room_numbers(game: &Game) -> Vec<u8> {
+    /// A room or area, by index.
+    #[derive(Clone, Copy)]
+    enum Node {
+        Room(usize),
+        Area(usize),
+    }
+    // What is declared directly in the game, at index 0, and in each area,
+    // at its index + 1, ordered by first declaration.
+    let mut children: Vec<Vec<(Span, Node)>> = vec![Vec::new(); game.areas.len() + 1];
+    let slot = |area: Option<usize>| area.map_or(0, |area| area + 1);
+    for (index, room) in game.rooms.iter().enumerate() {
+        children[slot(room.area)].push((room.span, Node::Room(index)));
+    }
+    for (index, area) in game.areas.iter().enumerate() {
+        children[slot(area.parent)].push((area.span, Node::Area(index)));
+    }
+    for nodes in &mut children {
+        nodes.sort_by_key(|(span, _)| span.start);
+    }
+    // Walked depth first, without recursion.
+    let mut numbers = vec![0; game.rooms.len()];
+    let mut next = 1;
+    let mut stack: Vec<std::slice::Iter<(Span, Node)>> = vec![children[0].iter()];
+    while let Some(nodes) = stack.last_mut() {
+        match nodes.next() {
+            None => {
+                stack.pop();
+            }
+            Some(&(_, Node::Room(index))) => {
+                numbers[index] = u8::try_from(next).expect("room count checked");
+                next += 1;
+            }
+            Some(&(_, Node::Area(index))) => stack.push(children[index + 1].iter()),
+        }
+    }
+    numbers
+}
+
+/// The indexes of the game's rooms in the order of their numbers.
+fn order(room_numbers: &[u8]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..room_numbers.len()).collect();
+    order.sort_by_key(|&index| room_numbers[index]);
+    order
 }
 
 /// Checks `ego`'s starting position, returning the coordinates. They must
@@ -2111,6 +2163,202 @@ mod tests {
         assert!(contains(&code, &shown));
         let (code, _) = decode(&resources.logics[2]);
         assert!(contains(&code, &black));
+    }
+
+    #[test]
+    fn rooms_are_numbered_by_area() {
+        let text = "object ego { location = a; }\n\
+                    room a {}\n\
+                    area outer { room b {} area inner { room c {} } room d {} }\n\
+                    room e {}\n\
+                    area outer { area inner { room f {} } room g {} }";
+        let file = crate::source::SourceFile::new("t.qv", text);
+        let program = crate::parser::parse_source(file).unwrap();
+        let (game, diagnostics) = crate::check::check(&program, &mut |_, _| unreachable!());
+        let game = game.unwrap_or_else(|| panic!("{diagnostics:?}"));
+        // The game's rooms are in the order of their first declarations.
+        let names: Vec<&str> = game.rooms.iter().map(|room| room.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c", "d", "e", "f", "g"]);
+        // Each area's rooms are numbered together, where the area is first
+        // declared: `inner` is c and f, and `outer` b to g, before e.
+        assert_eq!(room_numbers(&game), [1, 2, 3, 5, 7, 4, 6]);
+    }
+
+    #[test]
+    fn reopened_areas_are_entered_and_left_once() {
+        // `shore` is reopened after `b`, which is not in it, but its rooms
+        // are numbered together, so walking between them stays in it.
+        let text = "object ego { location = a; }\n\
+                    area shore { \
+                        on enter { print(\"enter shore\"); } \
+                        on exit { print(\"exit shore\"); } \
+                        room a { east = b; } \
+                    }\n\
+                    room b { west = a; east = c; on enter { print(\"room b\"); } }\n\
+                    area shore { \
+                        on enter { print(\"enter shore again\"); } \
+                        room c { west = b; north = a; on enter { print(\"room c\"); } } \
+                    }";
+        let resources = compile(text, &[]).unwrap();
+        let mut game = super::super::sim::Machine::new(resources.logics);
+        game.settle();
+        assert_eq!(game.room(), 1);
+        assert_eq!(game.printed(), ["enter shore", "enter shore again"]);
+        game.walk(2);
+        assert_eq!(game.room(), 3);
+        assert_eq!(game.printed(), ["exit shore", "room b"]);
+        game.walk(2);
+        assert_eq!(game.room(), 2);
+        assert_eq!(
+            game.printed(),
+            ["enter shore", "enter shore again", "room c"]
+        );
+        game.walk(1);
+        assert_eq!(game.room(), 1);
+        assert!(game.printed().is_empty());
+    }
+
+    #[test]
+    fn reopened_rooms_run_every_handler_in_order() {
+        use super::super::sim::Event::{Picture, Print, ShowPic};
+        // The last `on draw` to assign a picture chooses it, and each
+        // handler's locals are its own. The third `on draw` assigns only
+        // once `$dark` has been raised, on the next entry.
+        let text = "var $dark = 0;\n\
+                    object ego { location = r; }\n\
+                    picture pa { file = \"a.agp\"; }\n\
+                    picture pb { file = \"b.agp\"; }\n\
+                    room r { \
+                        var $visits = 0; \
+                        on draw { picture = pa; } \
+                        on enter { var $n = 1; $visits += $n; print(\"first $visits\"); } \
+                    }\n\
+                    room r { \
+                        let $initial = $visits; \
+                        on draw { picture = pb; } \
+                        on enter { var $n = 10; print(\"second $initial $n\"); } \
+                    }\n\
+                    room r { \
+                        east = r; \
+                        on draw { if $dark > 5 { picture = pa; } } \
+                        on enter { $dark += 10; } \
+                    }";
+        let files = [
+            ("a.agp", vec![0xF0, 1, 0xFF]),
+            ("b.agp", vec![0xF0, 2, 0xFF]),
+        ];
+        let resources = compile(text, &files).unwrap();
+        let mut game = super::super::sim::Machine::new(resources.logics);
+        game.settle();
+        let print = |text: &str| Print(text.into());
+        assert_eq!(
+            game.take(),
+            [Picture(1), ShowPic, print("first 1"), print("second 0 10")]
+        );
+        // Walking out of the east edge enters the room again, which shows
+        // only the picture the last handler chose.
+        game.walk(2);
+        assert_eq!(
+            game.take(),
+            [Picture(0), ShowPic, print("first 1"), print("second 0 10")]
+        );
+    }
+
+    #[test]
+    fn quitting_in_one_handler_runs_no_later_handler() {
+        // `quit(1)` ends the interpreter at once (`QuitGame` calls `Quit`,
+        // which calls `exit`, in Sierra's `MAIN.C`), so no later handler
+        // of a reopened room runs.
+        let text = "object ego { location = r; }\n\
+                    room r { on enter { print(\"first\"); quit(); } }\n\
+                    room r { on enter { print(\"second\"); } }";
+        let resources = compile(text, &[]).unwrap();
+        // The second handler's code follows the first's `quit(1)`.
+        let (code, messages) = decode(&resources.logics[1]);
+        let first = 1 + messages.iter().position(|m| m == b"first").unwrap() as u8;
+        let second = 1 + messages.iter().position(|m| m == b"second").unwrap() as u8;
+        let at = |instrs: &[Instr]| {
+            let wanted = logic::encode(instrs).unwrap();
+            code.windows(wanted.len())
+                .position(|w| w == wanted)
+                .unwrap()
+        };
+        assert!(at(&[Instr::Print(first), Instr::Quit(1)]) < at(&[Instr::Print(second)]));
+        let mut game = super::super::sim::Machine::new(resources.logics);
+        game.settle();
+        assert_eq!(game.printed(), ["first"]);
+    }
+
+    #[test]
+    fn nested_reopened_areas_are_entered_and_left_by_their_rooms() {
+        // `island` and `caves` are each reopened after `mainland`. The
+        // rooms are numbered beach 1, entrance 2, pool 3, harbor 4 and
+        // town 5, and each exit leads east.
+        let text = "object ego { location = beach; }\n\
+                    area island { \
+                        var $island = 0; \
+                        on enter { $island += 1; print(\"enter island $island\"); } \
+                        on exit { print(\"exit island\"); } \
+                        room beach { east = entrance; } \
+                        area caves { \
+                            var $caves = 0; \
+                            on enter { $caves += 1; print(\"enter caves $caves\"); } \
+                            on exit { print(\"exit caves\"); } \
+                            room entrance { \
+                                east = pool; \
+                                on enter { $island += 10; $caves += 10; print(\"entrance\"); } \
+                            } \
+                        } \
+                    }\n\
+                    area mainland { \
+                        on enter { print(\"enter mainland\"); } \
+                        on exit { print(\"exit mainland\"); } \
+                        room town { east = pool; on enter { print(\"town\"); } } \
+                    }\n\
+                    area island { \
+                        area caves { \
+                            room pool { \
+                                east = harbor; \
+                                on enter { print(\"pool $island $caves\"); } \
+                            } \
+                        } \
+                        room harbor { east = town; on enter { print(\"harbor $island\"); } } \
+                    }";
+        let resources = compile(text, &[]).unwrap();
+        let mut game = super::super::sim::Machine::new(resources.logics);
+        game.settle();
+        assert_eq!(game.room(), 1);
+        assert_eq!(game.printed(), ["enter island 1"]);
+        // Into the caves, staying on the island.
+        game.walk(2);
+        assert_eq!(game.room(), 2);
+        assert_eq!(game.printed(), ["enter caves 1", "entrance"]);
+        // Within the caves, into the later fragment: no area changes, and
+        // both areas keep their bindings.
+        game.walk(2);
+        assert_eq!(game.room(), 3);
+        assert_eq!(game.printed(), ["pool 11 11"]);
+        // Out of the caves, but not off the island.
+        game.walk(2);
+        assert_eq!(game.room(), 4);
+        assert_eq!(game.printed(), ["exit caves", "harbor 11"]);
+        // Off the island, onto the mainland.
+        game.walk(2);
+        assert_eq!(game.room(), 5);
+        assert_eq!(game.printed(), ["exit island", "enter mainland", "town"]);
+        // Back into the caves: both areas are entered afresh, outermost
+        // first.
+        game.walk(2);
+        assert_eq!(game.room(), 3);
+        assert_eq!(
+            game.printed(),
+            [
+                "exit mainland",
+                "enter island 1",
+                "enter caves 1",
+                "pool 1 1"
+            ]
+        );
     }
 
     #[test]

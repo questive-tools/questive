@@ -1043,3 +1043,242 @@ fn linked_files_read_resources_relative_to_their_targets() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(stderr(&out), "");
 }
+
+const SHORE: &str = "\
+area shore {
+    var $tide = 1;
+
+    room beach {
+        east = cove;
+    }
+}
+";
+
+const SHORE_MORE: &str = "\
+area shore {
+    room beach {
+        on enter {
+            $tide += 1;
+        }
+    }
+
+    room cove {
+        west = beach;
+    }
+}
+";
+
+#[test]
+fn declarations_are_reopened_across_files() {
+    let main = "use world::shore;\nuse puzzles::tide;\nobject ego { location = beach; }\n";
+    let dir = program(
+        "declarations_are_reopened_across_files",
+        &[
+            ("main.qv", main),
+            ("world/shore.qv", SHORE),
+            ("puzzles/tide.qv", SHORE_MORE),
+        ],
+    );
+    let out = qvc(&[
+        dir.join("main.qv").to_str().unwrap(),
+        "-o",
+        dir.join("game").to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(dir.join("game/LOGDIR").exists());
+
+    // In the other order, the reopening file cannot see `$tide`.
+    let main = "use puzzles::tide;\nuse world::shore;\nobject ego { location = beach; }\n";
+    std::fs::write(dir.join("main.qv"), main).unwrap();
+    let out = qvc(&["--check", dir.join("main.qv").to_str().unwrap()]);
+    assert!(!out.status.success());
+    let shown = stderr(&out);
+    assert!(
+        shown.starts_with("error: cannot find variable `$tide`\n --> puzzles/tide.qv:4:13\n"),
+        "{shown}"
+    );
+    assert!(shown.contains(" --> world/shore.qv:2:9\n"), "{shown}");
+}
+
+#[test]
+fn misplaced_fragments_point_to_the_first_declaration() {
+    let main = "use world::shore;\nobject ego { location = cove; }\nroom cove {}\n";
+    let dir = program(
+        "misplaced_fragments_point_to_the_first_declaration",
+        &[
+            ("main.qv", main),
+            (
+                "world/shore.qv",
+                &SHORE.replace("east", "west").replace("beach", "cove"),
+            ),
+        ],
+    );
+    let out = qvc(&["--check", dir.join("main.qv").to_str().unwrap()]);
+    assert!(!out.status.success());
+    let shown = stderr(&out);
+    assert!(
+        shown.starts_with("error: room `cove` is reopened at the top level\n"),
+        "{shown}"
+    );
+    assert!(shown.contains("main.qv:3:6\n"), "{shown}");
+    assert!(
+        shown.contains("note: first declared in area `shore` here\n --> world/shore.qv:4:10\n"),
+        "{shown}"
+    );
+}
+
+/// The shore, written with one declaration of each area, room and object.
+const SHORE_SINGLE: &str = "\
+var $tide = 1;
+view dot { file = \"dot.agv\"; }
+picture beach_picture { file = \"beach.agp\"; }
+object ego { location = beach; view = dot; x = 70; y = 100; }
+object crab { view = dot; }
+area shore {
+    var $waves = 0;
+    on enter { $waves += 1; }
+    on exit { print(\"Leaving the shore.\"); }
+    room beach {
+        picture = beach_picture;
+        east = cove;
+        west = inn;
+        on enter { crab.show(10, 120); print(\"Beach $waves\"); }
+    }
+    room cove {
+        west = beach;
+        on enter { print(\"Cove $tide\"); }
+    }
+}
+room inn {
+    east = beach;
+    var $guests = 2;
+    on enter { print(\"Inn $guests\"); }
+}
+";
+
+/// The same shore, with its area, rooms and objects reopened in one file,
+/// and `inn` declared between the area's fragments.
+const SHORE_REOPENED: &str = "\
+var $tide = 1;
+view dot { file = \"dot.agv\"; }
+picture beach_picture { file = \"beach.agp\"; }
+object ego { location = beach; }
+object crab {}
+area shore {
+    var $waves = 0;
+    room beach { picture = beach_picture; }
+}
+room inn {
+    east = beach;
+    var $guests = 2;
+    on enter { print(\"Inn $guests\"); }
+}
+area shore {
+    on enter { $waves += 1; }
+    on exit { print(\"Leaving the shore.\"); }
+    room beach {
+        east = cove;
+        west = inn;
+        on enter { crab.show(10, 120); print(\"Beach $waves\"); }
+    }
+    room cove {
+        west = beach;
+        on enter { print(\"Cove $tide\"); }
+    }
+}
+object ego { view = dot; x = 70; y = 100; }
+object crab { view = dot; }
+";
+
+/// The reopened shore's main file, when it is split across files.
+const SHORE_MAIN: &str = "\
+var $tide = 1;
+view dot { file = \"dot.agv\"; }
+object ego { location = beach; }
+object crab {}
+use world::shore;
+room inn {
+    east = beach;
+    var $guests = 2;
+    on enter { print(\"Inn $guests\"); }
+}
+use puzzles::cove;
+object ego { view = dot; x = 70; y = 100; }
+object crab { view = dot; }
+";
+
+/// The shore's first fragment, with its picture, whose file is beside it.
+const SHORE_WORLD: &str = "\
+picture beach_picture { file = \"beach.agp\"; }
+area shore {
+    var $waves = 0;
+    room beach { picture = beach_picture; }
+}
+";
+
+/// The shore's second fragment.
+const SHORE_COVE: &str = "\
+area shore {
+    on enter { $waves += 1; }
+    on exit { print(\"Leaving the shore.\"); }
+    room beach {
+        east = cove;
+        west = inn;
+        on enter { crab.show(10, 120); print(\"Beach $waves\"); }
+    }
+    room cove {
+        west = beach;
+        on enter { print(\"Cove $tide\"); }
+    }
+}
+";
+
+/// Compiles the game in `dir`, and returns its files' names and contents.
+fn compiled(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    let out_dir = dir.join("game");
+    let out = qvc(&[
+        dir.join("main.qv").to_str().unwrap(),
+        "-o",
+        out_dir.to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+    let mut files: Vec<(String, Vec<u8>)> = std::fs::read_dir(&out_dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                std::fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn reopened_declarations_compile_like_single_ones() {
+    let single = program("shore_single", &[("main.qv", SHORE_SINGLE)]);
+    let reopened = program("shore_reopened", &[("main.qv", SHORE_REOPENED)]);
+    // The reopened shore split across files, in the same effective order.
+    let imported = program(
+        "shore_imported",
+        &[
+            ("main.qv", SHORE_MAIN),
+            ("world/shore.qv", SHORE_WORLD),
+            ("puzzles/cove.qv", SHORE_COVE),
+        ],
+    );
+    for (dir, picture) in [
+        (&single, "beach.agp"),
+        (&reopened, "beach.agp"),
+        (&imported, "world/beach.agp"),
+    ] {
+        std::fs::write(dir.join(picture), LINE).unwrap();
+        std::fs::write(dir.join("dot.agv"), DOT).unwrap();
+    }
+    let expected = compiled(&single);
+    assert_eq!(compiled(&reopened), expected);
+    assert_eq!(compiled(&imported), expected);
+}
