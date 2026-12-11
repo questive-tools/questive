@@ -45,7 +45,7 @@ room beach {
         if $beach_visits == 1 {
             print("You are on a sandy beach on Gull Island. Above you, the old lighthouse stands on its headland.");
         } else {
-            print("You are back on the beach. Above you, the lighthouse keeps watch from its headland.");
+            print("You are back on the beach, for visit number $beach_visits. Above you, the lighthouse keeps watch from its headland.");
         }
     }
 }

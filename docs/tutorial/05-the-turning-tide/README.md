@@ -56,7 +56,7 @@ room beach {
         if $beach_visits == 1 {
             print("You are on a sandy beach on Gull Island. Above you, the old lighthouse stands on its headland.");
         } else {
-            print("You are back on the beach. Above you, the lighthouse keeps watch from its headland.");
+            print("You are back on the beach, for visit number $beach_visits. Above you, the lighthouse keeps watch from its headland.");
         }
     }
 }
@@ -98,7 +98,7 @@ room cove {
 
 ## What's new
 
-Compared with chapter 4, the game declares bindings, which hold values, and its `on enter` handlers change them and test them. It also declares a second object, the crab.
+Compared with chapter 4, the game declares bindings, which hold values, and its `on enter` handlers change them, test them and show them in messages. It also declares a second object, the crab.
 
 ### Bindings
 
@@ -125,9 +125,25 @@ A binding can only be used after its declaration, and an initializer can only us
 
 `$beach_visits += 1;` is short for `$beach_visits = $beach_visits + 1;`. There are `-=`, `*=`, `/=` and `%=` too.
 
-Because integers wrap around, so does the count of beach visits: after visit 255 comes visit 0, and on visit 257 the count is 1 again, so the beach greets you as if for the first time. That is a lot of walking, so this game does not mind, but a counter that must not wrap can stop instead, with `if $beach_visits < 255 { $beach_visits += 1; }`.
+Because integers wrap around, so does the count of beach visits: after visit 255 comes visit 0, so on your 256th visit the beach says it is visit number 0, and on visit 257 the count is 1 again, so the beach greets you as if for the first time. That is a lot of walking, so this game does not mind, but a counter that must not wrap can stop instead, with `if $beach_visits < 255 { $beach_visits += 1; }`.
 
 Dividing by zero is an error. When the compiler can see it, as in `$tide / 0`, `qvc` reports it. Otherwise the game checks while it runs, and if the divisor is ever 0, it shows `Questive runtime error: division by zero.` and quits.
+
+### Showing values in messages
+
+A message can show the value of a binding: write its name, with its `$`, in the string. When you come back to the beach, `"You are back on the beach, for visit number $beach_visits. ..."` shows the count as it is then: `for visit number 2.` the first time, and `3` the time after. The name is looked up as it would be in an expression at that point in the game, so a binding must be declared before the message that shows it, and the message shows its value when it is printed, not when the game starts.
+
+An integer is shown as a number, and a boolean as `true` or `false`. That makes messages handy for checking what the game remembers while you write it:
+
+```text
+print("tide: $tide, crab found: $found_crab");
+```
+
+shows `tide: 0, crab found: false` at the start of the game.
+
+The name is every letter, digit and `_` after the `$`. When the text right after a binding's value starts with one of those, put the name in braces: `"${tide}x"` shows the tide followed by `x`, where `"$tidex"` would look for a binding called `$tidex`.
+
+So `$` in a string always starts a name, and a `$` with no name after it, as in `"$2"`, is an error. To show a dollar sign, write `\$`, as in `"boat trips \$2"`, which shows `boat trips $2`. To show a backslash, write `\\`. A backslash before any other character is an error.
 
 ### Making decisions
 
@@ -178,7 +194,7 @@ or copy the interpreter files of an AGI 2 game you own into `island` and run `SI
 
 ## What happens
 
-The beach appears as in chapter 4, with its message. Walk `ego` right, off the edge, into the cove: the tide is out. Walk back to the beach, and its message has changed, because you have been there before.
+The beach appears as in chapter 4, with its message. Walk `ego` right, off the edge, into the cove: the tide is out. Walk back to the beach, and its message has changed, because you have been there before: it is visit number 2. Each time you come back, the number goes up.
 
 Each time you go back to the cove, the tide has moved on: coming in, then high, with the rock pool covered, then going out. When it is going out for the first time, you find the crab, waving its claws at the edge of the rock pool. Walk `ego` past it. Then the tide is out again, and round it goes, but the crab only appears once: `$found_crab` remembers.
 
@@ -206,8 +222,22 @@ note: it is declared with `let`, so it is immutable
 
 Using a binding that has not been declared, declaring the same name twice, or giving a binding a value of the other type, like `$found_crab = 1;`, are errors too.
 
+A `$` in a message must start the name of a binding. Add a sign to the beach's first message, as `... stands on its headland. A sign says: boat trips $2.");`:
+
+```text
+error: expected a binding name after `$` in string literal
+  --> island.qv:46:139
+   |
+46 |             print("You are on a sandy beach on Gull Island. Above you, the old lighthouse stands on its headland. A sign says: boat trips $2.");
+   |                                                                                                                                           ^
+  = note: `$` followed by a name shows the binding's value; write `\$` for a dollar sign
+```
+
+Write `boat trips \$2` instead.
+
 ## Exercises
 
 1. Change `let $stages = 4;` to `let $stages = 2;`. Which descriptions of the cove can you still see, and does the crab ever appear?
 2. Count the visits to the cove in a new global binding, and add a message for the fifth visit and every one after it.
 3. Move `var $tide = 0;` into the cove, before `$pool_covered`. What happens to the tide, and why?
+4. Add `print("tide: $tide, crab found: $found_crab");` as the last statement of the cove's `on enter`. Which tide does it show, the one the cove just described or the next one, and when does `crab found` become `true`?

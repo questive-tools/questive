@@ -141,8 +141,9 @@ fn hello_world_matches_the_verified_output() {
     }
 }
 
-/// Checks that the error example in a chapter's "Mistakes" section is what
-/// `qvc` reports after replacing `from` with `to` in the chapter's game.
+/// Checks that one of the error examples in a chapter's "Mistakes" section
+/// is what `qvc` reports after replacing `from` with `to` in the chapter's
+/// game.
 /// The chapter's `art` directory, if any, is copied along with the source.
 fn mistake_matches_qvc(chapter: &str, source: &str, from: &str, to: &str) {
     let chapter = tutorial_dir().join(chapter);
@@ -151,8 +152,16 @@ fn mistake_matches_qvc(chapter: &str, source: &str, from: &str, to: &str) {
         .replace("\r\n", "\n");
     let broken = text.replace(from, to);
     assert_ne!(broken, text);
+    // A chapter may have several mistakes, each checked in its own
+    // directory.
+    let edit = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (from, to).hash(&mut hasher);
+        hasher.finish()
+    };
     let dir = scratch(&format!(
-        "mistake-{}-{source}",
+        "mistake-{}-{source}-{edit:016x}",
         chapter.file_name().unwrap().to_str().unwrap()
     ));
     fs::write(dir.join(source), broken).unwrap();
@@ -168,11 +177,15 @@ fn mistake_matches_qvc(chapter: &str, source: &str, from: &str, to: &str) {
     assert_eq!(out.status.code(), Some(1));
 
     let stderr = String::from_utf8(out.stderr).unwrap();
-    let shown = text_blocks(&chapter)
+    let shown: Vec<String> = text_blocks(&chapter)
         .into_iter()
-        .find(|block| block.starts_with("error:"))
-        .expect("an error example");
-    assert_eq!(stderr, shown);
+        .filter(|block| block.starts_with("error:"))
+        .collect();
+    assert!(
+        shown.contains(&stderr),
+        "{} does not show this error:\n{stderr}",
+        chapter.join("README.md").display()
+    );
 }
 
 /// The error shown in chapter 1's "Mistakes" section is what `qvc` reports.
@@ -280,6 +293,18 @@ fn immutable_binding_mistake_matches_qvc() {
         "island.qv",
         "var $tide = 0;",
         "let $tide = 0;",
+    );
+}
+
+/// The bare `$` shown in chapter 5's "Mistakes" section is what `qvc`
+/// reports.
+#[test]
+fn bare_dollar_mistake_matches_qvc() {
+    mistake_matches_qvc(
+        "05-the-turning-tide",
+        "island.qv",
+        "stands on its headland.\");",
+        "stands on its headland. A sign says: boat trips $2.\");",
     );
 }
 
