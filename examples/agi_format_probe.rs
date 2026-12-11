@@ -58,6 +58,12 @@ const LONG: &[(char, &str, usize)] = &[
     ('R', "%v41", 150),
     // More than 19 lines: the interpreter says the message is too verbose.
     ('S', "x", 575),
+    // With their labels, 569, 570 and 571 characters. A line that fills
+    // the window is always followed by a newline, so 570 characters make a
+    // twentieth, empty line, and 569 is the most a message shows.
+    ('V', "x", 567),
+    ('W', "x", 568),
+    ('X', "x", 569),
 ];
 
 /// A message long enough, without spaces, for the formatter to write past
