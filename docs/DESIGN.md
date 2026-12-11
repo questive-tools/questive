@@ -430,7 +430,7 @@ NAGI's reconstructed formatter (`src/ui/msg.c`, `r_display1f93`) suggested that 
 
 Later work, not required for M1: whether some `%` sequences are safe on 2.936 (#17), and how the AGI 3 interpreter (3.002.149) behaves (#18). NAGI also uses `@` as an escape in certain save/restore contexts; do not assume a single escape character across interpreter profiles and message contexts.
 
-Literal text semantics do not imply control over interpreter word wrapping, spacing at wrap boundaries, or message-window layout. Diagnosing text that cannot fit a target message window remains an open implementation item, not a comprehensive M1 layout-validation requirement.
+Literal text semantics do not imply control over interpreter word wrapping, spacing at wrap boundaries, or message-window layout. Diagnosing text that cannot fit a target message window remains an open implementation item, not a comprehensive M1 layout-validation requirement. The AGI 2 target does reject a message that shows more than 570 characters, which can stop the original interpreter (see [agi-backend.md](agi-backend.md#message-text)).
 
 Interpolations and the `\$` and `\\` escapes are described in [String interpolation](#string-interpolation). They do not change this rule: a `%` written in a string is still rejected by the AGI 2 target, and the values the target substitutes are digits and letters.
 
