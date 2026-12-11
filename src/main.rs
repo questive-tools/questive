@@ -50,7 +50,7 @@ fn main() -> ExitCode {
         Ok(bytes) => bytes,
         Err(error) => return cannot_read(error),
     };
-    let mut read = questive::read_relative_to(&cli.input, questive::agi::MAX_RESOURCE_LEN);
+    let mut read = questive::read_bounded(questive::agi::MAX_RESOURCE_LEN);
     let (files, report) = std::thread::scope(|scope| {
         let compiler = std::thread::Builder::new()
             .stack_size(STACK_SIZE)

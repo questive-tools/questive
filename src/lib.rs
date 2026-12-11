@@ -1,9 +1,10 @@
 //! The Questive compiler library used by `qvc`.
 //!
-//! The frontend decodes a source file ([`source`]), tokenizes it ([`lexer`]),
-//! parses it ([`parser`]) and checks it ([`check`]), reading the resource
-//! files it declares, and produces an engine-independent [`game::Game`]. The
-//! [`agi`] backend compiles that to AGI 2 game files.
+//! The frontend loads a program from its main source file and the files it
+//! imports ([`load`]), decoding each ([`source`]), tokenizing it ([`lexer`])
+//! and parsing it ([`parser`]). It checks the program ([`check`]), reading
+//! the resource files it declares, and produces an engine-independent
+//! [`game::Game`]. The [`agi`] backend compiles that to AGI 2 game files.
 
 pub mod agi;
 pub mod ast;
@@ -21,10 +22,15 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-pub use check::ReadFile;
 pub use diagnostic::{Diagnostic, Report, Severity};
 pub use game::Game;
 pub use source::{SourceFile, SourceMap, Span};
+
+/// Reads a resource file, given the directory of the source file that
+/// declares it, which is the directory of the source file's identity (see
+/// [`load::Host`]), and the resource's path as written there. The path has
+/// already been checked to be a plain relative path using `/` separators.
+pub type ReadResource<'a> = dyn FnMut(&Path, &str) -> io::Result<Vec<u8>> + 'a;
 
 /// Loads a program from its main source file and the files it imports,
 /// read through `host`, and checks it, reading the resource files it
@@ -35,13 +41,21 @@ pub use source::{SourceFile, SourceMap, Span};
 pub fn check_program(
     main: load::Main,
     host: &mut dyn load::Host,
-    read: &mut ReadFile,
+    read: &mut ReadResource,
 ) -> (Option<Game>, Report) {
-    let (program, mut report) = load::load(main, host);
-    let Some(program) = program else {
+    let (loaded, mut report) = load::load(main, host);
+    let Some(loaded) = loaded else {
         return (None, report);
     };
-    let (game, diagnostics) = check::check(&program, read);
+    let files = &report.files;
+    let mut read_at = |span: Span, path: &str| {
+        let file = files
+            .file_of(span)
+            .expect("a resource path is in a source file");
+        let identity = &loaded.identities[file.index()];
+        read(identity.parent().unwrap_or(Path::new("")), path)
+    };
+    let (game, diagnostics) = check::check(&loaded.program, &mut read_at);
     report.diagnostics.extend(diagnostics);
     (game, report)
 }
@@ -54,7 +68,7 @@ pub fn check_program(
 pub fn compile_program(
     main: load::Main,
     host: &mut dyn load::Host,
-    read: &mut ReadFile,
+    read: &mut ReadResource,
 ) -> (Option<Vec<agi::OutputFile>>, Report) {
     let (game, mut report) = check_program(main, host, read);
     let Some(game) = game else {
@@ -66,8 +80,9 @@ pub fn compile_program(
 }
 
 /// Decodes, parses and checks a program of one source file, which cannot
-/// import others, reading the resource files it declares with `read`.
-pub fn check_source(name: &str, bytes: &[u8], read: &mut ReadFile) -> (Option<Game>, Report) {
+/// import others, reading the resource files it declares with `read`, from
+/// the directory of `name`.
+pub fn check_source(name: &str, bytes: &[u8], read: &mut ReadResource) -> (Option<Game>, Report) {
     let main = load::Main {
         name,
         identity: PathBuf::from(name),
@@ -115,8 +130,8 @@ impl load::Host for FsHost {
     }
 }
 
-/// Reads resource files relative to the directory containing the source file
-/// at `source`, as the design requires.
+/// Reads resource files from the directory of the source file that
+/// declares them, as the design requires.
 ///
 /// Paths use `/` as the separator, which every supported host accepts. The
 /// checker has already rejected paths that are not plain relative paths,
@@ -125,12 +140,8 @@ impl load::Host for FsHost {
 ///
 /// At most `limit + 1` bytes are read, so a target can report a file that
 /// is too large without reading all of it.
-pub fn read_relative_to(
-    source: &Path,
-    limit: usize,
-) -> impl FnMut(&str) -> io::Result<Vec<u8>> + use<> {
-    let dir = source.parent().map(Path::to_path_buf).unwrap_or_default();
-    move |path: &str| {
+pub fn read_bounded(limit: usize) -> impl FnMut(&Path, &str) -> io::Result<Vec<u8>> {
+    move |dir: &Path, path: &str| {
         let mut data = Vec::new();
         File::open(dir.join(path))?
             .take(limit as u64 + 1)
@@ -145,16 +156,16 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn reads_relative_to_the_source_and_bounded() {
+    fn reads_from_a_directory_and_bounded() {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/read-tests");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("game")).unwrap();
         std::fs::create_dir_all(dir.join("art")).unwrap();
         std::fs::write(dir.join("art/p.agp"), b"0123456789").unwrap();
-        let mut read = read_relative_to(&dir.join("game/game.qv"), 4);
-        assert_eq!(read("../art/p.agp").unwrap(), b"01234");
-        let mut read = read_relative_to(&dir.join("game.qv"), 100);
-        assert_eq!(read("art/p.agp").unwrap(), b"0123456789");
-        assert!(read("game/p.agp").is_err());
+        let mut read = read_bounded(4);
+        assert_eq!(read(&dir.join("game"), "../art/p.agp").unwrap(), b"01234");
+        let mut read = read_bounded(100);
+        assert_eq!(read(&dir, "art/p.agp").unwrap(), b"0123456789");
+        assert!(read(&dir, "game/p.agp").is_err());
     }
 }

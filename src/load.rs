@@ -47,12 +47,20 @@ pub struct Main<'a> {
 /// The prefix of paths reserved for the standard library.
 const STD: &str = "std";
 
+/// A loaded program.
+pub struct Loaded {
+    /// The program, with each import replaced by the declarations of the
+    /// file it imports the first time.
+    pub program: Program,
+    /// The identity of each file, by [`FileId::index`].
+    pub identities: Vec<PathBuf>,
+}
+
 /// Loads the main source file and every file it imports.
 ///
-/// Returns the program, with each import replaced by the declarations of the
-/// file it imports the first time, and `None` if any file has an error, and
-/// the report of all diagnostics. The report's map has the main file first.
-pub fn load(main: Main, host: &mut dyn Host) -> (Option<Program>, Report) {
+/// Returns the program, which is `None` if any file has an error, and the
+/// report of all diagnostics. The report's map has the main file first.
+pub fn load(main: Main, host: &mut dyn Host) -> (Option<Loaded>, Report) {
     let file = match SourceFile::decode(main.name, main.bytes) {
         Ok(file) => file,
         Err(error) => return (None, error.into_report()),
@@ -63,18 +71,22 @@ pub fn load(main: Main, host: &mut dyn Host) -> (Option<Program>, Report) {
         loading: HashMap::new(),
         stack: Vec::new(),
         programs: Vec::new(),
+        identities: Vec::new(),
         imported: HashMap::new(),
         diagnostics: Vec::new(),
     };
-    let id = loader.add(file);
+    let id = loader.add(file, main.identity.clone());
     loader.loading.insert(main.identity, State::Loading(id));
     loader.stack.push((id, None));
     loader.visit(id);
     let program = if loader.diagnostics.iter().any(Diagnostic::is_error) {
         None
     } else {
-        Some(Program {
-            items: loader.expand(id),
+        Some(Loaded {
+            program: Program {
+                items: loader.expand(id),
+            },
+            identities: loader.identities,
         })
     };
     (program, Report::new(loader.files, loader.diagnostics))
@@ -97,16 +109,19 @@ struct Loader<'h> {
     /// The files being loaded, from the main file on, each with the span of
     /// the `use` that imported it.
     stack: Vec<(FileId, Option<Span>)>,
-    /// Each file's syntax tree, if it parsed, by [`FileId`].
+    /// Each file's syntax tree, if it parsed, by [`FileId::index`].
     programs: Vec<Option<Program>>,
+    /// Each file's identity, by [`FileId::index`].
+    identities: Vec<PathBuf>,
     /// The file each first import imports, by the start of its span.
     imported: HashMap<usize, FileId>,
     diagnostics: Vec<Diagnostic>,
 }
 
 impl Loader<'_> {
-    fn add(&mut self, file: SourceFile) -> FileId {
+    fn add(&mut self, file: SourceFile, identity: PathBuf) -> FileId {
         self.programs.push(None);
+        self.identities.push(identity);
         self.files.add(file)
     }
 
@@ -179,10 +194,11 @@ impl Loader<'_> {
             None => {}
         }
         let id = match SourceFile::decode(name, &bytes) {
-            Ok(file) => self.add(file),
+            Ok(file) => self.add(file, identity.clone()),
             Err(error) => {
                 let (_, diagnostic) = error.place(&mut self.files);
                 self.programs.push(None);
+                self.identities.push(identity.clone());
                 self.diagnostics.push(diagnostic);
                 self.loading.insert(identity, State::Loaded);
                 return;
@@ -315,6 +331,11 @@ mod tests {
 
     /// Loads `main.qv` from `host`.
     fn load_main(host: &mut Memory) -> (Option<Program>, Report) {
+        let (loaded, report) = load_identities(host);
+        (loaded.map(|loaded| loaded.program), report)
+    }
+
+    fn load_identities(host: &mut Memory) -> (Option<Loaded>, Report) {
         let (_, bytes) = host.read_source("main.qv").unwrap();
         host.read.clear();
         let main = Main {
@@ -580,7 +601,7 @@ error: source is not valid UTF-8
     fn check_with_world(main: &str, world: &str) -> String {
         let mut host = memory(&[("main.qv", main), ("world.qv", world)]);
         let (program, mut report) = load_main(&mut host);
-        let mut read = |_: &str| Err(io::Error::from(io::ErrorKind::NotFound));
+        let mut read = |_, _: &str| Err(io::Error::from(io::ErrorKind::NotFound));
         let (_, diagnostics) = crate::check::check(&program.unwrap(), &mut read);
         report.diagnostics.extend(diagnostics);
         rendered(&report)

@@ -83,7 +83,7 @@ fn main() {
         eprintln!("usage: agi_format_probe OUTPUT_DIR");
         process::exit(2);
     };
-    let mut read = |path: &str| -> std::io::Result<Vec<u8>> {
+    let mut read = |_: &std::path::Path, path: &str| -> std::io::Result<Vec<u8>> {
         unreachable!("the skeleton reads no file, not even {path}")
     };
     let (game, report) = questive::check_source("probe.qv", SKELETON.as_bytes(), &mut read);

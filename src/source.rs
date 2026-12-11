@@ -272,16 +272,25 @@ impl SourceMap {
     /// The file a span is in, and its local range in that file, or `None`
     /// if the span is not within one placed piece, which is a compiler bug.
     pub fn resolve(&self, span: Span) -> Option<(&SourceFile, Local)> {
+        let piece = self.piece(span)?;
+        let start = piece.range.start + (span.start - piece.base);
+        let end = piece.range.start + (span.end - piece.base);
+        Some((&self.files[piece.file.0], Local::new(start, end)))
+    }
+
+    /// The file a span is in, or `None` if the span is not within one
+    /// placed piece.
+    pub fn file_of(&self, span: Span) -> Option<FileId> {
+        Some(self.piece(span)?.file)
+    }
+
+    /// The placed piece a span is within.
+    fn piece(&self, span: Span) -> Option<&Piece> {
         let index = self
             .pieces
             .partition_point(|piece| piece.base <= span.start);
         let piece = &self.pieces[index.checked_sub(1)?];
-        if span.end > piece.end() {
-            return None;
-        }
-        let start = piece.range.start + (span.start - piece.base);
-        let end = piece.range.start + (span.end - piece.base);
-        Some((&self.files[piece.file.0], Local::new(start, end)))
+        (span.end <= piece.end()).then_some(piece)
     }
 
     /// The text of a span.

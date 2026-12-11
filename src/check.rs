@@ -81,10 +81,11 @@ struct World<'a> {
     drawing: bool,
 }
 
-/// Reads a resource file, given its path as written in the source. The
+/// Reads a resource file, given the span of its path's string literal, which
+/// says which source file declares it, and its path as written there. The
 /// caller resolves the path, which has already been checked to be a plain
 /// relative path using `/` separators.
-pub type ReadFile<'a> = dyn FnMut(&str) -> io::Result<Vec<u8>> + 'a;
+pub type ReadFile<'a> = dyn FnMut(Span, &str) -> io::Result<Vec<u8>> + 'a;
 
 /// A program's areas and rooms, in declaration order, wherever they are
 /// declared, each with the index in `areas` of the innermost area it is
@@ -826,7 +827,7 @@ fn resource(
         diagnostics.push(diagnostic.with_span(*span));
         return resource;
     }
-    match read(value) {
+    match read(*span, value) {
         Ok(data) => resource.data = data,
         Err(error) => diagnostics.push(
             Diagnostic::error(format!("cannot read `{value}`"))
@@ -1186,7 +1187,7 @@ mod tests {
     /// paths read.
     fn check_files(text: &str, files: &[(&str, &[u8])]) -> (Option<Game>, Vec<Diagnostic>) {
         let file = SourceFile::new("t.qv", text);
-        let mut read = |path: &str| match files.iter().find(|(name, _)| *name == path) {
+        let mut read = |_, path: &str| match files.iter().find(|(name, _)| *name == path) {
             Some((_, data)) => Ok(data.to_vec()),
             None => Err(io::Error::new(io::ErrorKind::NotFound, "not found")),
         };

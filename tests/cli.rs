@@ -993,3 +993,53 @@ fn circular_imports_are_reported() {
     assert!(shown.starts_with("error: circular import of `"), "{shown}");
     assert!(shown.contains(" --> a.qv:1:1\n"), "{shown}");
 }
+
+const ISLAND: &str = "\
+picture beach_picture {
+    file = \"art/beach.agp\";
+}
+
+room beach {
+    picture = beach_picture;
+}
+";
+
+/// An invalid picture, where a path resolved from the wrong directory
+/// would find it.
+const DECOY: &[u8] = &[0xF0, 1, 0xF6, 160, 0, 0xFF];
+
+#[test]
+fn resources_are_read_relative_to_the_file_declaring_them() {
+    let main = "use world::island;\nobject ego { location = beach; }\n";
+    let dir = program(
+        "resources_relative_to_their_file",
+        &[("main.qv", main), ("world/island.qv", ISLAND)],
+    );
+    std::fs::create_dir_all(dir.join("art")).unwrap();
+    std::fs::create_dir_all(dir.join("world/art")).unwrap();
+    std::fs::write(dir.join("art/beach.agp"), DECOY).unwrap();
+    std::fs::write(dir.join("world/art/beach.agp"), LINE).unwrap();
+    let out = qvc(&["--check", dir.join("main.qv").to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+}
+
+/// A source file reached through a symbolic link reads resources from the
+/// directory of the file it links to.
+#[cfg(unix)]
+#[test]
+fn linked_files_read_resources_relative_to_their_targets() {
+    let main = "use links::island;\nobject ego { location = beach; }\n";
+    let dir = program(
+        "linked_files_read_resources_relative_to_their_targets",
+        &[("main.qv", main), ("world/island.qv", ISLAND)],
+    );
+    std::fs::create_dir_all(dir.join("links/art")).unwrap();
+    std::fs::create_dir_all(dir.join("world/art")).unwrap();
+    std::fs::write(dir.join("links/art/beach.agp"), DECOY).unwrap();
+    std::fs::write(dir.join("world/art/beach.agp"), LINE).unwrap();
+    std::os::unix::fs::symlink("../world/island.qv", dir.join("links/island.qv")).unwrap();
+    let out = qvc(&["--check", dir.join("main.qv").to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+}
