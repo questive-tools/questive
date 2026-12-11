@@ -224,26 +224,26 @@ mod tests {
 
     #[test]
     fn renders_span_label_and_notes() {
-        let file = SourceFile::new("game.qv", "room a {}\nroom a {}\n");
+        let file = SourceFile::new("game.qv", "view a {}\nview a {}\n");
         let diagnostic = Diagnostic::error("`a` is declared more than once")
             .with_span(Span::new(15, 16))
             .with_label("redeclared")
             .with_note_at(Span::new(5, 6), "first declared here")
-            .with_note("reopening declarations is not supported yet");
+            .with_note("views cannot be reopened");
         assert_eq!(
             diagnostic.render(&SourceMap::from(file)),
             "\
 error: `a` is declared more than once
  --> game.qv:2:6
   |
-2 | room a {}
+2 | view a {}
   |      ^ redeclared
 note: first declared here
  --> game.qv:1:6
   |
-1 | room a {}
+1 | view a {}
   |      ^
-  = note: reopening declarations is not supported yet
+  = note: views cannot be reopened
 "
         );
     }

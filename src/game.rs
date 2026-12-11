@@ -11,9 +11,12 @@ use crate::source::Span;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Game {
-    /// Rooms in declaration order, including those in areas.
+    /// Rooms in the order of their first declarations, including those in
+    /// areas. A room reopened in several fragments is one room.
     pub rooms: Vec<Room>,
-    /// Areas in declaration order, each before the areas nested in it.
+    /// Areas in the order of their first declarations, each before the
+    /// areas nested in it. An area reopened in several fragments is one
+    /// area.
     pub areas: Vec<Area>,
     /// Pictures in declaration order, including unused ones.
     pub pictures: Vec<Resource>,
@@ -29,7 +32,8 @@ pub struct Game {
     /// Game-global bindings, in declaration order, which is the order they
     /// are initialized in when the game starts or restarts.
     pub globals: Vec<Binding>,
-    /// The objects other than `ego`, in declaration order.
+    /// The objects other than `ego`, in the order of their first
+    /// declarations.
     pub objects: Vec<Object>,
 }
 

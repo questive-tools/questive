@@ -1043,3 +1043,86 @@ fn linked_files_read_resources_relative_to_their_targets() {
     assert!(out.status.success(), "{}", stderr(&out));
     assert_eq!(stderr(&out), "");
 }
+
+const SHORE: &str = "\
+area shore {
+    var $tide = 1;
+
+    room beach {
+        east = cove;
+    }
+}
+";
+
+const SHORE_MORE: &str = "\
+area shore {
+    room beach {
+        on enter {
+            $tide += 1;
+        }
+    }
+
+    room cove {
+        west = beach;
+    }
+}
+";
+
+#[test]
+fn declarations_are_reopened_across_files() {
+    let main = "use world::shore;\nuse puzzles::tide;\nobject ego { location = beach; }\n";
+    let dir = program(
+        "declarations_are_reopened_across_files",
+        &[
+            ("main.qv", main),
+            ("world/shore.qv", SHORE),
+            ("puzzles/tide.qv", SHORE_MORE),
+        ],
+    );
+    let out = qvc(&[
+        dir.join("main.qv").to_str().unwrap(),
+        "-o",
+        dir.join("game").to_str().unwrap(),
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(dir.join("game/LOGDIR").exists());
+
+    // In the other order, the reopening file cannot see `$tide`.
+    let main = "use puzzles::tide;\nuse world::shore;\nobject ego { location = beach; }\n";
+    std::fs::write(dir.join("main.qv"), main).unwrap();
+    let out = qvc(&["--check", dir.join("main.qv").to_str().unwrap()]);
+    assert!(!out.status.success());
+    let shown = stderr(&out);
+    assert!(
+        shown.starts_with("error: cannot find variable `$tide`\n --> puzzles/tide.qv:4:13\n"),
+        "{shown}"
+    );
+    assert!(shown.contains(" --> world/shore.qv:2:9\n"), "{shown}");
+}
+
+#[test]
+fn misplaced_fragments_point_to_the_first_declaration() {
+    let main = "use world::shore;\nobject ego { location = cove; }\nroom cove {}\n";
+    let dir = program(
+        "misplaced_fragments_point_to_the_first_declaration",
+        &[
+            ("main.qv", main),
+            (
+                "world/shore.qv",
+                &SHORE.replace("east", "west").replace("beach", "cove"),
+            ),
+        ],
+    );
+    let out = qvc(&["--check", dir.join("main.qv").to_str().unwrap()]);
+    assert!(!out.status.success());
+    let shown = stderr(&out);
+    assert!(
+        shown.starts_with("error: room `cove` is reopened at the top level\n"),
+        "{shown}"
+    );
+    assert!(shown.contains("main.qv:3:6\n"), "{shown}");
+    assert!(
+        shown.contains("note: first declared in area `shore` here\n --> world/shore.qv:4:10\n"),
+        "{shown}"
+    );
+}

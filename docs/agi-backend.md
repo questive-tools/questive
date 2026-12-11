@@ -255,6 +255,8 @@ Because areas have no logic of their own, their code is duplicated. An area's `o
 
 An area with no rooms is never entered: its handlers are not generated, and its bindings have no storage, though they are still checked, and any known values are still checked against the range.
 
+A room or area reopened in several fragments (see [Open named declarations](DESIGN.md#open-named-declarations)) is one room or area to the backend. Its bindings, from every fragment, are initialized in declaration order, and the handlers of its fragments for one event run one after the other, in declaration order, where a single handler would. When there are several, each handler's body is a block of its own, so its local bindings give their slots back before the next handler runs.
+
 ## Leaving a game
 
 Every game compiled for AGI can be left by pressing Alt+Z. The interpreter asks for confirmation ("Press ENTER to quit. Press ESC to keep playing." on 2.936), so a stray key press does not end the game. This is the AGI target's standard way out, like Sierra's own games, not a language feature: it needs no source code, and `quit()` still quits without asking. Logic 0 maps the key to a controller once per new game and tests it every cycle; while a message window is waiting for Enter, the key is not seen.

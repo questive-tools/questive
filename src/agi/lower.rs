@@ -2166,6 +2166,93 @@ mod tests {
     }
 
     #[test]
+    fn rooms_are_numbered_by_area() {
+        let text = "object ego { location = a; }\n\
+                    room a {}\n\
+                    area outer { room b {} area inner { room c {} } room d {} }\n\
+                    room e {}\n\
+                    area outer { area inner { room f {} } room g {} }";
+        let file = crate::source::SourceFile::new("t.qv", text);
+        let program = crate::parser::parse_source(file).unwrap();
+        let (game, diagnostics) = crate::check::check(&program, &mut |_, _| unreachable!());
+        let game = game.unwrap_or_else(|| panic!("{diagnostics:?}"));
+        // The game's rooms are in the order of their first declarations.
+        let names: Vec<&str> = game.rooms.iter().map(|room| room.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c", "d", "e", "f", "g"]);
+        // Each area's rooms are numbered together, where the area is first
+        // declared: `inner` is c and f, and `outer` b to g, before e.
+        assert_eq!(room_numbers(&game), [1, 2, 3, 5, 7, 4, 6]);
+    }
+
+    #[test]
+    fn reopened_areas_are_entered_and_left_once() {
+        // `shore` is reopened after `b`, which is not in it, but its rooms
+        // are numbered together, so walking between them stays in it.
+        let text = "object ego { location = a; }\n\
+                    area shore { \
+                        on enter { print(\"enter shore\"); } \
+                        on exit { print(\"exit shore\"); } \
+                        room a { east = b; } \
+                    }\n\
+                    room b { west = a; east = c; on enter { print(\"room b\"); } }\n\
+                    area shore { \
+                        on enter { print(\"enter shore again\"); } \
+                        room c { west = b; north = a; on enter { print(\"room c\"); } } \
+                    }";
+        let resources = compile(text, &[]).unwrap();
+        let mut game = super::super::sim::Machine::new(resources.logics);
+        game.settle();
+        assert_eq!(game.room(), 1);
+        assert_eq!(game.printed(), ["enter shore", "enter shore again"]);
+        game.walk(2);
+        assert_eq!(game.room(), 3);
+        assert_eq!(game.printed(), ["exit shore", "room b"]);
+        game.walk(2);
+        assert_eq!(game.room(), 2);
+        assert_eq!(
+            game.printed(),
+            ["enter shore", "enter shore again", "room c"]
+        );
+        game.walk(1);
+        assert_eq!(game.room(), 1);
+        assert!(game.printed().is_empty());
+    }
+
+    #[test]
+    fn reopened_rooms_run_every_handler_in_order() {
+        use super::super::sim::Event::{Picture, Print, ShowPic};
+        // The last `on draw` to assign a picture chooses it, and each
+        // handler's locals are its own.
+        let text = "var $dark = 0;\n\
+                    object ego { location = r; }\n\
+                    picture pa { file = \"a.agp\"; }\n\
+                    picture pb { file = \"b.agp\"; }\n\
+                    room r { \
+                        var $visits = 0; \
+                        on draw { picture = pa; } \
+                        on enter { var $n = 1; $visits += $n; print(\"first $visits\"); } \
+                    }\n\
+                    room r { \
+                        let $initial = $visits; \
+                        on draw { picture = pb; } \
+                        on enter { var $n = 10; print(\"second $initial $n\"); } \
+                    }\n\
+                    room r { on draw { if $dark > 5 { picture = pa; } } }";
+        let files = [
+            ("a.agp", vec![0xF0, 1, 0xFF]),
+            ("b.agp", vec![0xF0, 2, 0xFF]),
+        ];
+        let resources = compile(text, &files).unwrap();
+        let mut game = super::super::sim::Machine::new(resources.logics);
+        game.settle();
+        let print = |text: &str| Print(text.into());
+        assert_eq!(
+            game.take(),
+            [Picture(1), ShowPic, print("first 1"), print("second 0 10")]
+        );
+    }
+
+    #[test]
     fn areas_with_nothing_to_run_are_not_tested() {
         // An area with nothing to initialize and no entry handler, such as
         // one that only organizes rooms or holds known `let` bindings,
