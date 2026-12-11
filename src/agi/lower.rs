@@ -2222,7 +2222,8 @@ mod tests {
     fn reopened_rooms_run_every_handler_in_order() {
         use super::super::sim::Event::{Picture, Print, ShowPic};
         // The last `on draw` to assign a picture chooses it, and each
-        // handler's locals are its own.
+        // handler's locals are its own. The third `on draw` assigns only
+        // once `$dark` has been raised, on the next entry.
         let text = "var $dark = 0;\n\
                     object ego { location = r; }\n\
                     picture pa { file = \"a.agp\"; }\n\
@@ -2237,7 +2238,11 @@ mod tests {
                         on draw { picture = pb; } \
                         on enter { var $n = 10; print(\"second $initial $n\"); } \
                     }\n\
-                    room r { on draw { if $dark > 5 { picture = pa; } } }";
+                    room r { \
+                        east = r; \
+                        on draw { if $dark > 5 { picture = pa; } } \
+                        on enter { $dark += 10; } \
+                    }";
         let files = [
             ("a.agp", vec![0xF0, 1, 0xFF]),
             ("b.agp", vec![0xF0, 2, 0xFF]),
@@ -2249,6 +2254,110 @@ mod tests {
         assert_eq!(
             game.take(),
             [Picture(1), ShowPic, print("first 1"), print("second 0 10")]
+        );
+        // Walking out of the east edge enters the room again, which shows
+        // only the picture the last handler chose.
+        game.walk(2);
+        assert_eq!(
+            game.take(),
+            [Picture(0), ShowPic, print("first 1"), print("second 0 10")]
+        );
+    }
+
+    #[test]
+    fn quitting_in_one_handler_runs_no_later_handler() {
+        // `quit(1)` ends the interpreter at once (`QuitGame` calls `Quit`,
+        // which calls `exit`, in Sierra's `MAIN.C`), so no later handler
+        // of a reopened room runs.
+        let text = "object ego { location = r; }\n\
+                    room r { on enter { print(\"first\"); quit(); } }\n\
+                    room r { on enter { print(\"second\"); } }";
+        let resources = compile(text, &[]).unwrap();
+        // The second handler's code follows the first's `quit(1)`.
+        let (code, messages) = decode(&resources.logics[1]);
+        let first = 1 + messages.iter().position(|m| m == b"first").unwrap() as u8;
+        let second = 1 + messages.iter().position(|m| m == b"second").unwrap() as u8;
+        let at = |instrs: &[Instr]| {
+            let wanted = logic::encode(instrs).unwrap();
+            code.windows(wanted.len())
+                .position(|w| w == wanted)
+                .unwrap()
+        };
+        assert!(at(&[Instr::Print(first), Instr::Quit(1)]) < at(&[Instr::Print(second)]));
+        let mut game = super::super::sim::Machine::new(resources.logics);
+        game.settle();
+        assert_eq!(game.printed(), ["first"]);
+    }
+
+    #[test]
+    fn nested_reopened_areas_are_entered_and_left_by_their_rooms() {
+        // `island` and `caves` are each reopened after `mainland`. The
+        // rooms are numbered beach 1, entrance 2, pool 3, harbor 4 and
+        // town 5, and each exit leads east.
+        let text = "object ego { location = beach; }\n\
+                    area island { \
+                        var $island = 0; \
+                        on enter { $island += 1; print(\"enter island $island\"); } \
+                        on exit { print(\"exit island\"); } \
+                        room beach { east = entrance; } \
+                        area caves { \
+                            var $caves = 0; \
+                            on enter { $caves += 1; print(\"enter caves $caves\"); } \
+                            on exit { print(\"exit caves\"); } \
+                            room entrance { \
+                                east = pool; \
+                                on enter { $island += 10; $caves += 10; print(\"entrance\"); } \
+                            } \
+                        } \
+                    }\n\
+                    area mainland { \
+                        on enter { print(\"enter mainland\"); } \
+                        on exit { print(\"exit mainland\"); } \
+                        room town { east = pool; on enter { print(\"town\"); } } \
+                    }\n\
+                    area island { \
+                        area caves { \
+                            room pool { \
+                                east = harbor; \
+                                on enter { print(\"pool $island $caves\"); } \
+                            } \
+                        } \
+                        room harbor { east = town; on enter { print(\"harbor $island\"); } } \
+                    }";
+        let resources = compile(text, &[]).unwrap();
+        let mut game = super::super::sim::Machine::new(resources.logics);
+        game.settle();
+        assert_eq!(game.room(), 1);
+        assert_eq!(game.printed(), ["enter island 1"]);
+        // Into the caves, staying on the island.
+        game.walk(2);
+        assert_eq!(game.room(), 2);
+        assert_eq!(game.printed(), ["enter caves 1", "entrance"]);
+        // Within the caves, into the later fragment: no area changes, and
+        // both areas keep their bindings.
+        game.walk(2);
+        assert_eq!(game.room(), 3);
+        assert_eq!(game.printed(), ["pool 11 11"]);
+        // Out of the caves, but not off the island.
+        game.walk(2);
+        assert_eq!(game.room(), 4);
+        assert_eq!(game.printed(), ["exit caves", "harbor 11"]);
+        // Off the island, onto the mainland.
+        game.walk(2);
+        assert_eq!(game.room(), 5);
+        assert_eq!(game.printed(), ["exit island", "enter mainland", "town"]);
+        // Back into the caves: both areas are entered afresh, outermost
+        // first.
+        game.walk(2);
+        assert_eq!(game.room(), 3);
+        assert_eq!(
+            game.printed(),
+            [
+                "exit mainland",
+                "enter island 1",
+                "enter caves 1",
+                "pool 1 1"
+            ]
         );
     }
 
