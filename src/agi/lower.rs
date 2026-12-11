@@ -2807,6 +2807,18 @@ mod tests {
             errors[0].notes[0].message,
             "this message shows 571 characters, and an AGI 2 message can show at most 570"
         );
+        // The limit is on the characters shown, not the bytes stored: each
+        // backslash is stored as two.
+        let backslashes = "\\".repeat(MAX_MESSAGE_CHARS);
+        let resources = lowered(&game(&backslashes)).unwrap();
+        let (_, messages) = decode(&resources.logics[1]);
+        assert_eq!(messages, [b"\\".repeat(2 * MAX_MESSAGE_CHARS)]);
+        let errors = lowered(&game(&"\\".repeat(MAX_MESSAGE_CHARS + 1))).unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(
+            errors[0].notes[0].message,
+            "this message shows 571 characters, and an AGI 2 message can show at most 570"
+        );
         // A message that generates no code is checked too.
         let source = format!(
             "object ego {{ location = r; }} room r {{ on enter {{ if false {{ print(\"{long}\"); }} }} }}"
