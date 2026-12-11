@@ -36,7 +36,7 @@ So whether the buffer is overrun depends on how the text wraps:
 
 For text that shows `L` characters, whether written or substituted, the buffer holds at most `L + L / 30 + 1` bytes, which is no more than 600 while `L` is at most 580. Beyond that, a message without spaces can fill 20 lines of 31 bytes and the zero, 621 bytes, before `_Print` stops, and the checks come too late. Escapes and `%` sequences take fewer bytes in the buffer than in the stored message, so the stored length does not matter.
 
-A window shows at most 19 lines of 30 characters, 570 characters, so a message that shows more than 570 characters is too verbose on 2.936 whatever its wrapping, and one that shows at most 570 cannot overrun the buffer. `winBot` is changed for Hercules graphics, but the bound above does not depend on it. A message can also be too verbose with fewer characters, as wrapping at spaces leaves lines short; that is a matter of layout, which is not checked, as before.
+A window shows at most 19 lines of 30 characters. The loop that fills a line stops once it holds 30 characters and adds a newline whether or not the text has ended, and `Print` then counts the line after it, so a message whose last line is full takes 20 lines and is too verbose. So a message shows at most 569 characters on 2.936, whatever its wrapping, and one that shows at most 569 cannot overrun the buffer. `winBot` is changed for Hercules graphics, but the bound above does not depend on it. A message can also be too verbose with fewer characters, as wrapping at spaces leaves lines short; that is a matter of layout, which is not checked, as before.
 
 ## Test game
 
@@ -75,11 +75,14 @@ The long messages, each a label and a run of characters without spaces:
 | `Q:` and 560 `x` | 562 characters | 19 lines, the window's height | the same |
 | `R:` and 150 `%v41`, 602 bytes stored | 452 characters | 16 lines | the same |
 | `S:` and 575 `x` | 577 characters | "Message too verbose", then the game went on | the whole text, in a window of 20 lines |
+| `V:` and 567 `x` | 569 characters | 19 lines, the last of 29 characters | the same |
+| `W:` and 568 `x` | 570 characters | "Message too verbose", then the game went on | the whole text, in a window of 20 lines, the last empty |
+| `X:` and 569 `x` | 571 characters | "Message too verbose", then the game went on | a window taller than 2.936 allows |
 | `U:` and 640 `x`, shown last | 642 characters | no window; the screen stayed black, and Alt+Z then showed no quit dialog: the interpreter had stopped | the whole text, in a window that did not close when Enter was pressed |
 
 `U` overruns the buffer on 2.936, as the source predicts, and stops the interpreter. ScummVM does not limit messages in the same way, so it is not evidence that a long message is safe.
 
-And the hazards, shown after `S`:
+And the hazards, shown after `X`:
 
 | Stored message | 2.936 and ScummVM display |
 |---|---|
@@ -99,7 +102,7 @@ For a string literal with interpolations in a `print`, the message is built from
 - An integer binding stored in variable `N` becomes `%vN`.
 - A boolean binding stored in flag `F` is copied, just before the `print`, into a string, with `set.string` and the messages `true` and `false`, and becomes `%sK`. The strings `s1` to `s11` are the compiler's scratch space for this: each boolean binding in the message has one of its own, live from its `set.string` until the `print` returns, and the same binding used more than once in a message, found by the binding it resolves to rather than by its spelling, is copied once and uses the same string. So a message can show at most 11 different booleans whose values are not known when the game is compiled; more is a source-located error. `s0` is left alone, as descriptions of AGI give it a special role as the input prompt, which the recovered source does not settle. A string holds up to 40 bytes (`STRLENGTH` in `GAME.H`), and nothing else in a Questive game uses the strings yet, so they need not be kept between messages. When string bindings or other values shown through strings (#97) need the interpreter's strings, this scratch space can be allocated differently.
 - After the segments are joined, every `%vN` or `%sN` that is followed by a digit or a `|` has a `\` written before that character, whatever segment it comes from: written text, a substituted value known at compile time, or nothing in between, as at the end of one interpolation and the start of the next. So `print("$foo$bar");` with `$foo` in `v42` and `$bar` known to be 5 is stored as `%v42\5`, not `%v425`.
-- A message whose text could show more than 570 characters is a source-located error, whether or not it interpolates (see [the formatter's buffer](#the-formatters-buffer)). Its length counts each written character once, a value known at compile time by its text, an integer that is not known as 3 characters and a boolean that is not known as 5.
+- A message whose text could show more than 569 characters is a source-located error, whether or not it interpolates (see [the formatter's buffer](#the-formatters-buffer)). Its length counts each written character once, a value known at compile time by its text, an integer that is not known as 3 characters and a boolean that is not known as 5.
 - Messages are shared as now, by their encoded text, so the same interpolation of the same binding in one logic is stored once.
 
 The bindings' variables and flags are those the binding already has: a local, a shadowing binding or a `let` worked out at run time is shown from its own slot, which holds its value while the `print` runs, because the interpreter formats the message before `print` returns.
@@ -113,4 +116,4 @@ The implementation's tests should cover, besides the language rules:
 - the encoded message for adjacent interpolations, an interpolation followed by written digits, a `|`, or a value known at compile time, a boolean followed by a known integer, and an interpolation at the end of a message;
 - `\$`, `\\`, a backslash written before an interpolation, and `\$` followed by a name, which is text;
 - a boolean used more than once in a message, sharing one string, and the limit of 11 different booleans, with 11 accepted and 12 an error;
-- the length limit, with 570 shown characters accepted and 571 an error, counting unknown integers and booleans at their widest, and a message without interpolations over the limit.
+- the length limit, with 569 shown characters accepted and 570 an error, counting unknown integers and booleans at their widest, and a message without interpolations over the limit.

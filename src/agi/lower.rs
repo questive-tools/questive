@@ -936,6 +936,17 @@ impl Messages {
     }
 }
 
+/// The most characters a message may show. The original interpreter
+/// formats a message into a buffer of 600 bytes, wrapping it at 30
+/// characters, and stops only after 20 lines: text without spaces adds a
+/// newline to every line, so beyond 580 characters it can write past the
+/// buffer, which stopped 2.936 in testing. 569 is the most a message shows
+/// on 2.936: a window holds 19 lines of 30, but a line that fills the
+/// window is always followed by another, so if the last line is full, the
+/// message takes 20 lines and is too verbose, as 570 characters without
+/// spaces were in testing. See `docs/research/agi-interpolation.md`.
+pub(super) const MAX_MESSAGE_CHARS: usize = 569;
+
 /// Checks that message text can be displayed literally by the AGI 2
 /// interpreter. `span` is the string literal, including its quotes.
 ///
@@ -983,6 +994,22 @@ pub(super) fn check_repertoire(text: &str, span: Span) -> Vec<Diagnostic> {
                      formatting, even when escaped, so it cannot be shown reliably",
                 )
                 .with_note("this is a limitation of the AGI 2 target, not of Questive strings"),
+        );
+    }
+
+    let length = text.chars().count();
+    if length > MAX_MESSAGE_CHARS {
+        diagnostics.push(
+            Diagnostic::error("message too long for AGI 2")
+                .with_span(span)
+                .with_note(format!(
+                    "this message shows {length} characters, and an AGI 2 message can show \
+                     at most {MAX_MESSAGE_CHARS}"
+                ))
+                .with_note(
+                    "the original interpreter shows at most 19 lines of 30 characters, less \
+                     one, and a longer message can stop it",
+                ),
         );
     }
     diagnostics
@@ -2757,6 +2784,56 @@ mod tests {
             };
             assert!(lowered(&game).is_err(), "{text:?}");
         }
+    }
+
+    #[test]
+    fn messages_are_limited_in_length() {
+        let game = |text: &str| Game {
+            areas: Vec::new(),
+            rooms: vec![room("r", vec![print(text, 0)])],
+            pictures: Vec::new(),
+            views: Vec::new(),
+            start_room: 0,
+            ego_view: None,
+            ego_position: None,
+            globals: Vec::new(),
+            objects: Vec::new(),
+        };
+        // Without spaces, as the formatter writes the most bytes for those.
+        assert!(lowered(&game(&"x".repeat(MAX_MESSAGE_CHARS))).is_ok());
+        let long = "x".repeat(MAX_MESSAGE_CHARS + 1);
+        let errors = lowered(&game(&long)).unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].message, "message too long for AGI 2");
+        assert_eq!(errors[0].span, Some(Span::new(0, long.len() + 2)));
+        assert_eq!(
+            errors[0].notes[0].message,
+            "this message shows 570 characters, and an AGI 2 message can show at most 569"
+        );
+        // The limit is on the characters shown, not the bytes stored: each
+        // backslash is stored as two.
+        let backslashes = "\\".repeat(MAX_MESSAGE_CHARS);
+        let resources = lowered(&game(&backslashes)).unwrap();
+        let (_, messages) = decode(&resources.logics[1]);
+        assert_eq!(messages, [b"\\".repeat(2 * MAX_MESSAGE_CHARS)]);
+        let errors = lowered(&game(&"\\".repeat(MAX_MESSAGE_CHARS + 1))).unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(
+            errors[0].notes[0].message,
+            "this message shows 570 characters, and an AGI 2 message can show at most 569"
+        );
+        // A message that generates no code is checked too.
+        let source = format!(
+            "object ego {{ location = r; }} room r {{ on enter {{ if false {{ print(\"{long}\"); }} }} }}"
+        );
+        let errors = compile(&source, &[]).unwrap_err();
+        assert_eq!(
+            errors
+                .iter()
+                .map(|d| d.message.as_str())
+                .collect::<Vec<_>>(),
+            ["message too long for AGI 2"]
+        );
     }
 
     #[test]
