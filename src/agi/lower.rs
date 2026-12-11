@@ -105,7 +105,7 @@ use std::collections::BTreeSet;
 
 use crate::diagnostic::Diagnostic;
 use crate::fold;
-use crate::game::{Direction, Expr, Game, Position, Stmt};
+use crate::game::{Direction, Expr, Game, Position, Segment, Stmt, Text, Type};
 use crate::source::Span;
 
 use super::code::{self, Code, PICTURE_VAR};
@@ -947,31 +947,42 @@ impl Messages {
 /// spaces were in testing. See `docs/research/agi-interpolation.md`.
 pub(super) const MAX_MESSAGE_CHARS: usize = 569;
 
-/// Checks that message text can be displayed literally by the AGI 2
-/// interpreter. `span` is the string literal, including its quotes.
-///
-/// M1 supports printable ASCII (U+0020 to U+007E), except `%`. The original
-/// 2.936 interpreter formats the displayed text a second time, after AGI's
-/// own `%` substitutions and `\` escapes, so even an escaped `%` can be
-/// replaced by a number or read past the end of the message. See
-/// `docs/agi-backend.md`.
-pub(super) fn check_repertoire(text: &str, span: Span) -> Vec<Diagnostic> {
-    // String literals have no escapes yet, so text maps directly to source.
-    let char_span = |index: usize, c: char| {
-        let start = span.start + 1 + index;
-        Span::new(start, start + c.len_utf8())
-    };
-    let mut diagnostics = Vec::new();
+/// The interpreter's strings that hold `true` or `false` while a message
+/// shows a boolean whose value is not known when the game is compiled.
+/// `s0` is left alone. Nothing else uses the strings yet, so they are only
+/// needed until the message is shown.
+pub(super) const FORMAT_STRINGS: std::ops::RangeInclusive<u8> = 1..=11;
 
-    let mut unsupported = text
-        .char_indices()
-        .filter(|&(_, c)| !(' '..='~').contains(&c));
-    if let Some((index, c)) = unsupported.next() {
+/// The widest an integer whose value is not known is shown, 255.
+const INT_WIDTH: usize = 3;
+/// The widest a boolean whose value is not known is shown, `false`.
+const BOOL_WIDTH: usize = 5;
+
+/// Checks that `text` can be displayed by the AGI 2 interpreter: its
+/// written characters, the most characters it can show, and the number of
+/// different booleans it shows whose values are not known.
+///
+/// Written text must be printable ASCII (U+0020 to U+007E), except `%`. The
+/// original 2.936 interpreter formats the displayed text a second time,
+/// after AGI's own `%` substitutions and `\` escapes, so even an escaped `%`
+/// can be replaced by a number or read past the end of the message. See
+/// `docs/agi-backend.md`.
+pub(super) fn check_text(text: &Text) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    let written = || {
+        text.segments.iter().flat_map(|segment| match segment {
+            Segment::Written(written) => written.text.chars().zip(&written.spans).collect(),
+            Segment::Value { .. } => Vec::new(),
+        })
+    };
+
+    let mut unsupported = written().filter(|&(c, _)| !(' '..='~').contains(&c));
+    if let Some((c, &span)) = unsupported.next() {
         let mut diagnostic = Diagnostic::error(format!(
             "character U+{:04X} cannot be used in a message",
             c as u32
         ))
-        .with_span(char_span(index, c))
+        .with_span(span)
         .with_note(
             "messages may only contain printable ASCII characters (U+0020 to U+007E) so far",
         );
@@ -985,10 +996,10 @@ pub(super) fn check_repertoire(text: &str, span: Span) -> Vec<Diagnostic> {
         diagnostics.push(diagnostic);
     }
 
-    if let Some(index) = text.find('%') {
+    if let Some((_, &span)) = written().find(|&(c, _)| c == '%') {
         diagnostics.push(
             Diagnostic::error("`%` cannot be used in an AGI 2 message")
-                .with_span(char_span(index, '%'))
+                .with_span(span)
                 .with_note(
                     "the original AGI 2 interpreter treats `%` in displayed text as \
                      formatting, even when escaped, so it cannot be shown reliably",
@@ -997,37 +1008,129 @@ pub(super) fn check_repertoire(text: &str, span: Span) -> Vec<Diagnostic> {
         );
     }
 
-    let length = text.chars().count();
+    let mut length = 0;
+    let mut booleans = Vec::new();
+    for segment in &text.segments {
+        length += match segment {
+            Segment::Written(written) => written.text.chars().count(),
+            Segment::Value { value, ty } => match (value, ty) {
+                (Expr::Int { digits, .. }, _) => digits.len(),
+                (Expr::Bool { value, .. }, _) => {
+                    if *value {
+                        4
+                    } else {
+                        5
+                    }
+                }
+                (_, Type::Int) => INT_WIDTH,
+                (_, Type::Bool) => {
+                    if let Expr::Var { var, span } = value
+                        && !booleans.contains(var)
+                    {
+                        booleans.push(*var);
+                        if booleans.len() == FORMAT_STRINGS.len() + 1 {
+                            diagnostics.push(too_many_booleans(*span));
+                        }
+                    }
+                    BOOL_WIDTH
+                }
+            },
+        };
+    }
     if length > MAX_MESSAGE_CHARS {
-        diagnostics.push(
-            Diagnostic::error("message too long for AGI 2")
-                .with_span(span)
-                .with_note(format!(
-                    "this message shows {length} characters, and an AGI 2 message can show \
-                     at most {MAX_MESSAGE_CHARS}"
-                ))
-                .with_note(
-                    "the original interpreter shows at most 19 lines of 30 characters, less \
-                     one, and a longer message can stop it",
-                ),
-        );
+        let widest = if text.segments.iter().any(|segment| {
+            matches!(
+                segment,
+                Segment::Value {
+                    value: Expr::Var { .. },
+                    ..
+                }
+            )
+        }) {
+            " at most"
+        } else {
+            ""
+        };
+        let mut diagnostic = Diagnostic::error("message too long for AGI 2")
+            .with_span(text.span)
+            .with_note(format!(
+                "this message shows{widest} {length} characters, and an AGI 2 message can \
+                 show at most {MAX_MESSAGE_CHARS}"
+            ))
+            .with_note(
+                "the original interpreter shows at most 19 lines of 30 characters, less one, \
+                 and a longer message can stop it",
+            );
+        if !widest.is_empty() {
+            diagnostic = diagnostic.with_note(format!(
+                "an integer whose value is not known counts as {INT_WIDTH} characters, and a \
+                 boolean as {BOOL_WIDTH}"
+            ));
+        }
+        diagnostics.push(diagnostic);
     }
     diagnostics
 }
 
-/// Encodes message text for AGI `print`, which treats `\` as an escape for
-/// the next character, so each backslash is doubled. Text containing `%` is
-/// rejected by [`check_repertoire`] before encoding.
-pub(super) fn escape(text: &str) -> Vec<u8> {
-    debug_assert!(!text.contains('%'));
-    let mut out = Vec::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte == b'\\' {
-            out.push(b'\\');
+fn too_many_booleans(span: Span) -> Diagnostic {
+    Diagnostic::error("too many different booleans in one AGI 2 message")
+        .with_span(span)
+        .with_note(format!(
+            "an AGI 2 message can show at most {} different booleans whose values are not \
+             known when the game is compiled",
+            FORMAT_STRINGS.len()
+        ))
+}
+
+/// A part of a message, ready to encode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Piece {
+    /// Text shown as it is, written or the value of a binding that is
+    /// known when the game is compiled.
+    Text(String),
+    /// `%vN`: the value of variable `N`.
+    Var(u8),
+    /// `%sN`: string `N`.
+    Str(u8),
+}
+
+/// Encodes a message for AGI `print`, which treats `\` as an escape for
+/// the next character, so each backslash is doubled. The interpreter reads
+/// every digit after `%vN` or `%sN` as part of `N`, and a `|` after `%vN`
+/// as the start of a width, so a digit or `|` that follows one is escaped.
+/// Text containing `%` is rejected by [`check_text`] before encoding.
+pub(super) fn encode(pieces: &[Piece]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut after_sequence = false;
+    for piece in pieces {
+        match piece {
+            Piece::Text(text) => {
+                debug_assert!(!text.contains('%'));
+                for byte in text.bytes() {
+                    if byte == b'\\' || (after_sequence && (byte.is_ascii_digit() || byte == b'|'))
+                    {
+                        out.push(b'\\');
+                    }
+                    out.push(byte);
+                    after_sequence = false;
+                }
+            }
+            Piece::Var(n) => {
+                out.extend(format!("%v{n}").bytes());
+                after_sequence = true;
+            }
+            Piece::Str(n) => {
+                out.extend(format!("%s{n}").bytes());
+                after_sequence = true;
+            }
         }
-        out.push(byte);
     }
     out
+}
+
+/// Encodes text with no interpolations, as [`encode`] does.
+pub(super) fn escape(text: &str) -> Vec<u8> {
+    encode(&[Piece::Text(text.to_string())])
 }
 
 #[cfg(test)]
@@ -1051,8 +1154,7 @@ mod tests {
 
     fn print(text: &str, start: usize) -> Stmt {
         Stmt::Print {
-            text: text.to_string(),
-            span: Span::new(start, start + text.len() + 2),
+            text: Text::plain(text, start),
         }
     }
 
@@ -2935,5 +3037,169 @@ mod tests {
             lowered(&game).unwrap_err()[0].message,
             "too many rooms for AGI"
         );
+    }
+
+    /// What a game whose only room has `on enter` `handler` shows, with
+    /// `globals` declared first, and the messages of its room's logic.
+    fn run(globals: &str, handler: &str) -> (Vec<String>, Vec<Vec<u8>>) {
+        let source = format!(
+            "object ego {{ location = r; }} {globals} room r {{ on enter {{ {handler} }} }}"
+        );
+        let resources = compile(&source, &[]).unwrap_or_else(|errors| panic!("{errors:?}"));
+        let (_, messages) = decode(&resources.logics[1]);
+        let mut game = super::super::sim::Machine::new(resources.logics);
+        game.settle();
+        (game.printed(), messages)
+    }
+
+    fn errors(globals: &str, handler: &str) -> Vec<Diagnostic> {
+        let source = format!(
+            "object ego {{ location = r; }} {globals} room r {{ on enter {{ {handler} }} }}"
+        );
+        compile(&source, &[]).unwrap_err()
+    }
+
+    #[test]
+    fn interpolations_show_values() {
+        let (shown, messages) = run(
+            "var $dollars = 10; let $five = 5; var $ready = true; let $no = false;",
+            r#"let $rich = $dollars > 5;
+               print("You have $dollars dollars, ${five}th, $ready, $no, $rich.");
+               $dollars = 200;
+               $ready = false;
+               print("Now $dollars, $ready; still $rich.");"#,
+        );
+        assert_eq!(
+            shown,
+            [
+                "You have 10 dollars, 5th, true, false, true.",
+                // A `let` worked out at run time keeps its value.
+                "Now 200, false; still true.",
+            ]
+        );
+        // Known values are written into the message; others are the
+        // interpreter's sequences, and booleans are shown through strings.
+        assert!(messages.contains(&b"You have %v32 dollars, 5th, %s1, false, %s2.".to_vec()));
+        assert!(messages.contains(&b"true".to_vec()));
+        assert!(messages.contains(&b"false".to_vec()));
+    }
+
+    #[test]
+    fn digits_and_bars_after_sequences_are_escaped() {
+        let (shown, messages) = run(
+            "var $foo = 7; let $bar = 5; var $ok = true;",
+            r#"print("$foo$bar $foo|3 ${foo}5 $ok$bar $ok| $foo$foo $foo");"#,
+        );
+        assert_eq!(shown, ["75 7|3 75 true5 true| 77 7"]);
+        assert!(messages.contains(&br"%v32\5 %v32\|3 %v32\5 %s1\5 %s1\| %v32%v32 %v32".to_vec()));
+    }
+
+    #[test]
+    fn escapes_and_backslashes_are_shown() {
+        let (shown, messages) = run(
+            "var $n = 7;",
+            r#"print("\$5, \\$n, $n\\, \\\\, \$n, end\\");"#,
+        );
+        assert_eq!(shown, [r"$5, \7, 7\, \\, $n, end\"]);
+        assert_eq!(
+            messages[0],
+            br"$5, \\%v32, %v32\\, \\\\, $n, end\\".to_vec()
+        );
+    }
+
+    #[test]
+    fn booleans_share_a_string_by_binding() {
+        // `$ready` is used three times, and once through a shadowing
+        // binding that is a different binding.
+        let (shown, _) = run(
+            "var $ready = true;",
+            r#"print("$ready ${ready} $ready"); { var $ready = false; print("$ready"); }"#,
+        );
+        assert_eq!(shown, ["true true true", "false"]);
+
+        let flags: String = (0..12)
+            .map(|i| format!("var $b{i} = {};", i % 2 == 0))
+            .collect();
+        let eleven: String = (0..11).map(|i| format!("$b{i} ")).collect();
+        let (shown, _) = run(&flags, &format!("print(\"{eleven}$b0 $b10\");"));
+        assert_eq!(
+            shown,
+            ["true false true false true false true false true false true true true"]
+        );
+        let twelve = format!("{eleven}$b11");
+        let errors = errors(&flags, &format!("print(\"{twelve}\");"));
+        assert_eq!(errors.len(), 1);
+        assert_eq!(
+            errors[0].message,
+            "too many different booleans in one AGI 2 message"
+        );
+    }
+
+    #[test]
+    fn interpolated_messages_are_limited_at_their_widest() {
+        // Each unknown integer counts as 3 characters, and each unknown
+        // boolean as 5; known values count as their text.
+        let ints = |n: usize, pad: usize| format!("{}{}", "$n".repeat(n), ".".repeat(pad));
+        let globals = "var $n = 1; var $b = true; let $k = 200;";
+        assert!(compile_ok(
+            globals,
+            &format!("print(\"{}\");", ints(189, 2))
+        ));
+        let errors = errors(globals, &format!("print(\"{}\");", ints(189, 3)));
+        assert_eq!(errors[0].message, "message too long for AGI 2");
+        assert_eq!(
+            errors[0].notes[0].message,
+            "this message shows at most 570 characters, and an AGI 2 message can show at most 569"
+        );
+        assert!(compile_ok(
+            globals,
+            &format!("print(\"$b{}\");", ".".repeat(564))
+        ));
+        assert!(!compile_ok(
+            globals,
+            &format!("print(\"$b{}\");", ".".repeat(565))
+        ));
+        assert!(compile_ok(
+            globals,
+            &format!("print(\"$k{}\");", ".".repeat(566))
+        ));
+        assert!(!compile_ok(
+            globals,
+            &format!("print(\"$k{}\");", ".".repeat(567))
+        ));
+    }
+
+    /// The interpolation probe game shows what it showed on 2.936 (see
+    /// `docs/research/agi-interpolation.md`, "Compiled interpolation").
+    #[test]
+    fn interpolation_probe_shows_what_2936_showed() {
+        let source = include_str!("../../docs/research/agi-interpolation/probe.qv");
+        let resources = compile(source, &[]).unwrap_or_else(|errors| panic!("{errors:?}"));
+        let mut game = super::super::sim::Machine::new(resources.logics);
+        game.settle();
+        let h = format!("H:255false{}", ".".repeat(559));
+        assert_eq!(h.len(), MAX_MESSAGE_CHARS);
+        assert_eq!(
+            game.printed(),
+            [
+                "A: n=7 big=255 k=5 (want n=7 big=255 k=5)",
+                "B: true, true, true (want true, true, true)",
+                "C: n=42 ready=false (want n=42 ready=false)",
+                "D: 425 420 42|3 false5 false| 4242 (want 425 420 42|3 false5 false| 4242)",
+                r"E: $n \ \42 42\ \\ (want $n \ \42 42\ \\)",
+                "F: true false true false true false true false true false true (want true, \
+                 false, alternating, true last)",
+                "G: false true false false (want false true false false)",
+                &h,
+                "I: done (want the game to go on)",
+            ]
+        );
+    }
+
+    fn compile_ok(globals: &str, handler: &str) -> bool {
+        let source = format!(
+            "object ego {{ location = r; }} {globals} room r {{ on enter {{ {handler} }} }}"
+        );
+        compile(&source, &[]).is_ok()
     }
 }

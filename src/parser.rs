@@ -39,7 +39,7 @@ use crate::ast::{
     MethodCall, ObjectDecl, Program, Property, ResourceDecl, RoomDecl, Stmt,
 };
 use crate::diagnostic::Diagnostic;
-use crate::lexer::{Token, TokenKind};
+use crate::lexer::{self, Token, TokenKind};
 use crate::source::{SourceFile, Span};
 
 /// Parses a token list produced by [`crate::lexer::lex`].
@@ -624,9 +624,8 @@ impl<'a> Parser<'a> {
         match token.kind {
             TokenKind::Str => {
                 self.bump();
-                let quoted = self.text(token);
                 Ok(Expr::Str {
-                    value: quoted[1..quoted.len() - 1].to_string(),
+                    parts: lexer::string_parts(self.file.text(), token.span)?,
                     span: token.span,
                 })
             }
@@ -671,6 +670,7 @@ impl<'a> Parser<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ast::{StrPart, Written};
     use crate::lexer::lex;
 
     fn parse_text(text: &str) -> Result<Program, Diagnostic> {
@@ -718,7 +718,7 @@ mod tests {
         assert_eq!(
             call(&handler.body[0]).args,
             [Expr::Str {
-                value: "Hi".to_string(),
+                parts: vec![StrPart::Text(Written::plain("Hi", 64))],
                 span: Span::new(63, 67),
             }]
         );
@@ -752,7 +752,7 @@ mod tests {
                 properties: vec![Property {
                     name: ident("file", 12),
                     value: Expr::Str {
-                        value: "p.agp".to_string(),
+                        parts: vec![StrPart::Text(Written::plain("p.agp", 20))],
                         span: Span::new(19, 26),
                     },
                 }],
@@ -777,7 +777,7 @@ mod tests {
                 properties: vec![Property {
                     name: ident("file", 9),
                     value: Expr::Str {
-                        value: "v.agv".to_string(),
+                        parts: vec![StrPart::Text(Written::plain("v.agv", 17))],
                         span: Span::new(16, 23),
                     },
                 }],
@@ -883,7 +883,7 @@ mod tests {
     /// Shows an expression with every operation parenthesized.
     fn show(expr: &Expr) -> String {
         match expr {
-            Expr::Str { value, .. } => format!("{value:?}"),
+            Expr::Str { parts, .. } => format!("{parts:?}"),
             Expr::Int { digits, .. } => digits.clone(),
             Expr::Bool { value, .. } => value.to_string(),
             Expr::Name(ident) | Expr::Var(ident) => ident.name.clone(),

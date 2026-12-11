@@ -6,6 +6,7 @@
 //! interpret; the target validates them.
 
 pub use crate::ast::BinaryOp;
+pub use crate::ast::Written;
 use crate::source::Span;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -200,10 +201,57 @@ pub struct Resource {
     pub used: bool,
 }
 
+/// Text to display, from a string literal: written text and the values of
+/// bindings, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Text {
+    pub segments: Vec<Segment>,
+    /// The string literal, including its quotes.
+    pub span: Span,
+}
+
+impl Text {
+    /// The text of a string literal at byte offset `start` that has no
+    /// escapes or interpolations.
+    pub fn plain(text: &str, start: usize) -> Self {
+        Text {
+            segments: if text.is_empty() {
+                Vec::new()
+            } else {
+                vec![Segment::Written(Written::plain(text, start + 1))]
+            },
+            span: Span::new(start, start + text.len() + 2),
+        }
+    }
+
+    /// The text, if it has no interpolations.
+    pub fn written(&self) -> Option<String> {
+        self.segments
+            .iter()
+            .map(|segment| match segment {
+                Segment::Written(written) => Some(written.text.as_str()),
+                Segment::Value { .. } => None,
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Segment {
+    Written(Written),
+    /// An interpolated binding of type `ty`: an [`Expr::Var`], whose span
+    /// is the interpolation's, or, once folded, the literal its known value
+    /// is.
+    Value {
+        value: Expr,
+        ty: Type,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stmt {
-    /// Display literal text and wait for the player to dismiss it.
-    Print { text: String, span: Span },
+    /// Display text and wait for the player to dismiss it.
+    Print { text: Text },
     /// End the game immediately.
     Quit { span: Span },
     /// `picture = NAME`: chooses the picture of the room the player is in,

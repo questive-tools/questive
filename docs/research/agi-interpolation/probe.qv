@@ -1,0 +1,50 @@
+// A game for checking interpolation on an AGI 2 interpreter, compiled by
+// qvc as any game is (see agi-interpolation.md, "Compiled interpolation").
+// Each message is labelled with a letter and says what it should show.
+
+object ego { location = probe; }
+
+var $n = 7;
+var $big = 255;
+var $ready = true;
+let $k = 5;
+
+var $b1 = true;
+var $b2 = false;
+var $b3 = true;
+var $b4 = false;
+var $b5 = true;
+var $b6 = false;
+var $b7 = true;
+var $b8 = false;
+var $b9 = true;
+var $b10 = false;
+var $b11 = true;
+
+room probe {
+    on enter {
+        print("A: n=$n big=$big k=$k (want n=7 big=255 k=5)");
+        print("B: $ready, $ready, ${ready} (want true, true, true)");
+
+        $n = 42;
+        $ready = false;
+        print("C: n=$n ready=$ready (want n=42 ready=false)");
+
+        print("D: $n$k ${n}0 $n|3 $ready$k $ready| $n$n (want 425 420 42|3 false5 false| 4242)");
+
+        print("E: \$n \\ \\$n $n\\ \\\\ (want \$n \\ \\42 42\\ \\\\)");
+
+        print("F: $b1 $b2 $b3 $b4 $b5 $b6 $b7 $b8 $b9 $b10 $b11 (want true, false, alternating, true last)");
+
+        $b1 = false;
+        $b6 = true;
+        $b11 = false;
+        print("G: $b1 $b6 $b11 $b1 (want false true false false)");
+
+        // 2 + 3 + 5 + 559 = 569 characters, the most a message shows,
+        // without spaces: $big is 255 and $ready is false, their widest.
+        print("H:$big$ready...............................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................");
+
+        print("I: done (want the game to go on)");
+    }
+}

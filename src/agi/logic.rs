@@ -107,6 +107,8 @@ pub enum Instr {
     RestartGame,
     /// `print(mN)`: messages are numbered from 1.
     Print(u8),
+    /// `set.string(sN, mM)`: copies message `M` into string `N`.
+    SetString(u8, u8),
     /// `quit(N)`: with 1, quits without asking; with 0, asks the player
     /// first.
     Quit(u8),
@@ -191,6 +193,7 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
             Instr::RestoreGame => out.push(0x7E),
             Instr::RestartGame => out.push(0x80),
             Instr::Print(message) => out.extend([0x65, *message]),
+            Instr::SetString(string, message) => out.extend([0x72, *string, *message]),
             Instr::Quit(mode) => out.extend([0x86, *mode]),
             Instr::If(cond, body) => {
                 out.push(0xFF);

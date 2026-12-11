@@ -55,6 +55,8 @@ pub struct Machine {
     logics: Vec<Vec<u8>>,
     pub vars: [u8; 256],
     pub flags: [bool; 256],
+    /// The interpreter's strings, which `set.string` sets.
+    strings: [String; 12],
     /// What has happened since the events were last taken.
     events: Vec<Event>,
     quit: bool,
@@ -82,6 +84,7 @@ impl Machine {
             logics,
             vars: [0; 256],
             flags: [false; 256],
+            strings: Default::default(),
             events: Vec::new(),
             quit: false,
             script: Vec::new(),
@@ -314,9 +317,14 @@ impl Machine {
                     2
                 }
                 0x65 => {
-                    let text = messages[usize::from(arg(0)) - 1].clone();
+                    let text = self.format(&messages[usize::from(arg(0)) - 1]);
                     self.events.push(Event::Print(text));
                     2
+                }
+                0x72 => {
+                    let string = usize::from(arg(0));
+                    self.strings[string] = messages[usize::from(arg(1)) - 1].clone();
+                    3
                 }
                 0x86 => return Some(Stop::Quit),
                 // Graphics, keys, saving and restoring, which the tests do
@@ -373,6 +381,44 @@ impl Machine {
             negate = false;
             pc += size;
         }
+    }
+}
+
+impl Machine {
+    /// The text `print` shows for a message, as Sierra's `_Print` formats
+    /// it: `\` shows the next character, `%vN` variable `N`, with leading
+    /// zeros to `W` digits if `|W` follows, and `%sN` string `N`. The
+    /// numbers are every digit that follows, as the interpreter reads them.
+    fn format(&self, message: &str) -> String {
+        let number = |chars: &mut std::iter::Peekable<std::str::Chars>| {
+            let mut n = 0usize;
+            while let Some(digit) = chars.next_if(char::is_ascii_digit) {
+                n = n * 10 + digit.to_digit(10).expect("a digit") as usize;
+            }
+            n
+        };
+        let mut out = String::new();
+        let mut chars = message.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => out.extend(chars.next()),
+                '%' => match chars.next() {
+                    Some('v') => {
+                        let value = self.vars[number(&mut chars)].to_string();
+                        let width = if chars.next_if_eq(&'|').is_some() {
+                            number(&mut chars)
+                        } else {
+                            0
+                        };
+                        out.push_str(&format!("{value:0>width$}"));
+                    }
+                    Some('s') => out.push_str(&self.strings[number(&mut chars)]),
+                    other => panic!("unsupported message sequence %{other:?}"),
+                },
+                c => out.push(c),
+            }
+        }
+        out
     }
 }
 

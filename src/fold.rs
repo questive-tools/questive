@@ -14,7 +14,7 @@
 //! branch whose condition is known to be false.
 
 use crate::diagnostic::Diagnostic;
-use crate::game::{BinaryOp, Binding, Branch, Expr, Game, Local, Stmt, Var};
+use crate::game::{BinaryOp, Binding, Branch, Expr, Game, Local, Segment, Stmt, Text, Var};
 use crate::source::Span;
 
 /// The target's integers: from 0 to `max`.
@@ -213,7 +213,23 @@ impl Folder {
 
     fn stmt(&mut self, stmt: &Stmt) -> Stmt {
         match stmt {
-            Stmt::Print { .. } | Stmt::Quit { .. } | Stmt::Picture { .. } => stmt.clone(),
+            Stmt::Print { text } => Stmt::Print {
+                text: Text {
+                    segments: text
+                        .segments
+                        .iter()
+                        .map(|segment| match segment {
+                            Segment::Written(_) => segment.clone(),
+                            Segment::Value { value, ty } => Segment::Value {
+                                value: self.expr(value),
+                                ty: *ty,
+                            },
+                        })
+                        .collect(),
+                    span: text.span,
+                },
+            },
+            Stmt::Quit { .. } | Stmt::Picture { .. } => stmt.clone(),
             Stmt::Assign {
                 var,
                 op,
