@@ -581,7 +581,7 @@ mod tests {
         let text = format!("{items}\nobject ego {{ location = r; }}\nroom r {{ {room} }}");
         let file = SourceFile::new("t.qv", &text);
         let program = parse_source(file).unwrap();
-        let mut read = |_: &str| Err(std::io::Error::other("no files"));
+        let mut read = |_, _: &str| Err(std::io::Error::other("no files"));
         let (game, diagnostics) = crate::check::check(&program, &mut read);
         let game = game.unwrap_or_else(|| panic!("{diagnostics:?}"));
         let result = fold(&game, AGI);
@@ -975,7 +975,7 @@ mod tests {
                 format!("{objects}\n{items}\nobject ego {{ location = r; }}\nroom r {{ {room} }}");
             let file = SourceFile::new("t.qv", &text);
             let program = parse_source(file).unwrap();
-            let mut read = |_: &str| Ok(b"view data".to_vec());
+            let mut read = |_, _: &str| Ok(b"view data".to_vec());
             let (game, diagnostics) = crate::check::check(&program, &mut read);
             let game = game.unwrap_or_else(|| panic!("{diagnostics:?}"));
             (text, fold(&game, AGI))

@@ -78,10 +78,9 @@ impl SourceFile {
 
     /// Decodes UTF-8 source text, ignoring an initial byte-order mark.
     ///
-    /// Invalid UTF-8 is reported at the first invalid sequence, located using
-    /// the valid prefix of the file, which is placed whole in the report's
-    /// map, as the only file.
-    pub fn decode(name: impl Into<String>, bytes: &[u8]) -> Result<Self, Report> {
+    /// Invalid UTF-8 is an error at the first invalid sequence, which keeps
+    /// the valid prefix of the file, so that the error can be located in it.
+    pub fn decode(name: impl Into<String>, bytes: &[u8]) -> Result<Self, DecodeError> {
         let name = name.into();
         let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
         match std::str::from_utf8(bytes) {
@@ -89,12 +88,9 @@ impl SourceFile {
             Err(error) => {
                 let valid = error.valid_up_to();
                 let prefix = std::str::from_utf8(&bytes[..valid]).expect("valid UTF-8 prefix");
-                let files = SourceMap::from(SourceFile::new(name, prefix));
-                let span = files.span(files.main_id(), Local::new(valid, valid));
-                let diagnostic = Diagnostic::error("source is not valid UTF-8")
-                    .with_span(span)
-                    .with_label("invalid byte sequence starts here");
-                Err(Report::new(files, vec![diagnostic]))
+                Err(DecodeError {
+                    prefix: SourceFile::new(name, prefix),
+                })
             }
         }
     }
@@ -131,9 +127,46 @@ impl SourceFile {
     }
 }
 
+/// A source file that is not valid UTF-8.
+#[derive(Debug)]
+pub struct DecodeError {
+    /// The file's text up to its first invalid byte sequence.
+    pub prefix: SourceFile,
+}
+
+impl DecodeError {
+    /// Adds the valid prefix to `files` as a file of its own, placed whole
+    /// after every piece placed so far, and returns it with the error, at
+    /// the prefix's end.
+    pub fn place(self, files: &mut SourceMap) -> (FileId, Diagnostic) {
+        let end = self.prefix.text.len();
+        let id = files.add(self.prefix);
+        files.place(id, Local::new(0, end));
+        let diagnostic = Diagnostic::error("source is not valid UTF-8")
+            .with_span(files.span(id, Local::new(end, end)))
+            .with_label("invalid byte sequence starts here");
+        (id, diagnostic)
+    }
+
+    /// A report of the error, for a main source file.
+    pub fn into_report(self) -> Report {
+        let mut files = SourceMap::new();
+        let (_, diagnostic) = self.place(&mut files);
+        Report::new(files, vec![diagnostic])
+    }
+}
+
 /// Identifies a file in a [`SourceMap`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FileId(usize);
+
+impl FileId {
+    /// The file's position in the order files were added to the map,
+    /// from 0.
+    pub fn index(self) -> usize {
+        self.0
+    }
+}
 
 /// The source files of a program, placed in the address space of its
 /// spans.
@@ -239,16 +272,25 @@ impl SourceMap {
     /// The file a span is in, and its local range in that file, or `None`
     /// if the span is not within one placed piece, which is a compiler bug.
     pub fn resolve(&self, span: Span) -> Option<(&SourceFile, Local)> {
+        let piece = self.piece(span)?;
+        let start = piece.range.start + (span.start - piece.base);
+        let end = piece.range.start + (span.end - piece.base);
+        Some((&self.files[piece.file.0], Local::new(start, end)))
+    }
+
+    /// The file a span is in, or `None` if the span is not within one
+    /// placed piece.
+    pub fn file_of(&self, span: Span) -> Option<FileId> {
+        Some(self.piece(span)?.file)
+    }
+
+    /// The placed piece a span is within.
+    fn piece(&self, span: Span) -> Option<&Piece> {
         let index = self
             .pieces
             .partition_point(|piece| piece.base <= span.start);
         let piece = &self.pieces[index.checked_sub(1)?];
-        if span.end > piece.end() {
-            return None;
-        }
-        let start = piece.range.start + (span.start - piece.base);
-        let end = piece.range.start + (span.end - piece.base);
-        Some((&self.files[piece.file.0], Local::new(start, end)))
+        (span.end <= piece.end()).then_some(piece)
     }
 
     /// The text of a span.
@@ -417,7 +459,9 @@ mod tests {
 
     #[test]
     fn invalid_utf8_is_located_using_the_valid_prefix() {
-        let report = SourceFile::decode("t.qv", b"room\n  \xFFx").unwrap_err();
+        let report = SourceFile::decode("t.qv", b"room\n  \xFFx")
+            .unwrap_err()
+            .into_report();
         let span = report.diagnostics[0].span.unwrap();
         let (file, range) = report.files.resolve(span).unwrap();
         assert_eq!(file.line_col(range.start), (2, 3));

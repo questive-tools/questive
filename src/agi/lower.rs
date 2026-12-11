@@ -1257,7 +1257,7 @@ mod tests {
         use crate::source::SourceFile;
         let file = SourceFile::new("t.qv", text);
         let program = crate::parser::parse_source(file).unwrap();
-        let mut read = |path: &str| match files.iter().find(|(name, _)| *name == path) {
+        let mut read = |_, path: &str| match files.iter().find(|(name, _)| *name == path) {
             Some((_, data)) => Ok(data.clone()),
             None => Err(std::io::Error::other("no such file")),
         };

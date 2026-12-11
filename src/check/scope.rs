@@ -753,7 +753,12 @@ fn not_a_value(diagnostics: &mut Vec<Diagnostic>, span: Span, name: Option<&str>
 fn bindings(items: &[Item]) -> impl Iterator<Item = &ast::Binding> {
     items.iter().filter_map(|item| match item {
         Item::Binding(binding) => Some(binding),
-        Item::Object(_) | Item::Room(_) | Item::Picture(_) | Item::View(_) | Item::Area(_) => None,
+        Item::Object(_)
+        | Item::Room(_)
+        | Item::Picture(_)
+        | Item::View(_)
+        | Item::Area(_)
+        | Item::Use(_) => None,
     })
 }
 

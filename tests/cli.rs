@@ -872,3 +872,174 @@ fn unused_views_are_checked_with_a_warning() {
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("error: `art/ego.agv` is not a valid AGI view"));
 }
+
+/// Writes the files of a program into a fresh per-test directory and
+/// returns the directory.
+fn program(test: &str, files: &[(&str, &str)]) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(test);
+    let _ = std::fs::remove_dir_all(&dir);
+    for (name, contents) in files {
+        let path = dir.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    }
+    dir
+}
+
+const WORLD: &str = "\
+var $visits = 0;
+
+room hello {
+    on enter {
+        $visits += 1;
+        print(\"Visit $visits.\");
+        quit();
+    }
+}
+";
+
+#[test]
+fn imported_files_are_compiled() {
+    let main = "use world::island;\n\nobject ego {\n    location = hello;\n}\n";
+    let dir = program(
+        "imported_files_are_compiled",
+        &[("game/main.qv", main), ("game/world/island.qv", WORLD)],
+    );
+    // From another directory, so that paths are relative to the main file.
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(&dir)
+        .args(["--check", "game/main.qv"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+}
+
+#[test]
+fn errors_in_imported_files_name_them() {
+    let world = WORLD.replace("$visits += 1;", "$visits += true;");
+    let main = "use world::island;\nobject ego { location = hello; }\n";
+    let dir = program(
+        "errors_in_imported_files_name_them",
+        &[("main.qv", main), ("world/island.qv", &world)],
+    );
+    let out = qvc(&["--check", dir.join("main.qv").to_str().unwrap()]);
+    assert!(!out.status.success());
+    let shown = stderr(&out);
+    assert!(shown.contains(" --> world/island.qv:5:20\n"), "{shown}");
+}
+
+#[test]
+fn missing_imports_are_source_located() {
+    let main = "use world::nowhere;\nobject ego { location = r; }\nroom r {}\n";
+    let dir = program("missing_imports_are_source_located", &[("main.qv", main)]);
+    let path = dir.join("main.qv");
+    let out = qvc(&["--check", path.to_str().unwrap()]);
+    assert!(!out.status.success());
+    let shown = stderr(&out);
+    assert!(
+        shown.starts_with("error: cannot read `world/nowhere.qv`\n"),
+        "{shown}"
+    );
+    assert!(shown.contains("main.qv:1:1\n"), "{shown}");
+}
+
+/// A file reached through a symbolic link and through its own path is
+/// one file, loaded once.
+#[cfg(unix)]
+#[test]
+fn symbolic_links_to_one_file_load_it_once() {
+    let main = "use world::island;\nuse alias;\nobject ego { location = hello; }\n";
+    let dir = program(
+        "symbolic_links_to_one_file_load_it_once",
+        &[("main.qv", main), ("world/island.qv", WORLD)],
+    );
+    std::os::unix::fs::symlink("world/island.qv", dir.join("alias.qv")).unwrap();
+    let out = qvc(&["--check", dir.join("main.qv").to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    // Through a linked main file, imports are relative to the directory of
+    // the file it links to.
+    let dir = program(
+        "symbolic_links_to_one_file_load_it_once_main",
+        &[
+            ("real/main.qv", main),
+            ("real/world/island.qv", WORLD),
+            ("real/alias.qv", WORLD),
+        ],
+    );
+    std::fs::remove_file(dir.join("real/alias.qv")).unwrap();
+    std::os::unix::fs::symlink("world/island.qv", dir.join("real/alias.qv")).unwrap();
+    std::os::unix::fs::symlink("real/main.qv", dir.join("main.qv")).unwrap();
+    let out = qvc(&["--check", dir.join("main.qv").to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+}
+
+#[test]
+fn circular_imports_are_reported() {
+    let dir = program(
+        "circular_imports_are_reported",
+        &[
+            (
+                "main.qv",
+                "use a;\nobject ego { location = r; }\nroom r {}\n",
+            ),
+            ("a.qv", "use main;\n"),
+        ],
+    );
+    let out = qvc(&["--check", dir.join("main.qv").to_str().unwrap()]);
+    assert!(!out.status.success());
+    let shown = stderr(&out);
+    assert!(shown.starts_with("error: circular import of `"), "{shown}");
+    assert!(shown.contains(" --> a.qv:1:1\n"), "{shown}");
+}
+
+const ISLAND: &str = "\
+picture beach_picture {
+    file = \"art/beach.agp\";
+}
+
+room beach {
+    picture = beach_picture;
+}
+";
+
+/// An invalid picture, where a path resolved from the wrong directory
+/// would find it.
+const DECOY: &[u8] = &[0xF0, 1, 0xF6, 160, 0, 0xFF];
+
+#[test]
+fn resources_are_read_relative_to_the_file_declaring_them() {
+    let main = "use world::island;\nobject ego { location = beach; }\n";
+    let dir = program(
+        "resources_relative_to_their_file",
+        &[("main.qv", main), ("world/island.qv", ISLAND)],
+    );
+    std::fs::create_dir_all(dir.join("art")).unwrap();
+    std::fs::create_dir_all(dir.join("world/art")).unwrap();
+    std::fs::write(dir.join("art/beach.agp"), DECOY).unwrap();
+    std::fs::write(dir.join("world/art/beach.agp"), LINE).unwrap();
+    let out = qvc(&["--check", dir.join("main.qv").to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+}
+
+/// A source file reached through a symbolic link reads resources from the
+/// directory of the file it links to.
+#[cfg(unix)]
+#[test]
+fn linked_files_read_resources_relative_to_their_targets() {
+    let main = "use links::island;\nobject ego { location = beach; }\n";
+    let dir = program(
+        "linked_files_read_resources_relative_to_their_targets",
+        &[("main.qv", main), ("world/island.qv", ISLAND)],
+    );
+    std::fs::create_dir_all(dir.join("links/art")).unwrap();
+    std::fs::create_dir_all(dir.join("world/art")).unwrap();
+    std::fs::write(dir.join("links/art/beach.agp"), DECOY).unwrap();
+    std::fs::write(dir.join("world/art/beach.agp"), LINE).unwrap();
+    std::os::unix::fs::symlink("../world/island.qv", dir.join("links/island.qv")).unwrap();
+    let out = qvc(&["--check", dir.join("main.qv").to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+}

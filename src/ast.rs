@@ -16,6 +16,20 @@ pub enum Item {
     View(ResourceDecl),
     /// A game-global binding.
     Binding(Binding),
+    /// An import, which only the parser produces: loading the program
+    /// replaces it by the imported file's declarations (see
+    /// [`crate::load`]).
+    Use(Use),
+}
+
+/// `use NAME::NAME::...;`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Use {
+    /// The path's names, in order: directories, then the file's name
+    /// without its `.qv`.
+    pub path: Vec<Ident>,
+    /// From `use` to the `;`.
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

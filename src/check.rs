@@ -81,10 +81,11 @@ struct World<'a> {
     drawing: bool,
 }
 
-/// Reads a resource file, given its path as written in the source. The
+/// Reads a resource file, given the span of its path's string literal, which
+/// says which source file declares it, and its path as written there. The
 /// caller resolves the path, which has already been checked to be a plain
 /// relative path using `/` separators.
-pub type ReadFile<'a> = dyn FnMut(&str) -> io::Result<Vec<u8>> + 'a;
+pub type ReadFile<'a> = dyn FnMut(Span, &str) -> io::Result<Vec<u8>> + 'a;
 
 /// A program's areas and rooms, in declaration order, wherever they are
 /// declared, each with the index in `areas` of the innermost area it is
@@ -112,7 +113,13 @@ impl<'a> Tree<'a> {
                     self.areas.push((decl, area));
                     self.add(&decl.items, Some(self.areas.len() - 1));
                 }
-                Item::Object(_) | Item::Picture(_) | Item::View(_) | Item::Binding(_) => {}
+                // Loading a program replaces its imports by the files
+                // they import, so the checker never sees one.
+                Item::Object(_)
+                | Item::Picture(_)
+                | Item::View(_)
+                | Item::Binding(_)
+                | Item::Use(_) => {}
             }
         }
     }
@@ -151,7 +158,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
             Item::Picture(decl) => pictures.add(decl, Kind::Picture, read, &mut diagnostics),
             Item::View(decl) => views.add(decl, Kind::View, read, &mut diagnostics),
             Item::Binding(binding) => globals.extend(scope.global(binding, &mut diagnostics)),
-            Item::Object(_) | Item::Room(_) | Item::Area(_) => {}
+            Item::Object(_) | Item::Room(_) | Item::Area(_) | Item::Use(_) => {}
         }
     }
 
@@ -407,7 +414,9 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 next_view += 1;
                 (decl, Kind::View, &views.list[next_view - 1])
             }
-            Item::Object(_) | Item::Room(_) | Item::Binding(_) | Item::Area(_) => continue,
+            Item::Object(_) | Item::Room(_) | Item::Binding(_) | Item::Area(_) | Item::Use(_) => {
+                continue;
+            }
         };
         if !resource.used {
             diagnostics.push(
@@ -460,7 +469,7 @@ fn declare<'a>(
             Item::Object(object) => Some((Kind::Object, &object.name)),
             Item::Picture(picture) => Some((Kind::Picture, &picture.name)),
             Item::View(view) => Some((Kind::View, &view.name)),
-            Item::Room(_) | Item::Area(_) | Item::Binding(_) => None,
+            Item::Room(_) | Item::Area(_) | Item::Binding(_) | Item::Use(_) => None,
         })
         .chain(tree.rooms.iter().map(|(room, _)| (Kind::Room, &room.name)))
         .chain(tree.areas.iter().map(|(area, _)| (Kind::Area, &area.name)))
@@ -495,7 +504,12 @@ fn declare<'a>(
 fn ast_bindings(items: &[Item]) -> impl Iterator<Item = &ast::Binding> {
     items.iter().filter_map(|item| match item {
         Item::Binding(binding) => Some(binding),
-        Item::Object(_) | Item::Room(_) | Item::Picture(_) | Item::View(_) | Item::Area(_) => None,
+        Item::Object(_)
+        | Item::Room(_)
+        | Item::Picture(_)
+        | Item::View(_)
+        | Item::Area(_)
+        | Item::Use(_) => None,
     })
 }
 
@@ -813,7 +827,7 @@ fn resource(
         diagnostics.push(diagnostic.with_span(*span));
         return resource;
     }
-    match read(value) {
+    match read(*span, value) {
         Ok(data) => resource.data = data,
         Err(error) => diagnostics.push(
             Diagnostic::error(format!("cannot read `{value}`"))
@@ -1173,7 +1187,7 @@ mod tests {
     /// paths read.
     fn check_files(text: &str, files: &[(&str, &[u8])]) -> (Option<Game>, Vec<Diagnostic>) {
         let file = SourceFile::new("t.qv", text);
-        let mut read = |path: &str| match files.iter().find(|(name, _)| *name == path) {
+        let mut read = |_, path: &str| match files.iter().find(|(name, _)| *name == path) {
             Some((_, data)) => Ok(data.to_vec()),
             None => Err(io::Error::new(io::ErrorKind::NotFound, "not found")),
         };
