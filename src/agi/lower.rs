@@ -940,9 +940,12 @@ impl Messages {
 /// formats a message into a buffer of 600 bytes, wrapping it at 30
 /// characters, and stops only after 20 lines: text without spaces adds a
 /// newline to every line, so beyond 580 characters it can write past the
-/// buffer, which stopped 2.936 in testing. 570 is also the most a message
-/// window shows, 19 lines of 30. See `docs/research/agi-interpolation.md`.
-pub(super) const MAX_MESSAGE_CHARS: usize = 570;
+/// buffer, which stopped 2.936 in testing. 569 is the most a message shows
+/// on 2.936: a window holds 19 lines of 30, but a line that fills the
+/// window is always followed by another, so if the last line is full, the
+/// message takes 20 lines and is too verbose, as 570 characters without
+/// spaces were in testing. See `docs/research/agi-interpolation.md`.
+pub(super) const MAX_MESSAGE_CHARS: usize = 569;
 
 /// Checks that message text can be displayed literally by the AGI 2
 /// interpreter. `span` is the string literal, including its quotes.
@@ -1004,8 +1007,8 @@ pub(super) fn check_repertoire(text: &str, span: Span) -> Vec<Diagnostic> {
                      at most {MAX_MESSAGE_CHARS}"
                 ))
                 .with_note(
-                    "a message window holds 19 lines of 30 characters, and a longer message \
-                     can stop the original interpreter",
+                    "the original interpreter shows at most 19 lines of 30 characters, less \
+                     one, and a longer message can stop it",
                 ),
         );
     }
@@ -2805,7 +2808,7 @@ mod tests {
         assert_eq!(errors[0].span, Some(Span::new(0, long.len() + 2)));
         assert_eq!(
             errors[0].notes[0].message,
-            "this message shows 571 characters, and an AGI 2 message can show at most 570"
+            "this message shows 570 characters, and an AGI 2 message can show at most 569"
         );
         // The limit is on the characters shown, not the bytes stored: each
         // backslash is stored as two.
@@ -2817,7 +2820,7 @@ mod tests {
         assert_eq!(errors.len(), 1);
         assert_eq!(
             errors[0].notes[0].message,
-            "this message shows 571 characters, and an AGI 2 message can show at most 570"
+            "this message shows 570 characters, and an AGI 2 message can show at most 569"
         );
         // A message that generates no code is checked too.
         let source = format!(
