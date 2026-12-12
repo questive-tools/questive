@@ -32,10 +32,12 @@ Each room becomes a logic, numbered from 1, including the rooms declared in area
 if (!isset(f200)) {     // the first cycle of a new game
     set(f200);
     assignn(v10, 2);    // normal speed
-    set.key(0, 44, c1); // Alt+Z sets controller 1
-    set.key(0, 63, c2); // F5
-    set.key(0, 65, c3); // F7
-    set.key(0, 67, c4); // F9
+    if (!isset(f6)) {   // not after a restart, which keeps the key map
+        set.key(0, 44, c1); // Alt+Z sets controller 1
+        set.key(0, 63, c2); // F5
+        set.key(0, 65, c3); // F7
+        set.key(0, 67, c4); // F9
+    }
     set(f201);          // if ego has a view: place it when it is first drawn
     ...                 // initialize the global bindings
     new.room(START);    // ends this cycle
@@ -259,7 +261,7 @@ A room or area reopened in several fragments (see [Open named declarations](DESI
 
 ## Leaving a game
 
-Every game compiled for AGI can be left by pressing Alt+Z. The interpreter asks for confirmation ("Press ENTER to quit. Press ESC to keep playing." on 2.936), so a stray key press does not end the game. This is the AGI target's standard way out, like Sierra's own games, not a language feature: it needs no source code, and `quit()` still quits without asking. Logic 0 maps the key to a controller once per new game and tests it every cycle; while a message window is waiting for Enter, the key is not seen.
+Every game compiled for AGI can be left by pressing Alt+Z. The interpreter asks for confirmation ("Press ENTER to quit. Press ESC to keep playing." on 2.936), so a stray key press does not end the game. This is the AGI target's standard way out, like Sierra's own games, not a language feature: it needs no source code, and `quit()` still quits without asking. Logic 0 maps the key to a controller when a game is first started (see [Saving, restoring and restarting](#saving-restoring-and-restarting)) and tests it every cycle; while a message window is waiting for Enter, the key is not seen.
 
 ## Saving, restoring and restarting
 
@@ -270,6 +272,7 @@ What each command does, from Sierra's recovered source (`RESTGAME.C`, `RESTART.C
 - Saving writes the variables, flags, animated objects, inventory and the script of resources loaded and pictures drawn since the last `new.room`, then carries on with the cycle.
 - Restoring reads them back, reloads the resources and redraws the picture and objects from the script, sets the restore flag, `f12`, and runs logic 0 again from the start in the same cycle. It does not call `new.room`, so the new room flag, `f5`, is not set. `f200` was saved set, so the new game block does not run either. Neither the bindings' initialization nor `on enter` runs again, and every global and room binding keeps its saved value. A saved game never has `f5` set: `new.room` clears the controllers and the interpreter clears `f5` at the end of the same cycle, so no key can save during it.
 - Restarting, once confirmed, clears the variables, flags and controllers, sets the restart flag, `f6`, and runs logic 0 again from the start. `f200` is clear, so the new game block initializes the global bindings and enters the starting room. Saved games are files, so they are kept.
+- Restarting keeps the interpreter's key map (`ResetAll` in `INIT.C` does not clear it), and saving and restoring keep it too. The map has room for 40 or 50 mappings, and `set.key` does nothing once it is full. So the new game block maps the keys only when `f6` is clear: on the first start, and not again after a restart, when the mappings are still there. Mapping them on every restart, as games did before #109, added four duplicates each time. 2.936 and ScummVM 2026.1.0 were both checked to keep the mappings across a restart, and across a save, a restart and a restore (see [Keys](research/agi-inventory-input.md#keys)). Chapter 8, compiled this way and restarted twice, still opened the save, restore, restart and quit dialogs with F5, F7, F9 and Alt+Z on both.
 
 ## Message text
 

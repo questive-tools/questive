@@ -10,6 +10,8 @@ VOL.0, WORDS.TOK and OBJECT. Add an AGI 2 interpreter's files to play it.
     tab      map Tab to the inventory screen, status()
     newroom  `look` changes rooms (new.room) before commands are matched,
              and the room's entry reports whether the input flag is set
+    restart  map F5, F7 and F9 to saving, restoring and restarting
+    once     map the keys only when the restart flag (f6) is clear
 """
 import os, sys
 
@@ -67,9 +69,17 @@ words = {
     "shell": G_SHELL, "seashell": G_SHELL, "candle": G_CANDLE,
 }
 
-init = setf(200) + assignn(10, 2) + set_key(0, 44, 1)
+keys = set_key(0, 44, 1)
 if "tab" in opts:
-    init += set_key(9, 0, 5)
+    keys += set_key(9, 0, 5)
+if "restart" in opts:
+    keys += set_key(0, 63, 2) + set_key(0, 65, 3) + set_key(0, 67, 4)
+init = setf(200) + assignn(10, 2)
+if "once" in opts:
+    # Map the keys only when the game is not restarting.
+    init += IF([NOT(isset(6))], keys, prt("Restarted: keys not mapped again."))
+else:
+    init += keys
 if "accept" in opts:
     init += accept_input
 init += new_room(1)
@@ -77,6 +87,10 @@ init += new_room(1)
 code = IF([NOT(isset(200))], init)
 code += IF([controller(1)], quit_(0))
 code += IF([controller(5)], status)
+if "restart" in opts:
+    code += IF([controller(2)], b"\x7d")  # save.game
+    code += IF([controller(3)], b"\x7e")  # restore.game
+    code += IF([controller(4)], b"\x80")  # restart.game
 entry = assignn(200, 0) + load_pic(200) + draw_pic(200) + show_pic
 if "newroom" in opts:
     # Room entry after `look` changed rooms in the same cycle: is the typed
