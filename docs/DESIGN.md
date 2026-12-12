@@ -442,7 +442,7 @@ Accepted for M1 (#2), as the only new language features needed for a minimal gam
 - `print(text)` displays `text` in a message window and waits for the player to dismiss it. In M1, the argument must be a string literal. Since #52, the literal can show the values of bindings (see [String interpolation](#string-interpolation)).
 - `quit()` ends the game immediately, without asking for confirmation.
 
-Built-ins use ordinary function call syntax. A call used as a statement ends with a semicolon. Operations on an object are methods instead, as in `crab.show(104, 128);` (see [Decorative animated objects](#decorative-animated-objects)). Like other functions, built-in names have no sigil. Still open: whether built-in names are reserved or are predefined library symbols that can be shadowed, string literal escapes other than those of [String interpolation](#string-interpolation), and text that is not a string literal, or is formatted in other ways.
+Built-ins use ordinary function call syntax. A call used as a statement ends with a semicolon. Operations on an object are methods instead, as in `crab.show(104, 128);` (see [Decorative animated objects](#decorative-animated-objects)) and `shell.move_to(ego);` (see [Moving objects and testing where they are](#moving-objects-and-testing-where-they-are)). Like other functions, built-in names have no sigil. Still open: whether built-in names are reserved or are predefined library symbols that can be shadowed, string literal escapes other than those of [String interpolation](#string-interpolation), and text that is not a string literal, or is formatted in other ways.
 
 A string literal denotes literal text, not an interpreter format string, apart from its interpolations (see [String interpolation](#string-interpolation)). For example, `print("The variable is called %v42.");` must display the characters `%v42`, not interpolate AGI variable 42. The backend must escape interpreter-specific formatting where supported, or emit a source-located compilation error for text it cannot preserve. Ordinary percent signs are literal text too, including an unrecognized formatting sequence or a trailing percent sign.
 
@@ -541,6 +541,75 @@ Common behaviors should be provided by the standard library rather than hardcode
 
 Mutable state, static properties, and derived properties should be distinguished. Static descriptions and relationships should not consume runtime variables unnecessarily.
 
+### Objects, locations and inventory
+
+Accepted for M8 (#107): objects other than `ego` have logical locations, can be carried, and can be placed in rooms, where they are drawn automatically. Built-in typed commands let the player take and drop them (see [Built-in commands](#built-in-commands)).
+
+```text
+view shell_view {
+    file = "art/shell.agv";
+}
+
+object shell {
+    name = "a seashell";
+    words = "shell", "seashell";
+    location = beach;
+    view = shell_view;
+    x = 110;
+    y = 142;
+}
+
+object candle {
+    name = "a stub of candle";
+    words = "candle";
+    location = ego;
+}
+```
+
+- **Locations.** An object other than `ego` is in a room, carried by `ego`, or nowhere: out of play, but not destroyed, so it can be moved back. Its `location` property gives where it is when a game starts, and names a room or `ego`. Without `location`, it starts nowhere. Objects inside other objects, such as containers and supporters, wait for classes and the standard library (M10, M11). `ego`'s own `location` is unchanged: it names the starting room, and is required.
+- **Inventory names.** `name` is a string literal, the name the inventory shows, such as `"a seashell"`. It is distinct from the declared name, `shell`, and from the object's words. Only an object with a `name` can be carried: it is *portable*. It may be used for descriptions in later milestones. It cannot contain interpolations. The target limits its length and characters, and how many objects can be portable, so that every set of carried objects fits its inventory: on AGI, 44 (see [the inventory screen](research/agi-inventory-input.md#the-inventory-screen)).
+- **Words.** `words` is a comma-separated list of one or more string literals, the nouns the player can type for the object, such as `words = "shell", "seashell";`. It is a list in a declaration's property, not a general list type. Declared names never become words, so the player cannot refer to `gull_1`. An object without `words` cannot be named in a command, but scripts can still move it. Each word starts with an ASCII letter and continues with ASCII letters and digits, and words are matched without regard to ASCII case: `"Shell"` and `"shell"` are the same word. The target may limit their length and number (on AGI, see [WORDS.TOK](research/agi-inventory-input.md#wordstok)). One word cannot name two objects: a word that two objects share, after case is ignored, is a source-located error at the second, with a note at the first. This is an M8 restriction, not a permanent rule of the language. A word that is also a command word or an ignored word (see [Built-in commands](#built-in-commands)), or repeated in one object's list, is an error too. Multi-word nouns, adjectives and disambiguation are future work.
+- **Placed objects.** An object with a `view` whose location is a room has a position there: `x` and `y`, which follow the rules of [Decorative animated objects](#decorative-animated-objects) for coordinates and animation, and are set together. While the player is in the object's room, the object is drawn: on entry, at its location and position once every `on draw` has run, together with `ego`, so it is there in the room's first frame; and at once when a statement in any other handler moves it into the current room. Moving it out of the current room, including taking it, erases it at once. A placed object is drawn as unmanaged objects are: `ego` walks through it, and the target may move it to a nearby position where it can stand.
+- **Positions persist.** An object's position is part of its state, like its location. It is kept when the player leaves and comes back, and across saving and restoring; restarting gives every object its declared location and position again. `x` and `y` need a `view`, as only a drawn object has a position. An object with a `view` that starts in a room needs `x` and `y`; one that starts carried or nowhere may have them, as the position it takes if moved to a room without coordinates.
+- **Managed and unmanaged objects.** Every object other than `ego` is either *managed*, with the location, inventory and placement described here, or *unmanaged*, a visual element shown only by `show` (see [Decorative animated objects](#decorative-animated-objects)). Managed is the default: `object shell { ... }` and `managed object shell { ... }` both declare a managed object, and `unmanaged object gull_1 { view = gull_view; }` an unmanaged one. Interactive objects that persist are the normal object model, in the spirit of Inform 6, and decoration is the exception that has to be asked for.
+  - `managed` and `unmanaged` are contextual keywords, recognized only before `object`, so they remain available as names.
+  - The classification is fixed by the object's first declaration, in effective declaration order: its modifier, or managed without one. A later fragment without a modifier has the same classification, even if it is unmanaged. A later fragment may repeat the same modifier; a different one is a source-located error, with a note at the first declaration. The classification is worked out over the merged declaration before any use is checked.
+  - It is never inferred from properties, handlers or uses. Instead, these are source-located errors that suggest the other declaration:
+    - on an unmanaged object: `location`, `name`, `words`, `x`, `y`, an `on take` or `on drop` handler, or any location method, including as the argument of `ego.has`;
+    - on a managed object: `show`.
+  - An unmanaged object needs a `view`, as decorative objects always have. A managed one need not have one, so a portable object can be entirely textual, and it may start nowhere.
+  - `ego` keeps its own rules and is neither: `managed object ego` or `unmanaged object ego` is a source-located error.
+  - This changes the meaning of `object NAME { view = ...; }`, which was decorative before M8. Questive is pre-MVP, so this is a deliberate breaking change: existing decorative objects become `unmanaged object`, and their games compile to the same files as before. Classes (M10) remain free to be designed independently.
+
+#### Moving objects and testing where they are
+
+Objects are moved and tested with built-in methods, which follow `show` (see [Decorative animated objects](#decorative-animated-objects)):
+
+| Method | Kind | Meaning |
+|---|---|---|
+| `OBJECT.move_to(ROOM);` | statement | Moves the object to the room, keeping its position. |
+| `OBJECT.move_to(ROOM, X, Y);` | statement | Moves the object to the room and sets its position. |
+| `OBJECT.move_to(ego);` | statement | Gives the object to the player. |
+| `OBJECT.remove();` | statement | Moves the object nowhere. |
+| `OBJECT.is_in(ROOM)` | expression | Whether the object is in the room. |
+| `OBJECT.is_in(ego)` | expression | Whether the player carries the object. |
+| `OBJECT.is_nowhere()` | expression | Whether the object is nowhere. |
+| `ego.has(OBJECT)` | expression | The same as `OBJECT.is_in(ego)`. |
+
+- Methods that change state are statements, and return nothing. Methods that return a value are boolean expressions without side effects, usable wherever a boolean expression is, including conditions, initializers and `on draw`. This extends M5.5, where every method call was a statement. A query is never [compile-time known](#values-and-expressions).
+- The receiver and arguments are names, checked when the game is compiled: `OBJECT` names an object other than `ego`, and `ROOM` a room. `ego.has` is the only method whose receiver is `ego`. A wrong kind of name, the wrong number of arguments, or a location method on an unmanaged object is a source-located error.
+- `move_to(ego)` needs a portable object, one with a `name`. `move_to(ROOM, X, Y)` needs an object with a `view`. `X` and `Y` are compile-time-known integers, as for `show`, checked against the object's view in the same way. Positions worked out as the game runs are not part of M8, except for dropping (see [Built-in commands](#built-in-commands)).
+- `move_to(ROOM)` without coordinates keeps the object's position: the one declared, or the last one given by `move_to` or by dropping. For an object with a `view` that declares no `x` and `y`, it is a source-located error, since the object might not have a position yet; such an object is moved to a room with coordinates, or dropped. So a visible object never silently loses its position or its visibility.
+- Moving an object to where it already is, such as `move_to(ego)` on a carried object, is not an error. If it is in the current room, a new position takes effect at once.
+- These statements can be used in every handler, including the handlers of [Built-in commands](#built-in-commands). Outside `on draw`, a move into, out of or within the current room changes what is on the screen before the next statement runs. Moving `ego` between rooms is still not possible.
+- **Moving objects in `on draw`.** A move in `on draw` changes only the object's location and position, which later statements and queries see. Nothing is drawn or erased against the previous room's scene, and no position is adjusted against the wrong picture. Once every `on draw` handler of the room has run, the room is prepared from the final state: the chosen picture, `ego`, and every managed object then in the room, at its final position. Only then is the scene shown, once, so a move in `on draw` is never seen happening.
+
+#### Starting, saving, restoring and restarting
+
+- **Starting.** When a game starts or restarts, every managed object has its declared location and position before any global binding is initialized, so `var $had_candle = ego.has(candle);` sees a candle that starts carried. This holds on every target, however it stores the starting state. Area and room initializers run later, at their steps of the [transition lifecycle](#areas-and-runtime-lifetime), and see every move made before them, including those made by earlier handlers.
+- **Restoring** a saved game brings back every object's location and position, and the scene with the placed objects drawn where they were, without running any initializer or handler.
+- **Restarting** returns every object to its declared location and position, as on a new game.
+
 ## Parser and actions
 
 Grammar declarations should describe verbs, synonyms, direct and indirect objects, and prepositions. The compiler and library should implement visibility, reachability, inventory requirements, and object-specific action dispatch within target limits.
@@ -557,6 +626,69 @@ verb unlock {
 AGI's vocabulary groups and said tests provide the initial implementation substrate. Its parser is less expressive than Inform 6's library parser. Advanced disambiguation, pronouns, multiple-object commands, and richer error handling require feasibility and performance investigation; they are not guaranteed MVP features.
 
 Action processing should distinguish recognizing a command, resolving objects, checking preconditions, performing behavior, and providing a response. The precise lifecycle remains to be designed, including how grammar captures are bound to action parameters. The example assumes captures become variables.
+
+### Built-in commands
+
+Accepted for M8 (#107), bringing basic typed commands forward from M9: the player can type commands to take, drop and list objects. Author-declared verbs and grammar, and commands handled by rooms or areas, remain M9 work.
+
+| Typed | Meaning |
+|---|---|
+| `take NOUN`, `get NOUN` | Take the object. |
+| `drop NOUN` | Drop the object. |
+| `inventory`, `i` | Show the inventory. |
+
+- The player types on the target's input line, and presses Tab to see the inventory too. A game in which no object has a `name` or `words` has nothing to command, and the target may leave its input line off, as games before M8 do. On AGI, the inventory is the interpreter's own inventory screen, which lists the names of the objects carried, or "nothing".
+- Commands are matched word by word, without regard to case. `the`, `a` and `an` are ignored wherever they appear, so `take the shell` takes the shell. Nothing else is: there are no other forms, no multiple objects and no pronouns.
+- The responses, each printed as a message:
+
+  | Situation | Response |
+  |---|---|
+  | `take`: the object is taken | `Taken.` |
+  | `drop`: the object is dropped | `Dropped.` |
+  | `take`: the player already carries it | `You already have that.` |
+  | `take`: it is not in the current room | `You don't see that here.` |
+  | `take`: it is in the room but not portable | `You can't take that.` |
+  | `drop`: the player does not carry it | `You aren't carrying that.` |
+  | A word that is not a command word, an object's word or an ignored word | `I don't understand that word.` |
+  | Known words in a sentence that is not a command | `I don't understand.` |
+  | An empty line, or only ignored words | No response. |
+
+- **Reach.** An object can be taken if it is in the current room and portable. How close `ego` is does not matter; proximity belongs with spatial interaction.
+- **Dropping.** The dropped object moves to the current room. An object with a `view` is placed at `ego`'s feet, with its bottom row on `ego`'s and its left edge at `ego`'s left edge, and is drawn at once; if it cannot stand there, the target moves it to a nearby position, which becomes its position. This is the one position worked out as the game runs. A game with a portable object that has a `view` therefore needs an `ego` with a `view`: without one, it is a source-located error at the object's `view`. An object without a `view` is only moved.
+
+#### Overriding take and drop
+
+An object can have `on take` and `on drop` handlers, which replace the default action:
+
+```text
+object shell {
+    on take {
+        default();
+        print("You wonder what lived inside it.");
+    }
+
+    on drop {
+        shell.move_to(beach, 110, 142);
+        print("You place the shell beside the boat.");
+    }
+}
+
+object lantern {
+    on drop {
+        print("You would rather keep the lantern.");
+    }
+}
+```
+
+- **Checks first.** Before any handler runs, the command makes the basic checks: for `take`, that the object is in the current room and portable, and not already carried; for `drop`, that it is carried. If one fails, the command gives its response, and no handler runs.
+- **Complete overrides.** If the object has no handler for the command, the default action runs: `take` moves the object to `ego` and prints `Taken.`, and `drop` drops it and prints `Dropped.`. If it has one, its handlers run instead, and nothing happens implicitly: `on drop` above leaves the lantern carried. A handler may do anything a handler can do, including moving the object elsewhere, removing it, giving it to `ego` or leaving it where it is.
+- **Fragments.** An object may have one `on take` and one `on drop` in each of its fragments, and they all run, in effective declaration order, each with its own local scope, following [Open named declarations](#open-named-declarations). A second handler for the same command in one fragment is a source-located error.
+- **`default();`** runs the default action, as described above, from within an `on take` or `on drop` handler. It does not run the handlers again. It runs the action at most once per command: across all of an object's handlers for it, only the first `default();` that runs does anything, and later ones do nothing. It does not repeat the checks, and acts on the object as it is when `default();` runs: `default();` in `on take` after `candle.remove();` still gives the candle to `ego` and prints `Taken.`, and in `on drop` it drops the object at `ego`'s feet wherever an earlier statement had moved it. Outside an `on take` or `on drop`, it is a source-located error.
+- **Scope.** Objects are top-level declarations, so their handlers see the global bindings declared before them, and not area or room bindings. They run in whichever room the player is in.
+- **When commands run.** A command is matched and run once, in a room that is fully entered: after the room's entry, including every initializer and `on enter`, and after the room's other work for that moment. Room and area handlers for commands, and broader action dispatch, are M9 work.
+- **Changing rooms.** A command typed as the room changes is discarded: it does not run in the room being left or in the room being entered, and it is never run twice. On AGI, the interpreter itself clears the typed input when the room changes (see [Changing rooms](research/agi-inventory-input.md#typed-input)). The player sees the new room, and can type the command again.
+
+M8 adds no `look` or `examine`, no author-declared verbs, no indirect objects or prepositions, no containers, supporters, doors or scenery, no proximity, no pronouns, no multiple objects and no NPCs.
 
 ## Graphics and spatial interaction
 
@@ -601,7 +733,7 @@ object ego {
 
 **References.**
 
-- A room's `picture` property names the picture shown when the room is entered, unless its `on draw` handler chooses another (see [Choosing a room's picture](#choosing-a-rooms-picture)). `ego`'s `view` property names the view used to display it. In M2, `view` is supported only on `ego`. M5.5 adds decorative animated objects with views (see [Decorative animated objects](#decorative-animated-objects)).
+- A room's `picture` property names the picture shown when the room is entered, unless its `on draw` handler chooses another (see [Choosing a room's picture](#choosing-a-rooms-picture)). `ego`'s `view` property names the view used to display it. In M2, `view` is supported only on `ego`. M5.5 adds decorative animated objects with views (see [Decorative animated objects](#decorative-animated-objects)), and M8 objects placed in rooms (see [Objects, locations and inventory](#objects-locations-and-inventory)).
 - Both properties are optional. A room without `picture` draws no background, and an `ego` without `view` has no animated graphical representation. Existing M1 programs therefore compile and run unchanged, and the tutorial can introduce a room background before it introduces an animated `ego`. A room shows an empty black screen when it has no picture once its `on draw` has run, including after a room with a picture (see [Moving between rooms](#moving-between-rooms)). Without an `on draw`, or with one that assigns none, that is a room that declares no `picture`; a room that declares none may still choose one in `on draw` (see [Choosing a room's picture](#choosing-a-rooms-picture)).
 - A reference must name a declaration of the right kind. A name that is undeclared, or names a room, object or the other resource kind, is a source-located error. As for rooms, a reference may come before the declaration it names.
 - A picture or view that nothing references is a warning. It is still read and validated, but not packaged.
@@ -628,7 +760,7 @@ view crab_view {
     file = "art/crab.agv";
 }
 
-object crab {
+unmanaged object crab {
     view = crab_view;
 }
 
@@ -643,17 +775,17 @@ room cove {
 }
 ```
 
-- **Declarations.** An object other than `ego` is an ordinary `object` declaration, with no special kind of declaration for decorations. For M5.5 it must have a `view`, its only property. `location`, `x` and `y` on other objects remain "not supported yet" errors, and so does an object without a view: logical locations and objects without views belong to M8.
+- **Declarations.** In M5.5, an object other than `ego` was an ordinary `object` declaration, with no special kind of declaration for decorations. Since M8, a decorative object is declared `unmanaged object`, because objects are managed by default (see [Objects, locations and inventory](#objects-locations-and-inventory)). It must have a `view`, its only property.
 - **Showing an object.** `OBJECT.show(X, Y);` is a built-in method, and the statement form of a method call. Methods are how operations on an object are written, following the method calls sketched in [Parser and actions](#parser-and-actions), so that later classes or the standard library can provide `show` without changing the source. To stay within the feature freeze:
-  - authors cannot define methods, and `show` is the only built-in method; any other name is a source-located error at the method name;
-  - the receiver must be the name of an object other than `ego`. There are no object-valued variables, so a method call on a variable, a room or a resource is an error, and so is `ego.show(...)`, as the target already shows `ego`;
-  - a method call is a statement, not an expression, and returns nothing.
+  - authors cannot define methods, and `show` is the only built-in method; any other name is a source-located error at the method name. M8 adds the location methods;
+  - the receiver must be the name of an object other than `ego`, and since M8 an unmanaged one. There are no object-valued variables, so a method call on a variable, a room or a resource is an error, and so is `ego.show(...)`, as the target already shows `ego`;
+  - a method call is a statement, not an expression, and returns nothing. M8 adds methods that are expressions (see [Moving objects and testing where they are](#moving-objects-and-testing-where-they-are)).
 - **Coordinates.** `X` and `Y` are [compile-time-known](#values-and-expressions) integers: literals, known `let` bindings and expressions built from them, as in `crab.show($pool_x + 4, 128);` where `$pool_x` is a known `let`. As for `ego`'s starting position, `X` is the column of the object's left edge and `Y` the row of its bottom edge, in the target's coordinates. The requested position is checked against every cel of loop 0, which the animation cycles through, and not only the first, since an animation may start at another cel and its cels may differ in size. There is no horizon check: decorative objects may be above the horizon. Run-time coordinates are deferred.
 - **Visibility and lifetime.** Every entry to a room starts with no decorative objects shown. `show` makes the object visible from then until the player leaves the room, and does not change its logical location. Showing an object that is already shown moves it to the new position. It stays visible and keeps its animation phase: the animation does not restart, and no other object is used. Hiding an object is deferred.
 - **Saving, restoring and restarting.** Restoring brings back the scene as it was saved, including the objects shown and their positions, without running `on enter`, so a crab found before saving is not found again. Restarting begins with none shown. On AGI this is the interpreter's own saved state, with no visibility flags of Questive's own.
 - **Defaults.** Decorative objects do not collide with `ego` or with each other, may be placed above the horizon, and never take exits. Their depth comes from their bottom row, like `ego`'s, so `ego` passes in front of or behind them. The target's picture priority and control lines still apply, so on AGI an object whose bottom row touches a block line is moved to a nearby position when it is drawn, and may not appear exactly where requested. `qvc` does not analyse picture priority screens. A fixed or configurable priority is deferred.
 - **Animation.** An object shown cycles continuously through the cels of loop 0 of its view, natively, with no per-cycle logic. A view sets its pace by repeating cels. So that objects sharing a view do not move in step, each starts at a different cel, chosen deterministically when it is first shown in a room: on AGI, its object number modulo the number of cels in loop 0. Showing it again does not change its phase. Configurable animation intervals and movement are deferred; the crab is animated in place, and does not scuttle anywhere.
-- **Brought forward from M8.** M5.5 brings forward only object declarations other than `ego` with a `view`, the backend's mapping from objects to graphical objects, and the `show` method. Locations, inventory, portability, containers, scenery semantics, classes and the rest of the object model stay in their planned milestones.
+- **Brought forward from M8.** M5.5 brings forward only object declarations other than `ego` with a `view`, the backend's mapping from objects to graphical objects, and the `show` method. Locations, inventory, portability, containers, scenery semantics, classes and the rest of the object model stay in their planned milestones. M8 adds locations, inventory and portability (see [Objects, locations and inventory](#objects-locations-and-inventory)).
 
 On AGI, `ego` is animated object 0, and other objects get the numbers 1 to 15 in declaration order, for the whole game. The generated `OBJECT` file allows 16 animated objects, so a 16th object other than `ego` is a source-located error. This is a limit of the current AGI backend, not of the language; reusing numbers between rooms may come later. The AGI details are in [agi-backend.md](agi-backend.md).
 
