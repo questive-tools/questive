@@ -45,7 +45,7 @@ With nothing carried, it shows the built-in word `nothing`, not a game message. 
 **Limits that matter to a compiler.**
 
 - **Name length.** The left name starts at column 1 and the right one ends at column 38, so names longer than 18 characters can run into each other.
-- **Number of items.** Rows 2 to 23 hold 44 names. A 45th reaches the row the footer is printed on. The screen keeps at most 50 items, in a fixed table on the stack (`INV inv[50]`), with no scrolling.
+- **Number of items.** Rows 2 to 23 hold 44 names. A 45th reaches the row the footer is printed on. The screen keeps at most 50 items, in a fixed table on the stack (`INV inv[50]`), with no scrolling. So that every set of carried objects fits, the AGI target allows at most 44 portable objects (objects with a `name`), whatever the number of managed objects. The 45th is a source-located error. A larger number would need run-time limits or an inventory screen of Questive's own, which is future work.
 - **`%` in a name.** The name is passed to `printf` as its format, so a `%` in it is interpreted. The same reasoning applies as in [Percent signs on AGI 2](../DESIGN.md#percent-signs-on-agi-2).
 - **Flag 13.** With flag 13 set, the screen becomes a chooser that writes the chosen item to `v25`. M8 leaves the flag clear.
 
@@ -77,6 +77,8 @@ With nothing carried, it shows the built-in word `nothing`, not a game message. 
 
 The interpreter has no "I don't understand" of its own: the game prints its responses.
 
+**Changing rooms.** When logic 0 returns because of `new.room`, the interpreter runs it again in the same cycle, after clearing flag 2, `v9` and the variables that record collisions (`MAIN.C`). Flag 4 is not cleared. A command typed in the cycle in which the room changes is therefore discarded: the new room's logic 0 sees no input, and the command is not matched again in the new room or in any later cycle. The probe confirmed this on both interpreters: when `look` changed rooms before commands were matched, the new room's entry saw flag 2 clear, and nothing else responded. Input is read once, at the start of a cycle, so a command typed in a cycle in which the room does not change is matched after the room's logic has run in full, including its entry on the first cycle in the room.
+
 ### WORDS.TOK
 
 - **Letter index.** The file starts with 26 big-endian offsets, one for each letter from `a` to `z`; 0 means no words for that letter.
@@ -87,6 +89,10 @@ The interpreter has no "I don't understand" of its own: the game prints its resp
 - **Order and case.** Words are sorted, lower case, and start with a letter; later characters may be digits.
 - **The end of the table.** The table ends with a 0 byte, as a scan stops at a shared-character count lower than the characters already matched.
 - **`a` and `i`.** If no listed word starts with `a` or `i`, the source suggests the parser may not advance past those letters. Generated tables always list `a` (ignored) and `i` (the inventory command), so this does not arise.
+- **Characters.** Input is lower-cased with the C library's ASCII conversion, and a word must start with `a` to `z`. Questive words are therefore ASCII letters and digits, starting with a letter, and case is ignored for ASCII letters only.
+- **Length.** An input line holds 40 characters, so a noun is only usable if `take ` or `drop ` and the noun fit: the AGI target limits words to 35 characters.
+- **Groups.** Group numbers are 16 bits, but 0 (ignored), 1 (any word) and 9999 (rest of line) have meanings in `said()`. The backend numbers its groups from 2 and never uses 9999, so groups do not run out before other limits.
+- **Size.** The letter index holds 16-bit offsets, so the file must stay under 64 KiB. `qvc` reports a source-located error at the word that would not fit, though a game would need thousands of words to reach it.
 
 ## Keys
 
@@ -94,7 +100,7 @@ The interpreter has no "I don't understand" of its own: the game prints its resp
 
 - **No built-in Tab.** Neither interpreter does anything with Tab when it is not mapped.
 - **Typing is kept.** A mapped Tab is not typed into the input line: on both interpreters, typing `ta`, pressing Tab, closing the inventory and typing `ke shell` submitted `take shell`.
-- **Duplicate mappings.** The key map is saved, and restarting does not clear it, so mapping keys again after a restart adds duplicates. That is harmless until the map is full. The backend already maps Alt+Z, F5, F7 and F9 this way.
+- **Duplicate mappings.** The key map is saved, and restarting does not clear it, so mapping keys again after a restart adds duplicates. The map holds 40 or 50 entries (`EVENT.H` and `GAME.AH` disagree), and further `set.key` commands are ignored once it is full. The backend already maps Alt+Z, F5, F7 and F9 this way, and M8 adds Tab. Keys mapped on the first start keep working once the map is full, but mapping only once, for example by skipping `set.key` after a restart, would keep the map from filling up. Whether ScummVM also keeps the map across a restart needs checking first: a preparatory change will settle this, verified with repeated restarts, saving and restoring on both interpreters.
 
 ## Positions
 
@@ -113,6 +119,7 @@ These are the backend choices for M8, subject to implementation:
   - An object that cannot be carried has an item too, with an empty name. Being compile-time checked as never in room 255, it never appears in the inventory. Its starting room comes from the `OBJECT` file like any other item's.
   - Logical objects stay independent of item numbers in the frontend, as [Compiler architecture](../DESIGN.md#compiler-architecture) requires.
 - **Rooms.** Room 255 would be indistinguishable from carried, so a game with managed objects can have at most 254 rooms. Other games keep the limit of 255.
+- **Limits.** At most 255 managed objects (items 1 to 255), of which at most 44 portable, and at most 15 animated objects other than `ego`, decorative and managed together.
 - **Positions.**
   - Each managed object with a view keeps its position in two variables of the backend's own, which are saved and restored like any variable. The new-game block in logic 0 sets them to the declared position.
   - The animated-object table also keeps positions across `new.room` and saves, and would save the variables. But it relies on interpreter internals that have not been tested, and the 15 animated objects bound the cost of the variables to 30.
@@ -127,11 +134,11 @@ These are the backend choices for M8, subject to implementation:
 
 ## The probe
 
-A hand-assembled game written for this investigation, not committed:
+A hand-assembled game written for this investigation. [`agi-inventory-input/probe.py`](agi-inventory-input/probe.py) writes it, and [its README](agi-inventory-input/README.md) describes the builds. It was run on Sierra's AGI 2.936 in DOSBox-X and on ScummVM 2026.1.0, but not yet on physical hardware.
 
 - **Logic 0.** It turns input on, maps Tab to `status()`, and matches `said()` tests for `take`/`get`, `drop`, `inventory`/`i` and `look`, with the nouns `shell`/`seashell` and `candle`.
 - **Items.** The `OBJECT` file holds a shell in room 1 and a candle in room 255.
-- **Variant.** A second build of the same game does not turn input on and does not map Tab.
+- **Variants.** One build does not turn input on and does not map Tab. Another changes rooms when `look` is typed, before commands are matched.
 
 Results, the same on 2.936 in DOSBox-X and on ScummVM 2026.1.0 unless stated:
 
@@ -149,3 +156,4 @@ Results, the same on 2.936 in DOSBox-X and on ScummVM 2026.1.0 unless stated:
 | `i`, `inventory` | Matched; the inventory screen appears. |
 | `drop candle`, `drop shell`, then `inventory` | The screen shows `nothing`. |
 | Any of these without `accept.input` or the Tab mapping | Nothing happens, and no input line appears. |
+| `look`, in the build where it changes rooms | The new room's entry sees flag 2 clear; no other response. |
