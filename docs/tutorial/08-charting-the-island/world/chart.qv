@@ -1,0 +1,68 @@
+// The chart of Gull Island that you draw as you explore it. This file adds
+// to the island, its caves and their rooms, which are declared in the other
+// files in world: declaring an area or a room again reopens it. A handler
+// here runs after the one declared before it for the same room or area, so
+// you chart a place after it has been described.
+
+area island {
+    // The places you have charted, and how many.
+    var $charted = 0;
+    var $beach_charted = false;
+    var $cove_charted = false;
+    var $cave_mouth_charted = false;
+    var $pool_charted = false;
+    var $chart_done = false;
+
+    room beach {
+        on enter {
+            if !$beach_charted {
+                $beach_charted = true;
+                $charted += 1;
+                print("You sketch the beach and the headland on your chart. Places charted: $charted of 4.");
+            }
+        }
+    }
+
+    room cove {
+        on enter {
+            if !$cove_charted {
+                $cove_charted = true;
+                $charted += 1;
+                print("You add the cove and its rock pool to your chart. Places charted: $charted of 4.");
+            }
+        }
+    }
+
+    // The caves are reopened inside the island, where they were first
+    // declared.
+    area caves {
+        // Runs when you leave the caves, after the on exit in
+        // world/caves.qv.
+        on exit {
+            if $charted == 4 && !$chart_done {
+                $chart_done = true;
+                print("Back in the daylight, you look over your chart. Gull Island is charted, from the beach to the underground pool.");
+            }
+        }
+
+        room cave_mouth {
+            on enter {
+                if !$cave_mouth_charted {
+                    $cave_mouth_charted = true;
+                    $charted += 1;
+                    print("By the light of your candle, you draw the mouth of the cave on your chart. Places charted: $charted of 4.");
+                }
+            }
+        }
+
+        room underground_pool {
+            on enter {
+                if !$pool_charted {
+                    $pool_charted = true;
+                    $charted += 1;
+                    print("You mark the underground pool on your chart, deep under the headland. Places charted: $charted of 4.");
+                }
+            }
+        }
+    }
+}

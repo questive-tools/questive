@@ -1,0 +1,107 @@
+// The caves under the headland. They use the island's bindings, so this
+// file imports the island first. A use path starts from the directory of
+// the main file, island.qv, so it is world::island here too, not island.
+// The main file has imported the island already, so this use adds nothing.
+use world::island;
+
+// The caves are in the island, so this declares the island again, which
+// reopens it: it is the same island as in world/island.qv, with the same
+// bindings.
+area island {
+    // The caves under the headland, reached from the cove. They are in the
+    // island, so they can use its bindings.
+    area caves {
+        // A new candle for every trip into the caves. It burns down as you
+        // explore them, and the next trip starts with a new one.
+        var $candle = 3;
+
+        // Runs each time you go into the caves from the cove, before the
+        // room's own on enter.
+        on enter {
+            $cave_trips += 1;
+            if $cave_trips == 1 {
+                print("You light the candle you brought with you, and step into the dark.");
+            } else {
+                print("You light a new candle for trip $cave_trips into the caves, and step into the dark again.");
+            }
+        }
+
+        // Runs each time you leave the caves, while you are still in the
+        // cave.
+        on exit {
+            if $candle > 0 {
+                print("You blow out your candle, and step out into the daylight.");
+            } else {
+                print("You stumble out into the daylight, blinking.");
+            }
+        }
+
+        room cave_mouth {
+            west = cove;
+            east = underground_pool;
+
+            // Chooses the picture before the cave mouth is shown: lit by the
+            // candle, or only by the daylight from the cove. Coming in from
+            // the cove, the caves' bindings have just started again, so the
+            // candle is a new one.
+            on draw {
+                if $candle > 0 {
+                    picture = cave_mouth_picture;
+                } else {
+                    picture = dark_cave_mouth_picture;
+                }
+            }
+
+            on enter {
+                if $candle > 0 {
+                    print("Daylight from the cove falls on the walls of the cave. A passage leads on into the dark.");
+                } else {
+                    print("Without your candle, only the daylight from the cove shows you the way out.");
+                }
+            }
+        }
+
+        room underground_pool {
+            picture = pool_picture;
+            west = cave_mouth;
+
+            // The pool is dark from the start if the candle was already out.
+            on draw {
+                if $candle == 0 {
+                    picture = dark_pool_picture;
+                }
+            }
+
+            on enter {
+                // Whether the candle was still burning when you came in. It
+                // keeps this value even after the candle burns down.
+                let $was_lit = $candle > 0;
+
+                // The candle burns down each time you come to the pool.
+                if $was_lit {
+                    $candle -= 1;
+                }
+
+                if $candle == 0 {
+                    if $was_lit {
+                        // The pool goes dark in front of you.
+                        picture = dark_pool_picture;
+                        print("Your candle gutters and goes out. In the dark, you hear water lapping.");
+                    } else {
+                        print("It is pitch dark. Somewhere in front of you, water laps against the rock.");
+                    }
+                } else {
+                    // The pool is joined to the sea, and rises with the tide.
+                    if $tide == 2 {
+                        print("The sea has found a way in: the pool is brimming, and rises and falls with the waves.");
+                    } else {
+                        print("A still, black pool fills the cavern. Drops of water fall into it from the roof.");
+                    }
+                    if $candle == 1 {
+                        print("Your candle is burning low.");
+                    }
+                }
+            }
+        }
+    }
+}

@@ -32,6 +32,37 @@ fn sources(chapter: &Path) -> Vec<PathBuf> {
     sources
 }
 
+/// Every Questive source file in a chapter, including the files its games
+/// import, from subdirectories.
+fn all_sources(dir: &Path) -> Vec<PathBuf> {
+    let mut sources = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            sources.extend(all_sources(&path));
+        } else if path.extension().is_some_and(|ext| ext == "qv") {
+            sources.push(path);
+        }
+    }
+    sources.sort();
+    sources
+}
+
+/// Copies the files in `from`, and in its subdirectories, to `to`, except
+/// the chapter's README.
+fn copy_tree(from: &Path, to: &Path) {
+    for entry in fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let target = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            fs::create_dir_all(&target).unwrap();
+            copy_tree(&path, &target);
+        } else if path.file_name().unwrap() != "README.md" {
+            fs::copy(&path, &target).unwrap();
+        }
+    }
+}
+
 /// The contents of the chapter README's ```text code blocks.
 fn text_blocks(chapter: &Path) -> Vec<String> {
     let readme = fs::read_to_string(chapter.join("README.md")).unwrap();
@@ -103,12 +134,13 @@ fn every_tutorial_game_compiles() {
     }
 }
 
-/// Each chapter shows the complete source of its games.
+/// Each chapter shows the complete source of its games, and of the files
+/// they import.
 #[test]
 fn chapters_show_their_source() {
     for chapter in chapters() {
         let blocks = text_blocks(&chapter);
-        for source in sources(&chapter) {
+        for source in all_sources(&chapter) {
             // text_blocks yields LF lines; a Windows checkout may give the
             // source CRLF line endings.
             let text = fs::read_to_string(&source).unwrap().replace("\r\n", "\n");
@@ -142,9 +174,10 @@ fn hello_world_matches_the_verified_output() {
 }
 
 /// Checks that one of the error examples in a chapter's "Mistakes" section
-/// is what `qvc` reports after replacing `from` with `to` in the chapter's
-/// game.
-/// The chapter's `art` directory, if any, is copied along with the source.
+/// is what `qvc` reports after replacing `from` with `to` in `source`, a
+/// source file of the chapter's game, which is the main file.
+/// The chapter's other files, including its `art` directory and the files
+/// its game imports, are copied along with the source.
 fn mistake_matches_qvc(chapter: &str, source: &str, from: &str, to: &str) {
     let chapter = tutorial_dir().join(chapter);
     let text = fs::read_to_string(chapter.join(source))
@@ -164,15 +197,8 @@ fn mistake_matches_qvc(chapter: &str, source: &str, from: &str, to: &str) {
         "mistake-{}-{source}-{edit:016x}",
         chapter.file_name().unwrap().to_str().unwrap()
     ));
+    copy_tree(&chapter, &dir);
     fs::write(dir.join(source), broken).unwrap();
-    let art = chapter.join("art");
-    if art.is_dir() {
-        fs::create_dir(dir.join("art")).unwrap();
-        for entry in fs::read_dir(&art).unwrap() {
-            let path = entry.unwrap().path();
-            fs::copy(&path, dir.join("art").join(path.file_name().unwrap())).unwrap();
-        }
-    }
     let out = qvc(&dir, &["--check", source]);
     assert_eq!(out.status.code(), Some(1));
 
@@ -375,6 +401,68 @@ fn area_scope_mistake_matches_qvc() {
 #[test]
 fn chapter_7_views_are_packaged_unchanged() {
     views_are_packaged_unchanged("07-into-the-caves", &["ego.agv", "crab.agv", "gull.agv"]);
+}
+
+/// The error shown in chapter 8's "Mistakes" section is what `qvc` reports:
+/// `$stages` declared after the file that uses it is imported.
+#[test]
+fn import_order_mistake_matches_qvc() {
+    mistake_matches_qvc(
+        "08-charting-the-island",
+        "island.qv",
+        "let $stages = 4;\n\n// The island, with the beach and the cove, and then the caves.\n\
+         use world::island;\nuse world::caves;\n",
+        "// The island, with the beach and the cove, and then the caves.\n\
+         use world::island;\nuse world::caves;\n\nlet $stages = 4;\n",
+    );
+}
+
+/// Chapter 8's game is chapter 7's, split across files, and a chart. Without
+/// the chart, it compiles to chapter 7's files, byte for byte.
+#[test]
+fn chapter_8_without_its_chart_is_chapter_7() {
+    let chapter = tutorial_dir().join("08-charting-the-island");
+    let dir = scratch("chapter-8-without-chart");
+    copy_tree(&chapter, &dir);
+    let main = fs::read_to_string(dir.join("island.qv"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let without = main.replace("use world::chart;\n", "");
+    assert_ne!(without, main);
+    fs::write(dir.join("island.qv"), without).unwrap();
+    let out = qvc(&dir, &["island.qv", "-o", "game"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let chapter_7 = tutorial_dir().join("07-into-the-caves");
+    let out_dir = scratch("chapter-7-for-chapter-8");
+    let out = qvc(&chapter_7, &["island.qv", "-o", out_dir.to_str().unwrap()]);
+    assert!(out.status.success());
+    let mut names: Vec<_> = fs::read_dir(&out_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert!(!names.is_empty());
+    for name in names {
+        assert_eq!(
+            fs::read(dir.join("game").join(&name)).unwrap(),
+            fs::read(out_dir.join(&name)).unwrap(),
+            "{name:?}"
+        );
+    }
+}
+
+/// Chapter 8's views are chapter 7's, packaged unchanged.
+#[test]
+fn chapter_8_views_are_packaged_unchanged() {
+    views_are_packaged_unchanged(
+        "08-charting-the-island",
+        &["ego.agv", "crab.agv", "gull.agv"],
+    );
 }
 
 /// The tutorial's generated art matches the scripts that generate it.

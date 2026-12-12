@@ -2044,6 +2044,93 @@ mod tests {
     }
 
     #[test]
+    fn tutorial_chapter_8_charts_the_island() {
+        // Chapter 8 splits chapter 7's game across files, and adds a chart
+        // in a file of its own, which reopens the island, the caves and
+        // their rooms. This plays its first trip, as its README describes.
+        let main = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("docs/tutorial/08-charting-the-island/island.qv");
+        let bytes = std::fs::read(&main).unwrap();
+        let (mut host, identity) = crate::FsHost::new(&main).unwrap();
+        let main = crate::load::Main {
+            name: "island.qv",
+            identity,
+            bytes: &bytes,
+        };
+        let (game, report) =
+            crate::check_program(main, &mut host, &mut crate::read_bounded(1 << 20));
+        let game = game.unwrap_or_else(|| panic!("{}", report.render()));
+        assert!(report.diagnostics.is_empty(), "{}", report.render());
+        let resources = lowered(&game).unwrap();
+        let mut game = super::super::sim::Machine::new(resources.logics);
+        game.settle();
+        const RIGHT: u8 = 2;
+        const LEFT: u8 = 4;
+        // Each place is charted on the first visit, after its own messages.
+        let beach = game.printed();
+        assert_eq!(beach.len(), 3);
+        assert_eq!(
+            beach[2],
+            "You sketch the beach and the headland on your chart. Places charted: 1 of 4."
+        );
+        game.walk(RIGHT);
+        let cove = game.printed();
+        assert_eq!(
+            cove.last().unwrap(),
+            "You add the cove and its rock pool to your chart. Places charted: 2 of 4."
+        );
+        game.walk(RIGHT);
+        assert_eq!(
+            game.printed(),
+            [
+                "You light the candle you brought with you, and step into the dark.",
+                "Daylight from the cove falls on the walls of the cave. A passage leads on into \
+                 the dark.",
+                "By the light of your candle, you draw the mouth of the cave on your chart. \
+                 Places charted: 3 of 4."
+            ]
+        );
+        game.walk(RIGHT);
+        assert_eq!(
+            game.printed(),
+            [
+                "A still, black pool fills the cavern. Drops of water fall into it from the roof.",
+                "You mark the underground pool on your chart, deep under the headland. Places \
+                 charted: 4 of 4."
+            ]
+        );
+        // Charted places are not charted again.
+        game.walk(LEFT);
+        assert_eq!(game.printed().len(), 1);
+        // Leaving the caves runs both of their `on exit` handlers, in
+        // order: the chart is complete.
+        game.walk(LEFT);
+        let cove = game.printed();
+        assert_eq!(
+            cove[..2],
+            [
+                "You blow out your candle, and step out into the daylight.",
+                "Back in the daylight, you look over your chart. Gull Island is charted, from \
+                 the beach to the underground pool."
+            ]
+        );
+        assert!(cove[2].starts_with("The tide is coming in."));
+        // Only once.
+        game.walk(RIGHT);
+        game.walk(LEFT);
+        let cove = game.printed();
+        assert_eq!(
+            cove[1..3],
+            [
+                "Daylight from the cove falls on the walls of the cave. A passage leads on into \
+                 the dark.",
+                "You blow out your candle, and step out into the daylight."
+            ]
+        );
+        assert!(cove[3].starts_with("The tide is high."));
+    }
+
+    #[test]
     fn area_lifetimes_with_saving_and_restarting() {
         let (north, east, south, west) = (1, 2, 3, 4);
         let mut game = machine("b2");

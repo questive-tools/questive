@@ -1,0 +1,26 @@
+// Chapter 8 of the tutorial: charting the island. The game of chapter 7, in
+// several files, and a chart of the island that you draw as you explore it.
+// This is the main file, which you give to qvc. It imports the others with
+// use, and each file's declarations take their place at its first use.
+
+object ego {
+    location = beach;
+    view = ego_view;
+    x = 80;
+    y = 140;
+}
+
+// The pictures and views, in art/resources.qv.
+use art::resources;
+
+// The tide goes round four stages: 0 is low, 1 rising, 2 high and 3
+// falling. This is true everywhere, so it is a global binding. It is
+// declared before the island, which uses it.
+let $stages = 4;
+
+// The island, with the beach and the cove, and then the caves.
+use world::island;
+use world::caves;
+
+// The chart, which adds to the island and its rooms.
+use world::chart;
