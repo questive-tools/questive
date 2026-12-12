@@ -12,10 +12,12 @@
 //! if (!isset(f_started)) {       // first cycle of a new game
 //!     set(f_started);
 //!     assignn(v10, 2);           // normal speed
-//!     set.key(0, 44, c_quit);    // Alt+Z
-//!     set.key(0, 63, c_save);    // F5
-//!     set.key(0, 65, c_restore); // F7
-//!     set.key(0, 67, c_restart); // F9
+//!     if (!isset(f6)) {          // not after a restart, which keeps them
+//!         set.key(0, 44, c_quit);    // Alt+Z
+//!         set.key(0, 63, c_save);    // F5
+//!         set.key(0, 65, c_restore); // F7
+//!         set.key(0, 67, c_restart); // F9
+//!     }
 //!     set(f_place_ego);          // if ego has a view
 //!     ...                        // initialize the global bindings
 //!     new.room(START_ROOM);      // ends this cycle
@@ -130,6 +132,10 @@ const SPEED_VAR: u8 = 10;
 /// The delay Sierra's games start with, which their menus call normal
 /// speed.
 const NORMAL_SPEED: u8 = 2;
+/// Set by the interpreter when the player restarts the game. Restarting
+/// clears the other flags but keeps the key map, so the keys are mapped
+/// only when this is clear.
+const RESTART_FLAG: u8 = 6;
 /// Set once the game has started. Flags are cleared on restart, which
 /// starts the game again.
 const STARTED_FLAG: u8 = 200;
@@ -379,9 +385,14 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         Instr::Set(STARTED_FLAG),
         Instr::AssignN(SPEED_VAR, NORMAL_SPEED),
     ];
-    for ((ascii, scan), controller, _) in KEYS {
-        new_game.push(Instr::SetKey(ascii, scan, controller));
-    }
+    let keys = KEYS
+        .iter()
+        .map(|&((ascii, scan), controller, _)| Instr::SetKey(ascii, scan, controller))
+        .collect();
+    new_game.push(Instr::If(
+        Cond::Not(Box::new(Cond::IsSet(RESTART_FLAG))),
+        keys,
+    ));
     if game.ego_view.is_some() {
         new_game.push(Instr::Set(PLACE_EGO_FLAG));
     }
@@ -2170,6 +2181,28 @@ mod tests {
     }
 
     #[test]
+    fn keys_are_mapped_once_however_often_the_game_restarts() {
+        let text = "object ego { location = r; } room r { on enter { print(\"r\"); } }";
+        let mut game = super::super::sim::Machine::new(compile(text, &[]).unwrap().logics);
+        game.settle();
+        let keys = [[0, 0x2C, 1], [0, 0x3F, 2], [0, 0x41, 3], [0, 0x43, 4]];
+        assert_eq!(game.keys, keys);
+        // The interpreter keeps its key map when the game restarts, and
+        // ignores `set.key` once the map is full, so mapping the keys again
+        // on every restart would fill it.
+        for _ in 0..20 {
+            game.take();
+            game.restart();
+            assert_eq!(game.printed(), ["r"]);
+        }
+        assert_eq!(game.keys, keys);
+        // Restoring changes nothing either.
+        let saved = game.save();
+        game.restore(&saved);
+        assert_eq!(game.keys, keys);
+    }
+
+    #[test]
     fn decorative_objects() {
         let text = "object ego { location = r; }\n\
                     view v { file = \"v.agv\"; }\n\
@@ -2675,8 +2708,10 @@ mod tests {
             [
                 // A new game sets normal speed, binds Alt+Z, F5, F7 and F9
                 // to controllers 1 to 4, and enters room 1.
-                0xFF, 0xFD, 0x07, 200, 0xFF, 23, 0, //
+                0xFF, 0xFD, 0x07, 200, 0xFF, 30, 0, //
                 0x0C, 200, 0x03, 10, 2, //
+                // Not after a restart, which keeps the key map.
+                0xFF, 0xFD, 0x07, 6, 0xFF, 16, 0, //
                 0x79, 0, 0x2C, 1, 0x79, 0, 0x3F, 2, 0x79, 0, 0x41, 3, 0x79, 0, 0x43, 4, //
                 0x12, 1, //
                 // Alt+Z quits, asking first.
@@ -2739,10 +2774,12 @@ mod tests {
         let logics = lowered(&game).unwrap().logics;
         let (main, _) = decode(&logics[0]);
         assert_eq!(
-            &main[..34],
+            &main[..41],
             [
-                0xFF, 0xFD, 0x07, 200, 0xFF, 25, 0, //
+                0xFF, 0xFD, 0x07, 200, 0xFF, 32, 0, //
                 0x0C, 200, 0x03, 10, 2, //
+                // Not after a restart, which keeps the key map.
+                0xFF, 0xFD, 0x07, 6, 0xFF, 16, 0, //
                 0x79, 0, 0x2C, 1, 0x79, 0, 0x3F, 2, 0x79, 0, 0x41, 3, 0x79, 0, 0x43, 4, //
                 0x0C, 201, 0x12, 2, //
                 0xFF, 0x0C,
@@ -2750,7 +2787,7 @@ mod tests {
         );
         // After the room's logic, ego is shown standing while it is still.
         assert_eq!(
-            &main[61..],
+            &main[68..],
             [
                 0x17, 0, // call.v(v0)
                 0x27, 0, 201, 202, // get.posn(o0, v201, v202)
@@ -3119,7 +3156,7 @@ mod tests {
         let logics = lowered(&game).unwrap().logics;
         assert_eq!(logics.len(), 4);
         let (main, _) = decode(&logics[0]);
-        assert_eq!(&main[28..30], &[0x12, 3]);
+        assert_eq!(&main[35..37], &[0x12, 3]);
     }
 
     #[test]
