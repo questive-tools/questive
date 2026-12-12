@@ -2182,8 +2182,10 @@ mod tests {
 
     #[test]
     fn keys_are_mapped_once_however_often_the_game_restarts() {
+        use super::super::sim::Machine;
         let text = "object ego { location = r; } room r { on enter { print(\"r\"); } }";
-        let mut game = super::super::sim::Machine::new(compile(text, &[]).unwrap().logics);
+        let logics = compile(text, &[]).unwrap().logics;
+        let mut game = Machine::new(logics.clone());
         game.settle();
         let keys = [[0, 0x2C, 1], [0, 0x3F, 2], [0, 0x41, 3], [0, 0x43, 4]];
         assert_eq!(game.keys, keys);
@@ -2196,10 +2198,23 @@ mod tests {
             assert_eq!(game.printed(), ["r"]);
         }
         assert_eq!(game.keys, keys);
-        // Restoring changes nothing either.
+        // A saved game holds the key map, and restoring it replaces the map,
+        // whether the game restarted since saving or not.
         let saved = game.save();
         game.restore(&saved);
         assert_eq!(game.keys, keys);
+        game.restart();
+        game.restore(&saved);
+        assert_eq!(game.keys, keys);
+        // Restoring into a game that has not mapped its keys yet maps them,
+        // and restoring into one that has started does not map them again.
+        let mut fresh = Machine::new(logics.clone());
+        fresh.restore(&saved);
+        assert_eq!(fresh.keys, keys);
+        let mut started = Machine::new(logics);
+        started.settle();
+        started.restore(&saved);
+        assert_eq!(started.keys, keys);
     }
 
     #[test]

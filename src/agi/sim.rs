@@ -34,12 +34,14 @@ pub enum Event {
     Draw(u8),
 }
 
-/// A saved game: the variables and flags, and the script buffer.
+/// A saved game: the variables and flags, the script buffer and the key
+/// mappings.
 #[derive(Clone)]
 pub struct Saved {
     vars: [u8; 256],
     flags: [bool; 256],
     script: Vec<Entry>,
+    keys: Vec<[u8; 3]>,
 }
 
 /// An entry in the script buffer.
@@ -68,7 +70,7 @@ pub struct Machine {
     pub most_script: usize,
     /// The key mappings `set.key` has added: ASCII code, scan code and
     /// controller. Restarting keeps them, as `ResetAll` in Sierra's
-    /// `INIT.C` does.
+    /// `INIT.C` does, and a saved game holds them.
     pub keys: Vec<[u8; 3]>,
 }
 
@@ -147,6 +149,7 @@ impl Machine {
             vars: self.vars,
             flags: self.flags,
             script: self.script.clone(),
+            keys: self.keys.clone(),
         }
     }
 
@@ -157,6 +160,7 @@ impl Machine {
         self.vars = saved.vars;
         self.flags = saved.flags;
         self.script = saved.script.clone();
+        self.keys = saved.keys.clone();
         for entry in &self.script {
             if let Entry::DrawPic(picture) = entry {
                 self.events.push(Event::Picture(*picture));
