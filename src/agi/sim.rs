@@ -6,8 +6,10 @@
 //! interpreter: logic 0 runs every cycle; `new.room` sets v1 to the
 //! previous room, v0 to the new one and the new room flag, and ends the
 //! cycle; the flag is cleared at the end of a cycle that does not change
-//! rooms; restarting clears every variable and flag; and restoring puts
-//! back the saved variables and flags without setting the new room flag.
+//! rooms; restarting clears every variable and flag, then sets the restart
+//! flag (f6), but keeps the key map, which `set.key` adds to; and restoring
+//! puts back the saved variables and flags without setting the new room
+//! flag.
 //! Graphics are only recorded, and messages are recorded as text.
 //!
 //! It keeps the interpreter's script buffer (`SCRIPT.C`): `new.room` empties
@@ -64,12 +66,18 @@ pub struct Machine {
     script: Vec<Entry>,
     /// The most entries the script buffer has held.
     pub most_script: usize,
+    /// The key mappings `set.key` has added: ASCII code, scan code and
+    /// controller. Restarting keeps them, as `ResetAll` in Sierra's
+    /// `INIT.C` does.
+    pub keys: Vec<[u8; 3]>,
 }
 
 /// Set during the first cycle in a room.
 const NEW_ROOM: usize = 5;
 /// The edge `ego` has walked into.
 const EGO_EDGE: usize = 2;
+/// Set when the player restarts the game.
+const RESTART: usize = 6;
 
 /// Why running a logic stopped early.
 enum Stop {
@@ -89,6 +97,7 @@ impl Machine {
             quit: false,
             script: Vec::new(),
             most_script: 0,
+            keys: Vec::new(),
         }
     }
 
@@ -162,6 +171,7 @@ impl Machine {
     pub fn restart(&mut self) {
         self.vars = [0; 256];
         self.flags = [false; 256];
+        self.flags[RESTART] = true;
         self.settle();
     }
 
@@ -326,13 +336,17 @@ impl Machine {
                     self.strings[string] = messages[usize::from(arg(1)) - 1].clone();
                     3
                 }
+                0x79 => {
+                    self.keys.push([arg(0), arg(1), arg(2)]);
+                    4
+                }
                 0x86 => return Some(Stop::Quit),
                 // Graphics, keys, saving and restoring, which the tests do
                 // themselves.
                 0x21 | 0x24 | 0x3D | 0x43 | 0x46 | 0x47 => 2,
                 0x7D | 0x7E | 0x80 => 1,
                 0x29 | 0x2F => 3,
-                0x25 | 0x27 | 0x79 => 4,
+                0x25 | 0x27 => 4,
                 0xFF => {
                     let (holds, end) = self.condition(code, pc + 1);
                     let len = usize::from(u16::from_le_bytes([code[end], code[end + 1]]));

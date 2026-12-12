@@ -8,6 +8,7 @@ The three builds used:
 python3 probe.py A                     # input off, Tab not mapped
 python3 probe.py B accept tab          # input on, Tab shows the inventory
 python3 probe.py C accept tab newroom  # `look` changes rooms
+python3 probe.py D accept tab restart once  # keys mapped once (#109)
 ```
 
 Every build has:

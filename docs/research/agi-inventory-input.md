@@ -100,7 +100,12 @@ The interpreter has no "I don't understand" of its own: the game prints its resp
 
 - **No built-in Tab.** Neither interpreter does anything with Tab when it is not mapped.
 - **Typing is kept.** A mapped Tab is not typed into the input line: on both interpreters, typing `ta`, pressing Tab, closing the inventory and typing `ke shell` submitted `take shell`.
-- **Duplicate mappings.** The key map is saved, and restarting does not clear it, so mapping keys again after a restart adds duplicates. The map holds 40 or 50 entries (`EVENT.H` and `GAME.AH` disagree), and further `set.key` commands are ignored once it is full. The backend already maps Alt+Z, F5, F7 and F9 this way, and M8 adds Tab. Keys mapped on the first start keep working once the map is full, but mapping only once, for example by skipping `set.key` after a restart, would keep the map from filling up. Whether ScummVM also keeps the map across a restart needs checking first: a preparatory change will settle this, verified with repeated restarts, saving and restoring on both interpreters.
+- **Duplicate mappings.** The key map is saved, and restarting does not clear it, so mapping keys again after a restart adds duplicates. The map holds 40 or 50 entries (`EVENT.H` and `GAME.AH` disagree), and further `set.key` commands are ignored once it is full. Keys mapped on the first start keep working once the map is full, but the map should not fill up.
+- **Mapping once.** A build of the probe that maps its keys only when the restart flag, `f6`, is clear (`restart once`) showed that both interpreters keep the map across a restart.
+  - On 2.936, Tab and F9 still worked after a restart, and after saving, restarting and restoring.
+  - On ScummVM, they still worked after a restart, including after loading the save from the launcher with `--save-slot`, which runs the new game block before loading.
+
+  Since #109, the backend maps its keys this way (see [Saving, restoring and restarting](../agi-backend.md#saving-restoring-and-restarting)).
 
 ## Positions
 
