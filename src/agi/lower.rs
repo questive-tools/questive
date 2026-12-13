@@ -429,6 +429,9 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     for room in &folded.rooms {
         check_shows(&room.on_enter, game, views, &mut diagnostics);
     }
+    for stmts in live_handlers(game, &folded) {
+        check_shows(stmts, game, views, &mut diagnostics);
+    }
 
     // The views used, by `ego` or another object, numbered in declaration
     // order. There are at most 16.
@@ -525,6 +528,9 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     if ego.is_some() {
         main.extend(standing());
     }
+    // The unmanaged objects objects' handlers show, which every room sets
+    // up, as the handlers run in any room.
+    let mut commands_shown = BTreeSet::new();
     if commands {
         let mut add = |text: &str| {
             main_messages
@@ -541,7 +547,19 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             unknown_word: add(UNKNOWN_WORD),
             not_understood: add(NOT_UNDERSTOOD),
         };
-        main.push(command_block(game, &messages, ego.is_some(), &animated));
+        let mut code = Code::new(&storage, None, &mut main_messages, &mut diagnostics)
+            .for_commands()
+            .with_rooms(&room_numbers)
+            .with_animated(&animated);
+        main.push(command_block(
+            game,
+            &folded,
+            &messages,
+            ego.is_some(),
+            &animated,
+            &mut code,
+        ));
+        commands_shown = code.shown().clone();
     }
     main.push(Instr::Return);
     // The main logic is small: at most a few messages, a few dozen
@@ -553,8 +571,8 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         Ok(main) => logics.push(main),
         Err(_) => diagnostics.push(
             Diagnostic::error("the main logic is too large for AGI").with_note(
-                "it initializes the global bindings and runs the built-in commands, and is \
-                     limited to 64 KiB",
+                "it initializes the global bindings, and runs the built-in commands and every \
+                 object's `on take` and `on drop`, and is limited to 64 KiB",
             ),
         ),
     }
@@ -595,6 +613,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             .any(|room| room.picture.is_some() == picture)
     };
     let shows = folded.rooms.iter().any(|room| has_show(&room.on_enter))
+        || !commands_shown.is_empty()
         || folded
             .areas
             .iter()
@@ -727,7 +746,9 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                 body.push(Instr::NewRoom(room_numbers[exit.room]));
                 exits.push(Instr::If(Cond::EqualN(EGO_EDGE_VAR, edge), body));
             }
-            code.shown().clone()
+            let mut shown = code.shown().clone();
+            shown.extend(&commands_shown);
+            shown
         };
 
         let mut on_enter = Vec::new();
@@ -921,9 +942,11 @@ struct Responses {
 /// it only positions and draws it, which keeps its phase and loads nothing.
 fn command_block(
     game: &Game,
+    folded: &fold::Folded,
     messages: &Responses,
     ego_drawn: bool,
     animated: &code::Animated,
+    code: &mut Code,
 ) -> Instr {
     let here = |item| Cond::ObjInRoom(item, ROOM_VAR);
     let not = |cond| Cond::Not(Box::new(cond));
@@ -952,11 +975,15 @@ fn command_block(
         )];
         let mut taken = Vec::new();
         if portable {
-            taken.push(Instr::Get(item));
+            let mut action = vec![Instr::Get(item)];
             if let Some(placed) = drawn {
-                taken.push(Instr::Erase(placed.number));
+                action.push(Instr::Erase(placed.number));
             }
-            taken.push(Instr::Print(messages.taken));
+            action.push(Instr::Print(messages.taken));
+            match &folded.managed[index].on_take {
+                Some(stmts) => code.object_handler(index, stmts, action, &mut taken),
+                None => taken = action,
+            }
         } else {
             taken.push(Instr::Print(messages.cannot_take));
         }
@@ -973,12 +1000,23 @@ fn command_block(
             vec![Instr::Print(messages.not_carrying)],
         )];
         if portable {
-            let mut dropped = vec![Instr::Put(item, ROOM_VAR)];
+            let on_drop = &folded.managed[index].on_drop;
+            let mut action = vec![Instr::Put(item, ROOM_VAR)];
             if let (Some(placed), true) = (drawn, ego_drawn) {
-                dropped.push(Instr::GetPosn(EGO, placed.x, placed.y));
-                dropped.extend(code::draw_placed(placed));
+                // A handler may have moved the object into the room, and
+                // drawn it, before `default()`.
+                if on_drop.is_some() {
+                    action.push(Instr::Erase(placed.number));
+                }
+                action.push(Instr::GetPosn(EGO, placed.x, placed.y));
+                action.extend(code::draw_placed(placed));
             }
-            dropped.push(Instr::Print(messages.dropped));
+            action.push(Instr::Print(messages.dropped));
+            let mut dropped = Vec::new();
+            match on_drop {
+                Some(stmts) => code.object_handler(index, stmts, action, &mut dropped),
+                None => dropped = action,
+            }
             drop.push(Instr::If(Cond::Has(item), dropped));
         }
         block.push(Instr::If(Cond::Said(vec![DROP_GROUP, group]), drop));
@@ -1033,7 +1071,10 @@ fn animated(
                 .iter()
                 .flat_map(|area| [&area.on_enter, &area.on_exit]),
         );
-    for stmts in handlers {
+    for stmts in handlers
+        .map(Vec::as_slice)
+        .chain(live_handlers(game, folded))
+    {
         moves(stmts, &mut |object, room| rooms[object][room] = true);
     }
     for (object, managed) in game.managed.iter().enumerate() {
@@ -1063,6 +1104,18 @@ fn animated(
     animated
 }
 
+/// The handlers of managed objects that can run: those of portable objects
+/// with words, as only they can be taken and dropped.
+fn live_handlers<'a>(game: &'a Game, folded: &'a fold::Folded) -> impl Iterator<Item = &'a [Stmt]> {
+    game.managed
+        .iter()
+        .zip(&folded.managed)
+        .filter(|(object, _)| object.inventory_name.is_some() && !object.words.is_empty())
+        .flat_map(|(_, folded)| [&folded.on_take, &folded.on_drop])
+        .flatten()
+        .map(Vec::as_slice)
+}
+
 /// Calls `found` with the object and room of every move to a room in
 /// `stmts`.
 fn moves(stmts: &[Stmt], found: &mut impl FnMut(usize, usize)) {
@@ -1089,6 +1142,7 @@ fn moves(stmts: &[Stmt], found: &mut impl FnMut(usize, usize)) {
             | Stmt::Assign { .. }
             | Stmt::Declare { .. }
             | Stmt::Picture { .. }
+            | Stmt::Default { .. }
             | Stmt::Show { .. } => {}
         }
     }
@@ -1548,6 +1602,7 @@ fn check_shows(
             | Stmt::Assign { .. }
             | Stmt::Declare { .. }
             | Stmt::Picture { .. }
+            | Stmt::Default { .. }
             | Stmt::Move { .. } => {}
         }
     }
@@ -1577,6 +1632,7 @@ fn picture_changes(stmts: &[Stmt]) -> usize {
             | Stmt::Assign { .. }
             | Stmt::Declare { .. }
             | Stmt::Show { .. }
+            | Stmt::Default { .. }
             | Stmt::Move { .. } => 0,
         })
         .sum()
@@ -1596,6 +1652,7 @@ fn has_show(stmts: &[Stmt]) -> bool {
         | Stmt::Assign { .. }
         | Stmt::Declare { .. }
         | Stmt::Picture { .. }
+        | Stmt::Default { .. }
         | Stmt::Move { .. } => false,
     })
 }
@@ -3756,6 +3813,103 @@ mod tests {
         game.restore(&saved);
         assert!(game.objects[1].drawn);
         assert_eq!(game.most_script, entered);
+    }
+
+    const HANDLERS: &str = "object ego { location = beach; view = v; x = 70; y = 100; }\n\
+        view v { file = \"v.agv\"; }\n\
+        var $count = 0;\n\
+        object shell { name = \"a shell\"; words = \"shell\"; location = beach;\n\
+            on take { var $k = 99; default(); $count += 1; print(\"Shell $count.\"); }\n\
+            on drop { shell.move_to(cove); print(\"You throw it to the cove.\"); } }\n\
+        object lantern { name = \"a lantern\"; words = \"lantern\"; location = ego;\n\
+            on drop { print(\"You keep the lantern.\"); } }\n\
+        object lamp { name = \"a lamp\"; words = \"lamp\"; view = v; location = cove;\n\
+            x = 10; y = 50; on drop { lamp.move_to(beach, 20, 60); default(); } }\n\
+        object stone { name = \"a stone\"; words = \"stone\"; location = beach;\n\
+            on take { stone.remove(); default(); print(\"Got it anyway.\"); } }\n\
+        unmanaged object gull { view = v; }\n\
+        object stone { on take { default(); print(\"Second.\"); } }\n\
+        object pebble { name = \"a pebble\"; words = \"pebble\"; location = beach;\n\
+            on take { gull.show(30, 60); crab.move_to(beach); } }\n\
+        object crab { view = v; x = 40; y = 60; }\n\
+        area shore {\n\
+            var $a = 7;\n\
+            room beach { east = cove; on enter { print(\"a is $a.\"); } }\n\
+            room cove { west = beach; }\n\
+        }";
+
+    #[test]
+    fn object_handlers() {
+        use super::super::sim::Machine;
+        let (east, west) = (2, 4);
+        let (beach, cove) = (1, 2);
+        let resources = compile(HANDLERS, &[("v.agv", DOT.to_vec())]).unwrap();
+        let mut game =
+            Machine::with_items(resources.logics, &resources.items).with_words(&resources.words);
+        game.settle();
+        assert_eq!(game.printed(), ["a is 7."]);
+        let says = |game: &mut Machine, line: &str, expected: &[&str]| {
+            assert!(!game.type_line(line), "{line}");
+            assert_eq!(game.printed(), expected, "{line}");
+        };
+        // `default()` runs the default action where it is; a handler
+        // without one replaces it.
+        says(&mut game, "take shell", &["Taken.", "Shell 1."]);
+        assert_eq!(game.items[1], 255);
+        says(&mut game, "drop shell", &["You throw it to the cove."]);
+        assert_eq!(game.items[1], cove);
+        says(&mut game, "drop lantern", &["You keep the lantern."]);
+        assert_eq!(game.items[2], 255);
+        // The checks come first: no handler runs.
+        says(&mut game, "take shell", &["You don't see that here."]);
+        // Only the first `default()` to run does anything, across
+        // fragments, and acts on the object wherever it is.
+        says(
+            &mut game,
+            "take stone",
+            &["Taken.", "Got it anyway.", "Second."],
+        );
+        assert_eq!(game.items[4], 255);
+        // A handler can show an unmanaged object, which every room sets up,
+        // and move an object into the room, which the room has set up.
+        says(&mut game, "take pebble", &[]);
+        assert_eq!(game.items[5], beach);
+        let gull = game.objects[2];
+        assert!(gull.drawn);
+        assert_eq!((gull.x, gull.y), (30, 60));
+        let crab = game.objects[3];
+        assert!(crab.drawn);
+        assert_eq!((crab.x, crab.y), (40, 60));
+        // Moving an object into the room the player is in draws it, and
+        // `default()` then drops it at `ego`'s feet.
+        game.walk(east);
+        assert!(game.objects[1].drawn);
+        says(&mut game, "take lamp", &["Taken."]);
+        assert!(!game.objects[1].drawn);
+        says(&mut game, "take shell", &["Taken.", "Shell 2."]);
+        game.walk(west);
+        // The area's binding kept its value: handlers' locals come after it.
+        assert_eq!(game.printed(), ["a is 7."]);
+        says(&mut game, "drop lamp", &["Dropped."]);
+        let (ego, lamp) = (game.objects[0], game.objects[1]);
+        assert!(lamp.drawn);
+        assert_eq!((lamp.x, lamp.y), (ego.x, ego.y));
+        assert_eq!(game.items[3], beach);
+    }
+
+    #[test]
+    fn object_handlers_cannot_change_the_picture() {
+        let text = "object ego { location = r; }\n\
+                    picture p { file = \"p.agp\"; }\n\
+                    object shell { name = \"a shell\"; words = \"shell\"; location = r;\n\
+                        on take { picture = p; } }\n\
+                    room r { picture = p; }";
+        let errors = compile(text, &[("p.agp", vec![0xF0, 1, 0xFF])]).unwrap_err();
+        let messages: Vec<_> = errors.iter().map(|error| error.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            ["an object's `on take` or `on drop` cannot change the picture on AGI"]
+        );
     }
 
     #[test]

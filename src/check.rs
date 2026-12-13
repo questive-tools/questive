@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::io;
 
 use crate::ast::{
-    self, AreaDecl, Call, Expr, Ident, Item, MethodCall, ObjectDecl, Program, Property,
+    self, AreaDecl, Call, Expr, Handler, Ident, Item, MethodCall, ObjectDecl, Program, Property,
     ResourceDecl, RoomDecl, StrPart,
 };
 use crate::diagnostic::Diagnostic;
@@ -110,6 +110,9 @@ struct World<'a> {
     /// Whether the statements are in a room's `on draw`, which prepares
     /// the room before it is shown, and so cannot print or show anything.
     drawing: bool,
+    /// Whether the statements are in an object's `on take` or `on drop`,
+    /// where `default()` runs the command's default action.
+    commanding: bool,
 }
 
 /// Reads a resource file, given the span of its path's string literal, which
@@ -288,6 +291,48 @@ impl Handlers {
     }
 }
 
+/// What an object is, for checking its handlers.
+#[derive(Clone, Copy)]
+enum Owner {
+    Ego,
+    Unmanaged,
+    /// A managed object, and its index in [`Game::managed`], if it has no
+    /// errors.
+    Managed(Option<usize>),
+}
+
+/// Reports a handler of `ego` or of an unmanaged object, which the player
+/// can neither take nor drop.
+fn not_commanded(object: &ObjectDecl, handler: &Handler, owner: Owner) -> Diagnostic {
+    let event = handler.event.name.as_str();
+    if !matches!(event, "take" | "drop") {
+        return Diagnostic::error(format!("unknown event `{event}`"))
+            .with_span(handler.event.span)
+            .with_note("objects have `on take` and `on drop` handlers");
+    }
+    let span = handler.on.to(handler.event.span);
+    match owner {
+        Owner::Unmanaged => Diagnostic::error(format!(
+            "unmanaged object `{}` cannot have an `on {event}` handler",
+            object.name.name
+        ))
+        .with_span(span)
+        .with_note_at(
+            object
+                .modifier
+                .map_or(object.name.span, |modifier| modifier.span),
+            "declared unmanaged here",
+        )
+        .with_note(
+            "only managed objects can be taken and dropped; an unmanaged object is \
+             decoration that `show` displays",
+        ),
+        _ => Diagnostic::error(format!("`ego` cannot have an `on {event}` handler"))
+            .with_span(span)
+            .with_note("`ego` is the player, who cannot take or drop itself"),
+    }
+}
+
 const ONE_HANDLER_NOTE: &str =
     "a room or area can have one handler for each event in each of its fragments";
 
@@ -351,9 +396,13 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
     let mut objects = Vec::new();
     let mut managed = Vec::new();
     let mut object_index = HashMap::new();
+    // What each object is, for checking its handlers once the global
+    // bindings are known.
+    let mut owners = Vec::new();
     for fragments in &object_decls {
         let name = fragments[0].name.name.as_str();
         if name == "ego" {
+            owners.push((fragments.as_slice(), Owner::Ego));
             for modifier in fragments.iter().filter_map(|fragment| fragment.modifier) {
                 diagnostics.push(
                     Diagnostic::error(format!("`ego` cannot be declared `{}`", modifier.word()))
@@ -375,6 +424,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 managed.push(checked);
                 managed.len() - 1
             });
+            owners.push((fragments.as_slice(), Owner::Managed(index)));
             let has = |name: &str| {
                 fragments
                     .iter()
@@ -391,6 +441,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 }),
             );
         } else {
+            owners.push((fragments.as_slice(), Owner::Unmanaged));
             let checked = check_object(fragments, &names, &mut views, &mut diagnostics);
             let index = checked.map(|checked| {
                 objects.push(checked);
@@ -441,6 +492,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
         pictures: &picture_index,
         assigned: &assigned,
         drawing: false,
+        commanding: false,
     };
     let ego = match ego {
         Some(ego) => check_ego(ego, &names, &mut views, &mut diagnostics),
@@ -651,6 +703,99 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
             }
         })
         .collect();
+    // Objects are top-level declarations, so their handlers see the global
+    // bindings declared before them, and run in whichever room the player
+    // is in.
+    for (fragments, owner) in owners {
+        let index = match owner {
+            Owner::Managed(index) => index,
+            Owner::Ego | Owner::Unmanaged => {
+                for handler in fragments.iter().flat_map(|fragment| &fragment.handlers) {
+                    diagnostics.push(not_commanded(fragments[0], handler, owner));
+                }
+                continue;
+            }
+        };
+        scope.enter_object();
+        let world = World {
+            commanding: true,
+            ..world
+        };
+        let has = |name: &str| {
+            fragments
+                .iter()
+                .flat_map(|fragment| &fragment.properties)
+                .any(|property| property.name.name == name)
+        };
+        // Only a portable object, which the player can name, is taken and
+        // dropped.
+        let never = if !has("name") {
+            Some("only an object with a `name` can be taken and dropped")
+        } else if !has("words") {
+            Some("the player names an object in a command with one of its `words`")
+        } else {
+            None
+        };
+        let mut on_take: Option<Handlers> = None;
+        let mut on_drop: Option<Handlers> = None;
+        for fragment in fragments {
+            let mut handlers: [Option<Span>; 2] = Default::default();
+            for handler in &fragment.handlers {
+                let handler_span = handler.on.to(handler.event.span);
+                let event = handler.event.name.as_str();
+                let slot = match event {
+                    "take" => 0,
+                    "drop" => 1,
+                    _ => {
+                        diagnostics.push(
+                            Diagnostic::error(format!("unknown event `{event}`"))
+                                .with_span(handler.event.span)
+                                .with_note("objects have `on take` and `on drop` handlers"),
+                        );
+                        continue;
+                    }
+                };
+                if let Some(first) = handlers[slot] {
+                    diagnostics.push(
+                        Diagnostic::error(format!(
+                            "object `{}` has more than one `on {event}` handler",
+                            fragments[0].name.name
+                        ))
+                        .with_span(handler_span)
+                        .with_note_at(first, "first handler is here")
+                        .with_note(
+                            "an object can have one handler for each command in each of its \
+                             fragments",
+                        ),
+                    );
+                    continue;
+                }
+                handlers[slot] = Some(handler_span);
+                if let Some(why) = never {
+                    let lacks = if has("name") { "words" } else { "name" };
+                    diagnostics.push(
+                        Diagnostic::warning(format!(
+                            "object `{}` has no `{lacks}`, so its `on {event}` never runs",
+                            fragments[0].name.name
+                        ))
+                        .with_span(handler_span)
+                        .with_note(why),
+                    );
+                }
+                let body = block(&handler.body, &mut scope, &world, &mut diagnostics).0;
+                [&mut on_take, &mut on_drop][slot]
+                    .get_or_insert_default()
+                    .0
+                    .push(body);
+            }
+        }
+        if let Some(index) = index {
+            let object = &mut managed[index];
+            object.on_take = on_take.map(Handlers::into_stmts);
+            object.on_drop = on_drop.map(Handlers::into_stmts);
+            object.locals = scope.locals();
+        }
+    }
     for (resource, assigned) in pictures.list.iter_mut().zip(&assigned) {
         resource.used |= assigned.get();
     }
@@ -1051,6 +1196,9 @@ fn check_managed(
         view: view_index.ok()?,
         position: position.ok()?,
         words: words.ok()?,
+        on_take: None,
+        on_drop: None,
+        locals: Vec::new(),
     };
     ok.then_some(managed)
 }
@@ -1690,11 +1838,27 @@ fn call_statement(
     let expected = match name {
         "print" => 1,
         "quit" => 0,
+        "default" if world.commanding => 0,
+        "default" => {
+            diagnostics.push(
+                Diagnostic::error("`default` can only be used in `on take` or `on drop`")
+                    .with_span(call.callee.span)
+                    .with_note(
+                        "`default()` runs the default action of the command an object's \
+                         handler is for",
+                    ),
+            );
+            return None;
+        }
         _ => {
             diagnostics.push(
                 Diagnostic::error(format!("cannot find function `{name}`"))
                     .with_span(call.callee.span)
-                    .with_note("the available functions are `print` and `quit`"),
+                    .with_note(if world.commanding {
+                        "the available functions are `print`, `quit` and `default`"
+                    } else {
+                        "the available functions are `print` and `quit`"
+                    }),
             );
             return None;
         }
@@ -1740,6 +1904,7 @@ fn call_statement(
             );
             None
         }
+        ("default", _) => Some(Stmt::Default { span: call.span }),
         _ => Some(Stmt::Quit { span: call.span }),
     }
 }
@@ -3398,6 +3563,7 @@ mod tests {
                     Stmt::Print { .. }
                     | Stmt::Quit { .. }
                     | Stmt::Picture { .. }
+                    | Stmt::Default { .. }
                     | Stmt::Move { .. } => {}
                 }
             }
@@ -4101,6 +4267,137 @@ mod tests {
         let name = game.managed[0].inventory_name.as_ref().unwrap();
         assert_eq!(&text[name.span.start..name.span.end], "\"a shell\"");
         assert!(game.objects.is_empty());
+    }
+
+    #[test]
+    fn object_handlers() {
+        // Handlers from every fragment run in declaration order, each in
+        // its own block; an empty handler still replaces the default.
+        let text = "object ego { location = r; }\n\
+                    var $n = 1;\n\
+                    object shell { name = \"a shell\"; words = \"shell\";\n\
+                        on take { default(); var $k = $n; $n = $k; }\n\
+                        on drop {} }\n\
+                    room r {}\n\
+                    object shell { on take { let $k = true; if $k { default(); } } }\n\
+                    object rock { words = \"rock\"; }";
+        let game = check_text(text).unwrap();
+        let shell = &game.managed[0];
+        let Some([Stmt::Block { body: first }, Stmt::Block { body: second }]) =
+            shell.on_take.as_deref()
+        else {
+            panic!("expected two blocks: {:?}", shell.on_take);
+        };
+        assert!(matches!(first[0], Stmt::Default { .. }));
+        assert_eq!(first.len(), 3);
+        assert_eq!(second.len(), 2);
+        assert_eq!(shell.on_drop, Some(Vec::new()));
+        let locals: Vec<_> = shell
+            .locals
+            .iter()
+            .map(|local| local.name.as_str())
+            .collect();
+        assert_eq!(locals, ["$k", "$k"]);
+        assert_eq!(
+            (
+                game.managed[1].on_take.clone(),
+                game.managed[1].on_drop.clone()
+            ),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn object_handler_errors() {
+        // Objects' handlers see the global bindings declared before them,
+        // and no room's. They can show an unmanaged object. Rooms are
+        // checked before objects' handlers.
+        let text = "object ego { location = r; on take {} }\n\
+                    unmanaged object gull { view = v; on drop {} }\n\
+                    view v { file = \"v.agv\"; }\n\
+                    object shell { name = \"a shell\"; words = \"shell\";\n\
+                        on look {} on take {} on take {} on drop { $later = 1; } }\n\
+                    object rock { name = \"a rock\"; words = \"rock\";\n\
+                        on take { default(); quit(); default(); } }\n\
+                    var $later = 0;\n\
+                    room r { var $here = 1; on enter { default(); } }\n\
+                    object shell { on take { $here = 2; } on drop { gull.show(1, 1); } }";
+        let errors: Vec<_> = explain(text)
+            .into_iter()
+            .map(|(message, at, notes)| (message, at, notes.join(" / ")))
+            .collect();
+        let expected = [
+            (
+                "`default` can only be used in `on take` or `on drop`",
+                "default",
+                "`default()` runs the default action of the command an object's handler is for",
+            ),
+            (
+                "`ego` cannot have an `on take` handler",
+                "on take",
+                "`ego` is the player, who cannot take or drop itself",
+            ),
+            (
+                "unmanaged object `gull` cannot have an `on drop` handler",
+                "on drop",
+                "declared unmanaged here / only managed objects can be taken and dropped; an \
+                 unmanaged object is decoration that `show` displays",
+            ),
+            (
+                "unknown event `look`",
+                "look",
+                "objects have `on take` and `on drop` handlers",
+            ),
+            (
+                "object `shell` has more than one `on take` handler",
+                "on take",
+                "first handler is here / an object can have one handler for each command in \
+                 each of its fragments",
+            ),
+            (
+                "cannot find variable `$later`",
+                "$later",
+                "`$later` is declared later, here / a variable can only be used after its \
+                 declaration",
+            ),
+            (
+                "cannot find variable `$here`",
+                "$here",
+                "a variable `$here` is declared in room `r` / a room variable can only be used \
+                 in its own room",
+            ),
+        ];
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|(message, at, notes)| (message.to_string(), at, notes.to_string()))
+            .collect();
+        assert_eq!(errors, expected);
+    }
+
+    #[test]
+    fn handlers_that_never_run_are_warned_about() {
+        let text = "object ego { location = r; } room r {}\n\
+                    object rock { words = \"rock\"; on take { default(); } }\n\
+                    object shell { name = \"a shell\"; on drop {} }";
+        let (game, diagnostics) = check_files(text, &[]);
+        assert!(game.is_some());
+        let warnings: Vec<_> = diagnostics
+            .iter()
+            .map(|d| (d.message.as_str(), d.notes[0].message.as_str()))
+            .collect();
+        assert_eq!(
+            warnings,
+            [
+                (
+                    "object `rock` has no `name`, so its `on take` never runs",
+                    "only an object with a `name` can be taken and dropped"
+                ),
+                (
+                    "object `shell` has no `words`, so its `on drop` never runs",
+                    "the player names an object in a command with one of its `words`"
+                ),
+            ]
+        );
     }
 
     #[test]

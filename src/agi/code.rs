@@ -183,6 +183,12 @@ pub struct Storage {
     /// For each room, its local bindings, which get their slots during
     /// code generation.
     locals: Vec<Vec<Local>>,
+    /// What is free after the bindings of every area and of any one room,
+    /// for the built-in commands and objects' handlers, which run after a
+    /// room's logic, with its bindings and its areas' still live.
+    after_rooms: Pools,
+    /// For each managed object, the local bindings of its handlers.
+    object_locals: Vec<Vec<Local>>,
 }
 
 /// Allocates storage for the bindings in `folded`, which is `game` folded.
@@ -221,7 +227,7 @@ pub fn allocate(game: &Game, folded: &Folded) -> Result<Storage, Vec<Diagnostic>
         })
         .collect();
     let after_areas = pools;
-    let rooms = folded
+    let rooms: Vec<(Vec<Option<Slot>>, Pools)> = folded
         .rooms
         .iter()
         .map(|room| {
@@ -230,6 +236,11 @@ pub fn allocate(game: &Game, folded: &Folded) -> Result<Storage, Vec<Diagnostic>
             (slots, pools)
         })
         .collect();
+    let mut after_rooms = after_areas;
+    for (_, pools) in &rooms {
+        after_rooms.vars.used = after_rooms.vars.used.max(pools.vars.used);
+        after_rooms.flags.used = after_rooms.flags.used.max(pools.flags.used);
+    }
     if diagnostics.is_empty() {
         Ok(Storage {
             positions,
@@ -246,6 +257,12 @@ pub fn allocate(game: &Game, folded: &Folded) -> Result<Storage, Vec<Diagnostic>
                 .rooms
                 .iter()
                 .map(|room| room.locals.clone())
+                .collect(),
+            after_rooms,
+            object_locals: folded
+                .managed
+                .iter()
+                .map(|object| object.locals.clone())
                 .collect(),
         })
     } else {
@@ -300,6 +317,45 @@ fn out_of_storage(span: Span, ty: Type, size: usize) -> Diagnostic {
         ))
 }
 
+/// How many `default()` statements `stmts` contain, even ones that can
+/// never run.
+fn defaults(stmts: &[Stmt]) -> usize {
+    stmts
+        .iter()
+        .map(|stmt| match stmt {
+            Stmt::Default { .. } => 1,
+            Stmt::If {
+                branches,
+                otherwise,
+            } => {
+                branches
+                    .iter()
+                    .map(|branch| defaults(&branch.body))
+                    .sum::<usize>()
+                    + defaults(otherwise)
+            }
+            Stmt::Block { body } => defaults(body),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// The first `default()` in `stmts`.
+fn first_default(stmts: &[Stmt]) -> Option<Span> {
+    stmts.iter().find_map(|stmt| match stmt {
+        Stmt::Default { span } => Some(*span),
+        Stmt::If {
+            branches,
+            otherwise,
+        } => branches
+            .iter()
+            .find_map(|branch| first_default(&branch.body))
+            .or_else(|| first_default(otherwise)),
+        Stmt::Block { body } => first_default(body),
+        _ => None,
+    })
+}
+
 /// Makes an instruction with a variable and a value or another variable.
 type Emit = fn(u8, u8) -> Instr;
 
@@ -318,6 +374,17 @@ enum Operand {
 enum Owner {
     Room(usize),
     Area(usize),
+    /// A managed object, whose handlers run in the main logic.
+    Object(usize),
+}
+
+/// What `default()` runs in an object's handler.
+struct DefaultAction {
+    /// The command's default action.
+    action: Vec<Instr>,
+    /// The flag that records that it has run, if more than one `default()`
+    /// could run.
+    once: Option<u8>,
 }
 
 /// Generates the code of one logic.
@@ -344,6 +411,8 @@ pub struct Code<'a> {
     /// Whether the code is a room's `on draw`, where assigning `picture`
     /// only chooses the picture the room will be shown with.
     drawing: bool,
+    /// What `default()` runs, in an object's handler.
+    default: Option<DefaultAction>,
     /// Whether a local binding in scope did not fit. No code is output
     /// after an error, so the statements that could use it, up to the end
     /// of its block, are only checked, which avoids errors caused by the
@@ -381,6 +450,7 @@ impl<'a> Code<'a> {
             rooms: &[],
             animated: &NO_ANIMATED,
             drawing: false,
+            default: None,
             out_of_storage: false,
             messages,
             diagnostics,
@@ -404,6 +474,58 @@ impl<'a> Code<'a> {
     pub fn with_animated(mut self, animated: &'a Animated) -> Self {
         self.animated = animated;
         self
+    }
+
+    /// Code for the built-in commands and the objects' handlers, in the main
+    /// logic. They run after the room's logic, so their local bindings and
+    /// temporaries come after every room's bindings.
+    pub fn for_commands(mut self) -> Self {
+        self.pools = self.storage.after_rooms;
+        self
+    }
+
+    /// Generates the code of the handlers of managed object `object` for
+    /// one command, `stmts`, in which `default()` runs `action`, once.
+    pub fn object_handler(
+        &mut self,
+        object: usize,
+        stmts: &[Stmt],
+        action: Vec<Instr>,
+        out: &mut Vec<Instr>,
+    ) {
+        let locals = std::mem::replace(
+            &mut self.locals,
+            vec![None; self.storage.object_locals[object].len()],
+        );
+        let owner = self.owner.replace(Owner::Object(object));
+        let pools = self.pools;
+        let mut once = None;
+        if defaults(stmts) > 1 {
+            match self.pools.flags.take() {
+                Some(flag) => {
+                    out.push(Instr::Reset(flag));
+                    once = Some(flag);
+                }
+                None => {
+                    let span = first_default(stmts).expect("a `default()`");
+                    self.diagnostics.push(
+                        Diagnostic::error("not enough AGI flags to run `default()` only once")
+                            .with_span(span)
+                            .with_note(
+                                "a flag records whether one of the command's `default()` \
+                                 statements has run, and the global bindings, the bindings of \
+                                 every area and of the largest room leave none free",
+                            ),
+                    );
+                }
+            }
+        }
+        self.default = Some(DefaultAction { action, once });
+        self.stmts(stmts, out);
+        self.default = None;
+        self.pools = pools;
+        self.locals = locals;
+        self.owner = owner;
     }
 
     /// The room number the interpreter records for an item at `location`.
@@ -533,6 +655,33 @@ impl<'a> Code<'a> {
                 span,
             } => self.move_object(*object, *to, position.as_ref(), *span, out),
             Stmt::Quit { .. } => out.push(Instr::Quit(1)),
+            Stmt::Default { .. } => {
+                let default = self.default.as_ref().expect("`default()` is in a handler");
+                match default.once {
+                    Some(flag) => out.push(Instr::If(
+                        Cond::Not(Box::new(Cond::IsSet(flag))),
+                        std::iter::once(Instr::Set(flag))
+                            .chain(default.action.iter().cloned())
+                            .collect(),
+                    )),
+                    None => out.extend(default.action.iter().cloned()),
+                }
+            }
+            Stmt::Picture { span, .. } if self.room.is_none() => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "an object's `on take` or `on drop` cannot change the picture on AGI",
+                    )
+                    .with_span(*span)
+                    .with_note(
+                        "the interpreter records every picture change in a buffer of 50 \
+                         entries until the player leaves the room, and stops the game when \
+                         it is full; an object's handlers can run any number of times in one \
+                         visit",
+                    )
+                    .with_note("this is a limit of the AGI backend, not of the language"),
+                );
+            }
             Stmt::Picture { picture, .. } => {
                 let number = self.pictures[*picture].expect("an assigned picture is used");
                 if self.drawing {
@@ -617,7 +766,22 @@ impl<'a> Code<'a> {
                 Instr::AssignN(placed.y, coordinate(y)),
             ]);
         }
-        let Some(here) = self.room else { return };
+        let Some(here) = self.room else {
+            // In an object's handler, which runs in whichever room the
+            // player is in, `v0`. An object that is not set up in it is not
+            // drawn, so erasing it does nothing (`Erase` in Sierra's
+            // `DRAW.C`).
+            out.push(Instr::Erase(placed.number));
+            if let Location::Room(room) = to
+                && placed.rooms[room]
+            {
+                out.push(Instr::If(
+                    Cond::EqualN(0, self.item_room(to)),
+                    draw_placed(placed).to_vec(),
+                ));
+            }
+            return;
+        };
         if self.drawing || !placed.rooms[here] {
             return;
         }
@@ -641,6 +805,7 @@ impl<'a> Code<'a> {
         let local = match self.owner.expect("local bindings are declared in handlers") {
             Owner::Room(room) => &self.storage.locals[room][index],
             Owner::Area(area) => &self.storage.area_locals[area][index],
+            Owner::Object(object) => &self.storage.object_locals[object][index],
         };
         if !local.mutable && matches!(value, Expr::Int { .. } | Expr::Bool { .. }) {
             // Known: its uses have been replaced by its value.
@@ -679,8 +844,17 @@ impl<'a> Code<'a> {
     fn message(&mut self, text: Vec<u8>, span: Span) -> Option<u8> {
         let number = self.messages.number(text);
         if number.is_none() {
-            self.diagnostics.push(
+            let error = if self.room.is_some() {
                 Diagnostic::error("too many different messages in one room for AGI")
+            } else {
+                Diagnostic::error("too many different messages in objects' handlers for AGI")
+                    .with_note(
+                        "the messages of every object's `on take` and `on drop` are in the \
+                         main logic, with the built-in commands' responses",
+                    )
+            };
+            self.diagnostics.push(
+                error
                     .with_span(span)
                     .with_note("an AGI logic holds at most 255 messages"),
             );
@@ -900,6 +1074,7 @@ impl<'a> Code<'a> {
                 | Stmt::Declare { .. }
                 | Stmt::Show { .. }
                 | Stmt::Picture { .. }
+                | Stmt::Default { .. }
                 | Stmt::Move { .. } => {}
             }
         }

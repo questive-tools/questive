@@ -38,13 +38,16 @@ pub struct Ident {
     pub span: Span,
 }
 
-/// `[managed | unmanaged] object NAME { PROPERTY = VALUE; ... }`
+/// `[managed | unmanaged] object NAME { PROPERTY = VALUE; ... on EVENT { ... } ... }`
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObjectDecl {
     /// `managed` or `unmanaged`, if written.
     pub modifier: Option<Modifier>,
     pub name: Ident,
     pub properties: Vec<Property>,
+    /// The `on take` and `on drop` handlers, or any other event, which the
+    /// checker reports.
+    pub handlers: Vec<Handler>,
 }
 
 /// The `managed` or `unmanaged` before `object`.

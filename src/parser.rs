@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! program    = item* EOF
-//! item       = [ "managed" | "unmanaged" ] "object" IDENT "{" property* "}"
+//! item       = [ "managed" | "unmanaged" ] "object" IDENT "{" ( property | handler )* "}"
 //!            | "room" IDENT "{" ( property | binding | handler )* "}"
 //!            | ( "picture" | "view" ) IDENT "{" property* "}"
 //!            | area
@@ -315,11 +315,23 @@ impl<'a> Parser<'a> {
                 Diagnostic::error("superclasses are not supported yet").with_span(self.peek().span)
             );
         }
-        let properties = self.properties()?;
+        self.expect(TokenKind::LBrace, "`{`")?;
+        let mut properties = Vec::new();
+        let mut handlers = Vec::new();
+        while self.peek().kind != TokenKind::RBrace {
+            if self.at_keyword("on") {
+                handlers.push(self.handler()?);
+            } else {
+                let name = self.ident("`on`, a property name or `}`")?;
+                properties.push(self.property(name)?);
+            }
+        }
+        self.bump();
         Ok(ObjectDecl {
             modifier,
             name,
             properties,
+            handlers,
         })
     }
 
@@ -881,6 +893,7 @@ mod tests {
                     value: Expr::Name(ident("hello", 24)),
                     more: Vec::new(),
                 }],
+                handlers: Vec::new(),
             })
         );
         let Item::Room(room) = &program.items[1] else {
@@ -1029,7 +1042,7 @@ mod tests {
             ("room r { picture p; }", "expected `=`, found `p`"),
             (
                 "object ego { 1 = 2; }",
-                "expected a property name or `}`, found an integer literal",
+                "expected `on`, a property name or `}`, found an integer literal",
             ),
             (
                 "room r { \"p\" }",
@@ -1811,6 +1824,37 @@ mod tests {
                 .unwrap_err()
                 .message,
             "expected a value, found `;`"
+        );
+    }
+
+    #[test]
+    fn object_handlers() {
+        let text = "object shell { name = \"a shell\"; on take { default(); } words = \"shell\"; \
+                    on drop {} }";
+        let program = parse_text(text).unwrap();
+        let Item::Object(shell) = &program.items[0] else {
+            panic!("expected an object");
+        };
+        let properties: Vec<_> = shell
+            .properties
+            .iter()
+            .map(|p| p.name.name.as_str())
+            .collect();
+        assert_eq!(properties, ["name", "words"]);
+        let events: Vec<_> = shell
+            .handlers
+            .iter()
+            .map(|handler| (handler.event.name.as_str(), handler.body.len()))
+            .collect();
+        assert_eq!(events, [("take", 1), ("drop", 0)]);
+        assert_eq!(shell.handlers[0].on, Span::new(33, 35));
+        let Stmt::Call(call) = &shell.handlers[0].body[0] else {
+            panic!("expected a call");
+        };
+        assert_eq!(call.callee.name, "default");
+        assert_eq!(
+            parse_text("object o { 1 }").unwrap_err().message,
+            "expected `on`, a property name or `}`, found an integer literal"
         );
     }
 
