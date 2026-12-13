@@ -65,6 +65,9 @@ impl Modifier {
 pub struct Property {
     pub name: Ident,
     pub value: Expr,
+    /// The values after the first in a list, `PROPERTY = A, B, ...;`, which
+    /// only `words` takes.
+    pub more: Vec<Expr>,
 }
 
 /// `room NAME { PROPERTY = VALUE; ... BINDING ... on EVENT { ... } ... }`
