@@ -1,0 +1,29 @@
+// Chapter 9 of the tutorial: a light to carry. The game of chapter 8, with
+// things to take and drop: a seashell on the beach, and the candle that
+// lights the caves, which you now have to find and carry.
+// This is the main file, which you give to qvc. It imports the others with
+// use, and each file's declarations take their place at its first use.
+
+object ego {
+    location = beach;
+    view = ego_view;
+    x = 80;
+    y = 140;
+}
+
+// The pictures and views, in art/resources.qv.
+use art::resources;
+
+// The tide goes round four stages: 0 is low, 1 rising, 2 high and 3
+// falling. This is true everywhere, so it is a global binding. It is
+// declared before the island, which uses it.
+let $stages = 4;
+
+// The island, with the beach and the cove, the things you can carry, and
+// then the caves, which need the candle.
+use world::island;
+use world::things;
+use world::caves;
+
+// The chart, which adds to the island and its rooms.
+use world::chart;

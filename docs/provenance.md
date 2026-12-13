@@ -49,6 +49,8 @@ The tutorial's pictures and views are original works made for Questive and are M
 | `docs/tutorial/07-into-the-caves/art/cove.agp` | `art/cove.py` in the same chapter, extending chapter 4's with the mouth of a cave | Written as AGI picture commands, without an editor |
 | `docs/tutorial/07-into-the-caves/art/cave_mouth.agp`, `dark_cave_mouth.agp`, `underground_pool.agp`, `dark_underground_pool.agp` | `art/cave_mouth.py` and `art/underground_pool.py` in the same chapter, each of which writes a lit picture and a dark one | Written as AGI picture commands, without an editor |
 | `docs/tutorial/08-charting-the-island/art/beach.agp`, `cove.agp`, `cave_mouth.agp`, `dark_cave_mouth.agp`, `underground_pool.agp`, `dark_underground_pool.agp`, `ego.agv`, `crab.agv`, `gull.agv` | `art/beach.py`, `art/cove.py`, `art/cave_mouth.py`, `art/underground_pool.py`, `art/ego.py`, `art/crab.py` and `art/gull.py` in the same chapter, unchanged from chapter 7's | As in chapters 3 to 7 |
+| `docs/tutorial/09-a-light-to-carry/art/beach.agp`, `cove.agp`, `cave_mouth.agp`, `dark_cave_mouth.agp`, `underground_pool.agp`, `dark_underground_pool.agp`, `ego.agv`, `crab.agv`, `gull.agv` | The same scripts in the same chapter, unchanged from chapter 8's | As in chapters 3 to 8 |
+| `docs/tutorial/09-a-light-to-carry/art/shell.agv`, `candle.agv` | `art/shell.py` and `art/candle.py` in the same chapter | Drawn as rows of letters and encoded as AGI views, without an editor |
 
 The compiled tutorial games in CI's `tutorial-games` artifact contain these assets.
 
