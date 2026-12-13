@@ -518,7 +518,7 @@ area island {
 
 ## What's new
 
-Chapter 8's crab and gulls are declared `unmanaged object`: they are decoration, shown by `show`. The seashell and the candle are *managed* objects, the kind the game keeps track of: each one is somewhere, and the player can take it and drop it. Managed is the default, so `object shell { ... }` declares a managed object.
+Chapter 8's crab and gulls are declared `unmanaged object`: they are decoration, shown by `show`. The seashell and the candle are *managed* objects, the kind the game keeps track of: each one is always somewhere, and scripts can test where and move it. Managed is the default, so `object shell { ... }` declares a managed object. The shell and the candle are also *portable*: they have a `name`, so the player can take them, drop them and carry them. A managed object without a `name` still has a place, is drawn there if it has a view, and can be moved by scripts, but the player cannot take it.
 
 ### Where objects are
 
@@ -543,6 +543,8 @@ Each command answers with a message, from "Taken." and "Dropped." to "You don't 
 ### Changing what taking does
 
 The shell's `on take` runs when you take it, in place of what `take` does by itself. `default();` does that ordinary part, moving the shell to `ego` and printing "Taken.", and the handler then says more. Without `default();`, the shell would stay where it is: a handler replaces taking, and does only what it says. An object can have an `on drop` too.
+
+Like the areas and rooms of chapter 8, an object can be declared again in another file, and each of its declarations can have its own `on take` and `on drop`. Taking the object then runs all its `on take` handlers, in the order they were declared, each with its own local bindings. `default();` takes the object only once in each command: the first `default();` that runs does the ordinary part, and any later one, in the same handler or another, does nothing.
 
 The handler only runs when taking makes sense: if the shell is in another room, or you already have it, the game says so, and the handler does not run.
 
