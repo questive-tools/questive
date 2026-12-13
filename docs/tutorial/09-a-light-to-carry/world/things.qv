@@ -20,7 +20,7 @@ object shell {
 }
 
 // A stub of candle beside the rock pool in the cove. The caves are dark
-// unless you carry it.
+// unless you carry it into them.
 object candle {
     name = "a stub of candle";
     words = "candle", "stub";
@@ -37,11 +37,13 @@ area island {
     var $candle_left = 3;
 
     room cove {
-        // Runs after the cove's on enter in world/island.qv.
+        // Runs after the cove's on enter in world/island.qv. The new candle
+        // is put beside the rock pool again: move_to(cove) alone would keep
+        // the position the last one had, wherever you dropped it.
         on enter {
             if candle.is_nowhere() {
                 $candle_left = 3;
-                candle.move_to(cove);
+                candle.move_to(cove, 128, 152);
                 print("A fresh stub of candle has washed up beside the rock pool.");
             }
         }

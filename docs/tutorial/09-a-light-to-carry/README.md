@@ -1,6 +1,6 @@
 # 9. A Light to Carry
 
-Until now, you lit a candle every time you went into the caves, without ever finding one. In this chapter, the candle is a thing in the game: it lies beside the rock pool in the cove, and the caves are only lit while you carry it. It burns down as you explore, and when it has burned away, the sea brings another. There is a seashell on the beach too, to pick up and put down again.
+Until now, you lit a candle every time you went into the caves, without ever finding one. In this chapter, the candle is a thing in the game: it lies beside the rock pool in the cove, and the caves are only lit if you carry it into them. It burns down as you explore, and when it has burned away, the sea brings another. There is a seashell on the beach too, to pick up and put down again.
 
 This chapter is about objects you can take and drop: declaring them and where they start, the commands the player types to take, drop and list them, handlers that change what taking does, and scripts that test and move objects.
 
@@ -16,7 +16,7 @@ The game is in six files: chapter 8's five, with `world/things.qv` added.
 | [`art/resources.qv`](art/resources.qv) | The pictures and views, beside their files, now with the shell's and the candle's |
 | [`world/island.qv`](world/island.qv) | The crab and the gulls, and the island with the beach and the cove |
 | [`world/things.qv`](world/things.qv) | The seashell and the candle, and the new candle that washes up in the cove |
-| [`world/caves.qv`](world/caves.qv) | The caves, lit only while you carry the candle |
+| [`world/caves.qv`](world/caves.qv) | The caves, lit only if you carry the candle into them |
 | [`world/chart.qv`](world/chart.qv) | The chart, added to the island, the caves and their rooms |
 
 [`island.qv`](island.qv):
@@ -293,7 +293,7 @@ object shell {
 }
 
 // A stub of candle beside the rock pool in the cove. The caves are dark
-// unless you carry it.
+// unless you carry it into them.
 object candle {
     name = "a stub of candle";
     words = "candle", "stub";
@@ -310,11 +310,13 @@ area island {
     var $candle_left = 3;
 
     room cove {
-        // Runs after the cove's on enter in world/island.qv.
+        // Runs after the cove's on enter in world/island.qv. The new candle
+        // is put beside the rock pool again: move_to(cove) alone would keep
+        // the position the last one had, wherever you dropped it.
         on enter {
             if candle.is_nowhere() {
                 $candle_left = 3;
-                candle.move_to(cove);
+                candle.move_to(cove, 128, 152);
                 print("A fresh stub of candle has washed up beside the rock pool.");
             }
         }
@@ -338,8 +340,11 @@ use world::things;
 // bindings.
 area island {
     // The caves under the headland, reached from the cove. They are in the
-    // island, so they can use its bindings. They are lit only while you
-    // carry the candle: ego.has(candle) tests whether you do.
+    // island, so they can use its bindings. Each cave is lit if you carry
+    // the candle when you come into it: ego.has(candle) tests whether you
+    // do. Dropping the candle, or taking it, in a cave changes nothing until
+    // you next come into one; only the candle going out darkens the pool at
+    // once.
     area caves {
         // Runs each time you go into the caves from the cove, before the
         // room's own on enter.
@@ -548,9 +553,11 @@ Scripts can ask where an object is, and move it:
 - `ego.has(candle)` is true while you carry the candle. The caves use it to choose between their lit pictures and their dark ones, and the chart only charts the caves by its light.
 - `candle.remove();` moves the candle nowhere: in the underground pool, when it burns away, it leaves your inventory.
 - `candle.is_nowhere()` is true once it has. The cove's `on enter`, in `world/things.qv`, tests it each time you come in.
-- `candle.move_to(cove);` puts the candle back in the cove, at its position, where it is drawn at once.
+- `candle.move_to(cove, 128, 152);` puts the candle back in the cove, beside the rock pool, where it is drawn at once. The `x` and `y` give its new position. `candle.move_to(cove);`, without them, would put it where it last was: wherever you dropped the last candle.
 
 `OBJECT.is_in(ROOM)` tests whether an object is in a room, and `OBJECT.move_to(ego);` gives it to you. Methods that change where an object is are statements; those that test it are conditions, which can be used anywhere a boolean can.
+
+The caves test `ego.has(candle)` as you come into each of them, in their `on draw` and `on enter`, so whether a cave is lit is settled when you come in. If you drop the candle in a lit cave, it stays lit until you walk on, and if you take a candle in a dark cave, it stays dark. Only the candle going out at the pool darkens it at once, because the pool's `on enter` sets its dark picture then. A cave could only light up or go dark as you take or drop the candle if the candle's `on take` and `on drop` changed the picture, and on AGI a handler for taking or dropping cannot change the picture: it would leave the interpreter too little room to save the game.
 
 How long the candle lasts is `$candle_left`, an island binding, so it is kept from one trip into the caves to the next. In chapter 8, every trip had a new candle.
 

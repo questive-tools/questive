@@ -11,8 +11,11 @@ use world::things;
 // bindings.
 area island {
     // The caves under the headland, reached from the cove. They are in the
-    // island, so they can use its bindings. They are lit only while you
-    // carry the candle: ego.has(candle) tests whether you do.
+    // island, so they can use its bindings. Each cave is lit if you carry
+    // the candle when you come into it: ego.has(candle) tests whether you
+    // do. Dropping the candle, or taking it, in a cave changes nothing until
+    // you next come into one; only the candle going out darkens the pool at
+    // once.
     area caves {
         // Runs each time you go into the caves from the cove, before the
         // room's own on enter.
