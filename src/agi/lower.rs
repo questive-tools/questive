@@ -2878,6 +2878,136 @@ mod tests {
     }
 
     #[test]
+    fn tutorial_chapter_9_carries_a_light() {
+        // Chapter 9 adds a seashell and a stub of candle to chapter 8's game.
+        // The caves are lit only while the player carries the candle, which
+        // burns away at the third visit to the pool; then another washes up
+        // in the cove. This plays the route its README describes.
+        use super::super::sim::{Event, Machine};
+        let main = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("docs/tutorial/09-a-light-to-carry/island.qv");
+        let bytes = std::fs::read(&main).unwrap();
+        let (mut host, identity) = crate::FsHost::new(&main).unwrap();
+        let main = crate::load::Main {
+            name: "island.qv",
+            identity,
+            bytes: &bytes,
+        };
+        let (game, report) =
+            crate::check_program(main, &mut host, &mut crate::read_bounded(1 << 20));
+        let game = game.unwrap_or_else(|| panic!("{}", report.render()));
+        assert!(report.diagnostics.is_empty(), "{}", report.render());
+        let shell = 1 + game.managed.iter().position(|o| o.name == "shell").unwrap();
+        let candle = 1 + game
+            .managed
+            .iter()
+            .position(|o| o.name == "candle")
+            .unwrap();
+        let resources = lowered(&game).unwrap();
+        let mut game =
+            Machine::with_items(resources.logics, &resources.items).with_words(&resources.words);
+        game.settle();
+        const RIGHT: u8 = 2;
+        const LEFT: u8 = 4;
+        let says = |game: &mut Machine, line: &str| {
+            assert!(!game.type_line(line), "{line}");
+            game.printed()
+        };
+        assert_eq!(game.printed().len(), 3);
+        // The shell's `on take` runs the default, then says more.
+        assert_eq!(
+            says(&mut game, "take the shell"),
+            [
+                "Taken.",
+                "You turn the shell over in your hand, and wonder what lived inside it."
+            ]
+        );
+        assert!(!game.type_line("i"));
+        assert_eq!(game.take(), [Event::Inventory(vec![shell as u8])]);
+        assert_eq!(says(&mut game, "drop seashell"), ["Dropped."]);
+        assert_eq!(says(&mut game, "get shell").len(), 2);
+
+        // Without the candle, the caves are dark, and nothing is charted.
+        game.walk(RIGHT);
+        game.printed();
+        game.walk(RIGHT);
+        assert_eq!(
+            game.printed(),
+            [
+                "You step into the dark, with nothing to light your way.",
+                "Without a light, only the daylight from the cove shows you the way out."
+            ]
+        );
+        game.walk(RIGHT);
+        assert_eq!(
+            game.printed(),
+            ["It is pitch dark. Somewhere in front of you, water laps against the rock."]
+        );
+        game.walk(LEFT);
+        game.printed();
+        game.walk(LEFT);
+        assert_eq!(
+            game.printed()[0],
+            "You stumble out into the daylight, blinking."
+        );
+
+        // With it, they are lit, and charted.
+        assert_eq!(says(&mut game, "take candle"), ["Taken."]);
+        game.walk(RIGHT);
+        let mouth = game.printed();
+        assert_eq!(
+            mouth[0],
+            "You light your candle for trip 2 into the caves, and step into the dark again."
+        );
+        assert_eq!(mouth.len(), 3);
+        game.walk(RIGHT);
+        assert_eq!(game.printed().len(), 2);
+        game.walk(LEFT);
+        game.printed();
+        game.walk(RIGHT);
+        assert_eq!(game.printed()[1], "Your candle is burning low.");
+        game.walk(LEFT);
+        game.printed();
+        // At the third visit, the candle burns away: `remove()` takes it out
+        // of the inventory.
+        game.walk(RIGHT);
+        assert_eq!(
+            game.printed(),
+            [
+                "Your candle gutters and goes out, and nothing is left of it but a puddle of \
+                 wax. In the dark, you hear water lapping."
+            ]
+        );
+        assert_eq!(game.items[candle], 0);
+        assert!(!game.type_line("inventory"));
+        assert_eq!(game.take(), [Event::Inventory(vec![shell as u8])]);
+        game.walk(LEFT);
+        game.printed();
+        // Back in the cove, a new candle washes up.
+        game.walk(LEFT);
+        let cove = game.printed();
+        assert_eq!(
+            cove[..2],
+            [
+                "You stumble out into the daylight, blinking.",
+                "Back in the daylight, you look over your chart. Gull Island is charted, from \
+                 the beach to the underground pool."
+            ]
+        );
+        assert_eq!(
+            cove.last().unwrap(),
+            "A fresh stub of candle has washed up beside the rock pool."
+        );
+        assert_ne!(game.items[candle], 0);
+        assert_eq!(says(&mut game, "take stub"), ["Taken."]);
+        let saved = game.save();
+        game.restart();
+        assert_ne!(game.items[candle], 255);
+        game.restore(&saved);
+        assert_eq!(game.items[candle], 255);
+    }
+
+    #[test]
     fn area_lifetimes_with_saving_and_restarting() {
         let (north, east, south, west) = (1, 2, 3, 4);
         let mut game = machine("b2");
