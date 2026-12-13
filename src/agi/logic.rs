@@ -74,6 +74,9 @@ pub enum Instr {
     /// `position(oN, X, Y)`: moves object N, which must not be drawn, to
     /// column X (its left edge) and row Y (its bottom edge).
     Position(u8, u8, u8),
+    /// `position.v(oN, vX, vY)`: moves object N, which must not be drawn, to
+    /// the column in variable X and the row in variable Y.
+    PositionV(u8, u8, u8),
     /// `set.view(oN, V)`: shows object N with view V, which must be loaded.
     SetView(u8, u8),
     /// `get.posn(oN, vX, vY)`: stores object N's position in variables X
@@ -190,6 +193,7 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
             Instr::AnimateObj(object) => out.extend([0x21, *object]),
             Instr::Draw(object) => out.extend([0x23, *object]),
             Instr::Position(object, x, y) => out.extend([0x25, *object, *x, *y]),
+            Instr::PositionV(object, x, y) => out.extend([0x26, *object, *x, *y]),
             Instr::SetView(object, view) => out.extend([0x29, *object, *view]),
             Instr::GetPosn(object, x, y) => out.extend([0x27, *object, *x, *y]),
             Instr::SetCel(object, cel) => out.extend([0x2F, *object, *cel]),
@@ -380,6 +384,7 @@ mod tests {
         let code = [
             Instr::Get(1),
             Instr::Drop(2),
+            Instr::PositionV(3, 40, 41),
             Instr::AssignN(220, 7),
             Instr::Put(255, 220),
             Instr::If(
@@ -393,7 +398,7 @@ mod tests {
         assert_eq!(
             encode(&code).unwrap(),
             [
-                0x5C, 1, 0x5E, 2, 0x03, 220, 7, 0x5F, 255, 220, //
+                0x5C, 1, 0x5E, 2, 0x26, 3, 40, 41, 0x03, 220, 7, 0x5F, 255, 220, //
                 0xFF, 0x09, 1, 0xFD, 0x0A, 2, 220, 0xFF, 1, 0, 0x00,
             ]
         );
