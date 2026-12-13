@@ -339,6 +339,14 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
             });
         object_decls[index].push(object);
     }
+    // Whether `ego` is drawn, for the objects that can be dropped at its
+    // feet.
+    let ego_drawn = object_decls
+        .iter()
+        .filter(|fragments| fragments[0].name.name == "ego")
+        .flatten()
+        .flat_map(|fragment| &fragment.properties)
+        .any(|property| property.name.name == "view");
     let mut ego = None;
     let mut objects = Vec::new();
     let mut managed = Vec::new();
@@ -359,6 +367,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 fragments,
                 &names,
                 &tree.room_index,
+                ego_drawn,
                 &mut views,
                 &mut diagnostics,
             );
@@ -905,6 +914,7 @@ fn check_managed(
     fragments: &[&ObjectDecl],
     names: &Names,
     rooms: &HashMap<&str, usize>,
+    ego_drawn: bool,
     views: &mut Resources,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Managed> {
@@ -990,6 +1000,20 @@ fn check_managed(
         (None, None) => Ok(None),
     };
     let mut ok = true;
+    // A portable object with a view is drawn at `ego`'s feet when it is
+    // dropped.
+    if let (Some(view), Some(_), false) = (view, name, ego_drawn) {
+        diagnostics.push(
+            Diagnostic::error(format!(
+                "object `{}` can be dropped, and has a `view`, but `ego` has none",
+                object.name.name
+            ))
+            .with_span(view.name.span)
+            .with_note("a dropped object is drawn at `ego`'s feet, so `ego` needs a `view`")
+            .with_note(PORTABLE_NOTE),
+        );
+        ok = false;
+    }
     if let (None, Some(given)) = (view, x.or(y)) {
         diagnostics.push(
             Diagnostic::error(format!(
@@ -4187,9 +4211,25 @@ mod tests {
             "object boat { view = v; x = 1; y = 2; }",
             "object boat { view = v; location = r; x = 1; y = 2; }",
         ] {
-            let text = format!("{EGO}room r {{}} view v {{ file = \"v.agv\"; }} {fine}");
+            // `ego` is drawn, as a portable object with a view needs.
+            let ego = "object ego { location = r; view = v; x = 10; y = 50; }";
+            let text = format!("{ego} room r {{}} view v {{ file = \"v.agv\"; }} {fine}");
             assert!(check_text(&text).is_ok(), "{fine}");
         }
+        // Without a drawn `ego`, a portable object with a view is an error.
+        let (message, at, notes) =
+            explained("object boat { name = \"a boat\"; view = v; }").remove(0);
+        assert_eq!(
+            (message.as_str(), at.as_str()),
+            (
+                "object `boat` can be dropped, and has a `view`, but `ego` has none",
+                "view"
+            )
+        );
+        assert_eq!(
+            notes[0],
+            "a dropped object is drawn at `ego`'s feet, so `ego` needs a `view`"
+        );
     }
 
     #[test]
@@ -4311,7 +4351,8 @@ mod tests {
     }
 
     /// The objects and rooms the location method tests use.
-    const PLACES: &str = "object ego { location = r; } room r {} room s { picture = p; }\n\
+    const PLACES: &str = "object ego { location = r; view = v; x = 10; y = 50; }\n\
+        room r {} room s { picture = p; }\n\
         view v { file = \"v.agv\"; } picture p { file = \"p.agp\"; }\n\
         object shell { name = \"a shell\"; location = s; }\n\
         object rock { location = r; }\n\

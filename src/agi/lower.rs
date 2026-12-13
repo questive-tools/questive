@@ -3231,7 +3231,7 @@ mod tests {
 
     /// A game whose lamp and boat are drawn where they are: the gull is
     /// animated object 1, the lamp 2 and the boat 3.
-    const PLACEMENT: &str = "object ego { location = beach; }\n\
+    const PLACEMENT: &str = "object ego { location = beach; view = v; x = 70; y = 100; }\n\
         view v { file = \"v.agv\"; }\n\
         unmanaged object gull { view = v; }\n\
         object lamp { name = \"a lamp\"; view = v; location = beach; x = 10; y = 50; }\n\
