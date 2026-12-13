@@ -190,7 +190,7 @@ An `ego` without a view may still have a starting position. Nothing is drawn, an
 
 ## Objects
 
-An object other than `ego` (see [Decorative animated objects](DESIGN.md#decorative-animated-objects)) is an animated object of its own, numbered from 1 in declaration order, after `ego`. The generated `OBJECT` file gives the interpreter 16 animated objects, so a 16th object other than `ego` is an error. Each view used by `ego` or another object is numbered from 0 in declaration order.
+An unmanaged object (see [Decorative animated objects](DESIGN.md#decorative-animated-objects)) is an animated object of its own, numbered from 1 in declaration order, after `ego`. The generated `OBJECT` file gives the interpreter 16 animated objects, so a 16th unmanaged object is an error. Managed objects (see [Objects, locations and inventory](DESIGN.md#objects-locations-and-inventory)) are accepted, but have no properties or code yet: they take no animated-object number and change none of the generated files. Each view used by `ego` or another object is numbered from 0 in declaration order.
 
 A room logic sets up every object its code may show, right after drawing the picture and `ego` and before any handler runs. That includes the `on enter` of each area the room is in and the `on exit` of each area one of its exits leaves (see [Areas](#areas)), whose code is part of the room's logic:
 

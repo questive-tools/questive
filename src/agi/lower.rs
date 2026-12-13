@@ -1493,7 +1493,7 @@ mod tests {
         // the room's.
         let text = "object ego { location = a; view = v; x = 70; y = 100; }\n\
                     view v { file = \"v.agv\"; }\n\
-                    object crab { view = v; }\n\
+                    unmanaged object crab { view = v; }\n\
                     picture pa { file = \"a.agp\"; }\n\
                     picture pb { file = \"b.agp\"; }\n\
                     area shore { \
@@ -1775,10 +1775,10 @@ mod tests {
                  view x {{ file = \"v.agv\"; }}
                  view y {{ file = \"v.agv\"; }}
                  view z {{ file = \"v.agv\"; }}
-                 object a {{ view = w; }}
-                 object b {{ view = {b_view}; }}
-                 object c {{ view = x; }}
-                 object d {{ view = y; }}
+                 unmanaged object a {{ view = w; }}
+                 unmanaged object b {{ view = {b_view}; }}
+                 unmanaged object c {{ view = x; }}
+                 unmanaged object d {{ view = y; }}
                  picture lit {{ file = \"lit.agp\"; }}
                  picture dark {{ file = \"dark.agp\"; }}
                  room r {{
@@ -2222,9 +2222,9 @@ mod tests {
         let text = "object ego { location = r; }\n\
                     view v { file = \"v.agv\"; }\n\
                     view w { file = \"w.agv\"; }\n\
-                    object a { view = w; }\n\
-                    object b { view = v; }\n\
-                    object c { view = v; }\n\
+                    unmanaged object a { view = w; }\n\
+                    unmanaged object b { view = v; }\n\
+                    unmanaged object c { view = v; }\n\
                     let $top = 40;\n\
                     room r { on enter { b.show(10, $top + 10); a.show(20, 60); \
                     b.show(30, 70); if false { c.show(1, 5); } } }\n\
@@ -2280,7 +2280,7 @@ mod tests {
         // clears the crab from the screen in the other room.
         let text = "object ego { location = a; }\n\
                     view v { file = \"v.agv\"; }\n\
-                    object crab { view = v; }\n\
+                    unmanaged object crab { view = v; }\n\
                     room a { east = b; on enter { crab.show(104, 128); } }\n\
                     room b { west = a; }";
         let resources = compile(text, &[("v.agv", DOT.to_vec())]).unwrap();
@@ -2551,8 +2551,8 @@ mod tests {
         // an exit. Showing one needs the black picture, as in a room.
         let text = "object ego { location = a; }\n\
                     view v { file = \"v.agv\"; }\n\
-                    object crab { view = v; }\n\
-                    object gull { view = v; }\n\
+                    unmanaged object crab { view = v; }\n\
+                    unmanaged object gull { view = v; }\n\
                     area shore { \
                         on enter { crab.show(104, 128); } \
                         on exit { gull.show(10, 20); } \
@@ -2613,7 +2613,7 @@ mod tests {
         let text = "view crab_view { file = \"c.agv\"; }\n\
                     view ego_view { file = \"e.agv\"; }\n\
                     object ego { location = r; view = ego_view; x = 80; y = 140; }\n\
-                    object crab { view = crab_view; }\n\
+                    unmanaged object crab { view = crab_view; }\n\
                     room r { on enter { crab.show(10, 20); } }";
         let crab = cels_view(&[(2, 2), (3, 3)]);
         let resources = compile(text, &[("c.agv", crab.clone()), ("e.agv", DOT.to_vec())]).unwrap();
@@ -2646,7 +2646,7 @@ mod tests {
         let errors = |shows: &str| -> Vec<(String, Option<String>)> {
             let text = format!(
                 "object ego {{ location = r; }}\nview v {{ file = \"v.agv\"; }}\n\
-                 object o {{ view = v; }}\nroom r {{ on enter {{ {shows} }} }}"
+                 unmanaged object o {{ view = v; }}\nroom r {{ on enter {{ {shows} }} }}"
             );
             match compile(&text, &[("v.agv", data.clone())]) {
                 Ok(_) => Vec::new(),
@@ -2682,7 +2682,7 @@ mod tests {
     #[test]
     fn too_many_objects() {
         let objects: String = (0..16)
-            .map(|i| format!("object o{i} {{ view = v; }}\n"))
+            .map(|i| format!("unmanaged object o{i} {{ view = v; }}\n"))
             .collect();
         let text = format!(
             "object ego {{ location = r; }}\nview v {{ file = \"v.agv\"; }}\n{objects}room r {{ }}"
@@ -2697,7 +2697,7 @@ mod tests {
             "this is a limit of the AGI backend, not of the language"
         );
         // Fifteen fit.
-        let fifteen = text.replace("object o15 { view = v; }\n", "");
+        let fifteen = text.replace("unmanaged object o15 { view = v; }\n", "");
         assert!(compile(&fifteen, &[("v.agv", DOT.to_vec())]).is_ok());
     }
 

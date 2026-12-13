@@ -42,33 +42,33 @@ view gull_view {
 }
 
 // The crab in the rock pool. It is only shown when it is found.
-object crab {
+unmanaged object crab {
     view = crab_view;
 }
 
 // Gulls in the sky. They share a view, and start their flapping at
 // different points, so the flock does not flap in unison.
-object gull_1 {
+unmanaged object gull_1 {
     view = gull_view;
 }
 
-object gull_2 {
+unmanaged object gull_2 {
     view = gull_view;
 }
 
-object gull_3 {
+unmanaged object gull_3 {
     view = gull_view;
 }
 
-object gull_4 {
+unmanaged object gull_4 {
     view = gull_view;
 }
 
-object gull_5 {
+unmanaged object gull_5 {
     view = gull_view;
 }
 
-object gull_6 {
+unmanaged object gull_6 {
     view = gull_view;
 }
 

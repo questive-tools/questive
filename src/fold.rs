@@ -969,7 +969,7 @@ mod tests {
 
     #[test]
     fn show_coordinates_must_be_known() {
-        let objects = "view v { file = \"v.agv\"; } object crab { view = v; }";
+        let objects = "view v { file = \"v.agv\"; } unmanaged object crab { view = v; }";
         let with_objects = |items: &str, room: &str| {
             let text =
                 format!("{objects}\n{items}\nobject ego {{ location = r; }}\nroom r {{ {room} }}");

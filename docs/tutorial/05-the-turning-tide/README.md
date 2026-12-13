@@ -36,7 +36,7 @@ view crab_view {
 }
 
 // The crab in the rock pool. It is only shown when it is found.
-object crab {
+unmanaged object crab {
     view = crab_view;
 }
 
@@ -155,7 +155,7 @@ A boolean binding can be a condition on its own, as in `else if $pool_covered`.
 
 ### Objects
 
-`ego` is not the only object. `crab` is declared with `object` too, with a view, `crab_view`, whose file holds the crab's drawings. Unlike `ego`, it has no `location`, `x` or `y`: it is nowhere until the game shows it.
+`ego` is not the only object. `crab` is declared with `unmanaged object`, with a view, `crab_view`, whose file holds the crab's drawings. `unmanaged` makes it decoration: something the game shows, but which is not part of the world the player can pick up or carry. Unlike `ego`, it has no `location`, `x` or `y`: it is nowhere until the game shows it. Objects without `unmanaged` are managed: the game keeps track of where they are, which a later chapter uses.
 
 `crab.show(104, 128);` shows the crab in the room, with its left edge at column 104 and its bottom edge at row 128, on the sand at the edge of the rock pool. `show` is a method: it is called on the object named before the dot. The position must be known when the game is compiled, like `$stages`, and the whole crab must be on the screen there, or `qvc` reports an error.
 
