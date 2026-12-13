@@ -76,6 +76,7 @@ if (isset(f5)) {
         position(o0, 80, 140);
     }
     draw(o0);
+    ...                 // the managed objects here (see Placed objects)
     show.pic();
     ...                 // the newly entered areas' on enter (see Areas)
     ...                 // initialize the room's bindings (see Bindings)
@@ -190,7 +191,7 @@ An `ego` without a view may still have a starting position. Nothing is drawn, an
 
 ## Objects
 
-An unmanaged object (see [Decorative animated objects](DESIGN.md#decorative-animated-objects)) is an animated object of its own, numbered from 1 in declaration order, after `ego`. The generated `OBJECT` file gives the interpreter 16 animated objects, so a 16th unmanaged object is an error. Managed objects take no animated-object number yet (see [Inventory items](#inventory-items)). Each view used by `ego` or another object is numbered from 0 in declaration order.
+An unmanaged object (see [Decorative animated objects](DESIGN.md#decorative-animated-objects)) is an animated object of its own, and so is a managed object with a `view` (see [Placed objects](#placed-objects)). They are numbered together from 1, after `ego`, in the order of their first declarations. The generated `OBJECT` file gives the interpreter 16 animated objects, so a 16th such object is an error. A managed object without a view takes no number, and a game without managed views numbers its unmanaged objects as before M8. Each view used by `ego` or another object is numbered from 0 in declaration order.
 
 A room logic sets up every object its code may show, right after drawing the picture and `ego` and before any handler runs. That includes the `on enter` of each area the room is in and the `on exit` of each area one of its exits leaves (see [Areas](#areas)), whose code is part of the room's logic:
 
@@ -309,7 +310,7 @@ Integers are the interpreter's unsigned 8-bit values, 0 to 255. Every compile-ti
 
 ## Bindings
 
-Integer bindings are variables and boolean bindings are flags (see `src/agi/code.rs`). They are allocated in declaration order from v32 to v199 and v206 to v255, and f32 to f199 and f203 to f255. That leaves out what the interpreter uses (v0 to v26 and f0 to f16, with a margin up to 31) and the backend's own bookkeeping (v200 to v205 and f200 to f202). Global bindings come first, then every area's bindings, each area's after the last, in declaration order, except those of an area with no rooms, which is never entered. Area bindings keep their slots for the whole game. So every area's bindings count against the slots, together, even those of areas whose lifetimes never overlap, such as sibling areas, or areas in different parts of the game: the language gives them separate lifetimes, but the current allocator does not use that. Letting areas that are never active at the same time share slots is an optimization left for later. Only one room's bindings are live at a time, so every room's bindings start where the areas' end. A binding declared in a handler or a block, including an area's handler, takes the next free slot when its declaration's code is generated, after the room's bindings and the locals still live, and gives it back at the end of its block, so sibling blocks reuse the same slots. A shadowed binding keeps its slot. Temporaries are allocated after the live locals. Saving and restoring cannot observe a local: a handler runs within one interpreter cycle, the save and restore keys are only handled between cycles, and each declaration initializes its binding every time it runs. A `let` binding with a known value has no storage: its uses are replaced by its value. A `let` whose value is worked out at run time, from a `var`, has storage like a `var`, which is set when it is initialized and never assigned again. If the slots run out, the first binding or expression that does not fit is an error.
+Integer bindings are variables and boolean bindings are flags (see `src/agi/code.rs`). They are allocated in declaration order from v32 to v199 and v206 to v255, and f32 to f199 and f203 to f255. That leaves out what the interpreter uses (v0 to v26 and f0 to f16, with a margin up to 31) and the backend's own bookkeeping (v200 to v205 and f200 to f202). The positions of managed objects with views come first, two variables for each (see [Placed objects](#placed-objects)), then the global bindings, then every area's bindings, each area's after the last, in declaration order, except those of an area with no rooms, which is never entered. Area bindings keep their slots for the whole game. So every area's bindings count against the slots, together, even those of areas whose lifetimes never overlap, such as sibling areas, or areas in different parts of the game: the language gives them separate lifetimes, but the current allocator does not use that. Letting areas that are never active at the same time share slots is an optimization left for later. Only one room's bindings are live at a time, so every room's bindings start where the areas' end. A binding declared in a handler or a block, including an area's handler, takes the next free slot when its declaration's code is generated, after the room's bindings and the locals still live, and gives it back at the end of its block, so sibling blocks reuse the same slots. A shadowed binding keeps its slot. Temporaries are allocated after the live locals. Saving and restoring cannot observe a local: a handler runs within one interpreter cycle, the save and restore keys are only handled between cycles, and each declaration initializes its binding every time it runs. A `let` binding with a known value has no storage: its uses are replaced by its value. A `let` whose value is worked out at run time, from a `var`, has storage like a `var`, which is set when it is initialized and never assigned again. If the slots run out, the first binding or expression that does not fit is an error.
 
 Global bindings are initialized in logic 0, in the first cycle of a new game, before `new.room`. A restart clears the flags, including f200, so they are initialized again. A room's bindings are initialized when the new room flag is set, which includes entering the room from itself, after its picture and `ego` are shown and its newly entered areas' bindings are initialized and their `on enter` handlers have run, and before its own `on enter` runs (see [Areas](#areas)).
 
@@ -337,7 +338,46 @@ The location methods (see [Moving objects and testing where they are](DESIGN.md#
 | `OBJECT.is_in(ROOM)` | `assignn(vT, ROOM); obj.in.room(iN, vT)` |
 | `OBJECT.is_nowhere()` | `assignn(vT, 0); obj.in.room(iN, vT)` |
 
-`put` and `obj.in.room` take the room in a variable, so the room's logic number is first assigned to a temporary variable (see [Bindings](#bindings)). A query is tested directly in a condition; inside a larger boolean expression, it is evaluated into a temporary flag like any other test. Global initializers can test where objects are: restarting reloads the `OBJECT` file before the new game block runs them. Drawing managed objects with views comes later in M8.
+`put` and `obj.in.room` take the room in a variable, so the room's logic number is first assigned to a temporary variable (see [Bindings](#bindings)). A query is tested directly in a condition; inside a larger boolean expression, it is evaluated into a temporary flag like any other test. Global initializers can test where objects are: restarting reloads the `OBJECT` file before the new game block runs them.
+
+## Placed objects
+
+A managed object with a `view` (see [Objects, locations and inventory](DESIGN.md#objects-locations-and-inventory)) is an animated object, numbered with the unmanaged ones (see [Objects](#objects)), and is drawn as they are: cycling through loop 0 from the same phase, ignoring other objects and the horizon. Its location is its inventory item's room (see [Inventory items](#inventory-items)), and its position is kept in two variables of its own, its column and its row, which come before every binding (see [Bindings](#bindings)). The new game block sets them to the declared position, if there is one, before it initializes the global bindings, so restarting puts every object back. Saving and restoring keep them, with the rest of the variables.
+
+The rooms an object can be in are worked out when the game is compiled: the room it starts in, and every room a `move_to` anywhere in the game moves it to. Each of those rooms sets the object up on entry, after `ego` and before `show.pic`, and draws it if it is there once `on draw` has run, so it is in the room's first frame:
+
+```text
+animate.obj(oN);
+load.view(VIEW);
+set.view(oN, VIEW);
+set.cel(oN, PHASE);
+ignore.objs(oN);
+ignore.horizon(oN);
+if (obj.in.room(iM, v0)) {     // v0: the room the player is in
+    position.v(oN, vX, vY);
+    draw(oN);
+    get.posn(oN, vX, vY);
+}
+```
+
+`draw` moves an object that cannot stand where it is placed, such as on a block line, to a nearby position (`FindPosn` in `FINDPOSN.C`). `get.posn` records where it ended up, so the object keeps that position, and is drawn there again on the next visit without being moved further. `qvc` checks a declared position, and one given to `move_to`, against every cel of loop 0, as for `show` (see [Objects](#objects)): `x` is at most 160 minus the width of the widest cel, and `y` at least the height of the tallest cel minus 1 and at most 167.
+
+A move first changes the item's room as in [Inventory items](#inventory-items), and `move_to(ROOM, X, Y)` then assigns the position's variables. Outside `on draw`, in a room the object can be in, the screen is then brought up to date: the room the player is in is the one whose logic is running.
+
+| Move | Then |
+|---|---|
+| To this room | `erase(oN); position.v(oN, vX, vY); draw(oN); get.posn(oN, vX, vY);` |
+| Anywhere else | `erase(oN);` |
+
+`erase` does nothing for an object that is not drawn, and `position.v` needs one that is not, so the same commands draw an object that arrives, and redraw one that moves within the room. In `on draw`, a move only changes the item's room and the variables, and the room's entry code draws the object afterwards. In a room the object can never be in, nothing is drawn or erased. `new.room` erases every object, saving records which are drawn and where, and restoring draws them again (see [Saving, restoring and restarting](#saving-restoring-and-restarting)).
+
+A test game, not part of the repository, with chapter 8's beach, cove, crab and gull, was run on interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, with the generated F5, F7 and F9. An unmanaged gull was shown on the beach, a portable crab started on the beach with a position, and a bird, a managed object with the gull's view, started nowhere with a position. On both:
+
+- The beach showed the gull and the crab at their positions in its first frame.
+- On the first visit to the cove, `bird.move_to(cove);` drew the bird at its declared position as soon as it ran, after the cove's message, and `crab.move_to(beach, 50, 145);` changed nothing on the screen.
+- Back on the beach, the crab was drawn at its new position in the first frame. `bird.move_to(beach, 120, 50);` drew the bird there at once, and `crab.move_to(ego);` erased the crab.
+- On the next visit to the cove, `on draw` had moved the crab there, and it was drawn in the first frame, at the position `on draw` gave it.
+- Restarting showed the beach as at the start, with the crab and without the bird. Restoring a game saved on the beach after the bird landed showed the bird and not the crab.
 
 ## Limits
 

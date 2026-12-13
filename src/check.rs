@@ -66,16 +66,25 @@ type Names<'a> = HashMap<&'a str, (Kind, Span)>;
 /// Whether an object other than `ego` is managed or unmanaged.
 #[derive(Clone, Copy)]
 enum Class {
-    /// A managed object, with its index in [`Game::managed`], or `None` if
-    /// its declaration has an error, which has been reported, and whether
-    /// it has a `name`, which makes it portable.
-    Managed {
-        index: Option<usize>,
-        portable: bool,
-    },
+    Managed(ManagedClass),
     /// An unmanaged object, with its index in [`Game::objects`], or `None`
     /// if its declaration has an error, which has been reported.
     Unmanaged(Option<usize>),
+}
+
+/// What location methods need to know about a managed object, from its
+/// properties as written, whether or not they have errors.
+#[derive(Clone, Copy)]
+struct ManagedClass {
+    /// Its index in [`Game::managed`], or `None` if its declaration has an
+    /// error, which has been reported.
+    index: Option<usize>,
+    /// Whether it has a `name`, which makes it portable.
+    portable: bool,
+    /// Whether it has a `view`, and so a position.
+    view: bool,
+    /// Whether it declares its position.
+    positioned: bool,
 }
 
 /// What method calls need to know about the game's declarations: every
@@ -357,11 +366,21 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 managed.push(checked);
                 managed.len() - 1
             });
-            let portable = fragments
-                .iter()
-                .flat_map(|fragment| &fragment.properties)
-                .any(|property| property.name.name == "name");
-            object_index.insert(name, Class::Managed { index, portable });
+            let has = |name: &str| {
+                fragments
+                    .iter()
+                    .flat_map(|fragment| &fragment.properties)
+                    .any(|property| property.name.name == name)
+            };
+            object_index.insert(
+                name,
+                Class::Managed(ManagedClass {
+                    index,
+                    portable: has("name"),
+                    view: has("view"),
+                    positioned: has("x") || has("y"),
+                }),
+            );
         } else {
             let checked = check_object(fragments, &names, &mut views, &mut diagnostics);
             let index = checked.map(|checked| {
@@ -859,9 +878,8 @@ fn classify(fragments: &[&ObjectDecl], diagnostics: &mut Vec<Diagnostic>) -> boo
 const MANAGED_PROPERTIES: &[&str] = &["location", "name", "words", "x", "y"];
 
 /// Checks a managed object, given its fragments: its starting `location`,
-/// a room or `ego`, and its inventory `name`. Its other properties are not
-/// supported yet; a view one names is marked as used, so that it is not
-/// also reported as unused.
+/// a room or `ego`, its inventory `name`, and its `view`, which is marked
+/// as used, and position, `x` and `y`. `words` is not supported yet.
 fn check_managed(
     fragments: &[&ObjectDecl],
     names: &Names,
@@ -872,28 +890,23 @@ fn check_managed(
     let object = fragments[0];
     let mut location: Option<&Property> = None;
     let mut name: Option<&Property> = None;
+    let mut view: Option<&Property> = None;
+    let mut x: Option<&Property> = None;
+    let mut y: Option<&Property> = None;
     for property in fragments.iter().flat_map(|fragment| &fragment.properties) {
         let slot = match property.name.name.as_str() {
             "location" => &mut location,
             "name" => &mut name,
+            "view" => &mut view,
+            "x" => &mut x,
+            "y" => &mut y,
             other => {
-                if other == "view"
-                    && let Ok(view) = resolve(&property.value, "view", Kind::View, names)
-                {
-                    views.use_name(view);
-                }
-                let mut diagnostic = Diagnostic::error(format!(
-                    "property `{other}` is not supported on managed objects yet"
-                ))
-                .with_span(property.name.span);
-                if other == "view" {
-                    diagnostic = diagnostic.with_note(format!(
-                        "objects are managed unless declared otherwise; a decorative object \
-                         that `show` displays is declared `unmanaged object {}`",
-                        object.name.name
-                    ));
-                }
-                diagnostics.push(diagnostic);
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "property `{other}` is not supported on managed objects yet"
+                    ))
+                    .with_span(property.name.span),
+                );
                 continue;
             }
         };
@@ -924,12 +937,90 @@ fn check_managed(
         }
         Some((_, start)) => start.map_err(|diagnostic| diagnostics.push(diagnostic)),
     };
-    Some(Managed {
+    let view_index = view
+        .map(|view| {
+            resolve(&view.value, "view", Kind::View, names)
+                .map(|name| views.use_name(name))
+                .map_err(|diagnostic| diagnostics.push(diagnostic))
+        })
+        .transpose();
+    let position = match (x, y) {
+        (Some(x), Some(y)) => match (coordinate(x), coordinate(y)) {
+            (Ok(x), Ok(y)) => Ok(Some(Position { x, y })),
+            (x, y) => {
+                diagnostics.extend(x.err().into_iter().chain(y.err()));
+                Err(())
+            }
+        },
+        (Some(given), None) | (None, Some(given)) => {
+            let missing = if x.is_some() { "y" } else { "x" };
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "object `{}` has `{}` but no `{missing}`",
+                    object.name.name, given.name.name
+                ))
+                .with_span(given.name.span)
+                .with_note("`x` and `y` give the object's position, and are set together"),
+            );
+            Err(())
+        }
+        (None, None) => Ok(None),
+    };
+    let mut ok = true;
+    if let (None, Some(given)) = (view, x.or(y)) {
+        diagnostics.push(
+            Diagnostic::error(format!(
+                "object `{}` has a position but no `view`",
+                object.name.name
+            ))
+            .with_span(given.name.span)
+            .with_note("only an object with a `view` is drawn, so only it has a position"),
+        );
+        ok = false;
+    }
+    if let (Some(view), None, None, Ok(Location::Room(index))) = (view, x, y, &start) {
+        let room = rooms
+            .iter()
+            .find_map(|(&name, room)| (room == index).then_some(name))
+            .expect("a room has a name");
+        diagnostics.push(
+            Diagnostic::error(format!(
+                "object `{}` has a `view` and starts in a room, but has no position",
+                object.name.name
+            ))
+            .with_span(view.name.span)
+            .with_note(format!(
+                "set `x` and `y` to give the position it is drawn at in `{room}`"
+            )),
+        );
+        ok = false;
+    }
+    let managed = Managed {
         name: object.name.name.clone(),
         span: object.name.span,
         inventory_name: inventory_name.ok()?,
         start: start.ok()?,
-    })
+        view: view_index.ok()?,
+        position: position.ok()?,
+    };
+    ok.then_some(managed)
+}
+
+/// The value of an `x` or `y` property: an integer literal.
+fn coordinate(property: &Property) -> Result<Coordinate, Diagnostic> {
+    match property.value {
+        Expr::Int {
+            ref digits, span, ..
+        } => Ok(Coordinate {
+            digits: digits.clone(),
+            span,
+        }),
+        ref other => Err(Diagnostic::error(format!(
+            "`{}` must be an integer literal",
+            property.name.name
+        ))
+        .with_span(other.span())),
+    }
 }
 
 /// Explains which objects can be carried.
@@ -1107,24 +1198,10 @@ fn check_ego<'a>(
         }
     }
 
-    let coordinate = |property: &Property, diagnostics: &mut Vec<Diagnostic>| match property.value {
-        Expr::Int {
-            ref digits, span, ..
-        } => Some(Coordinate {
-            digits: digits.clone(),
-            span,
-        }),
-        ref other => {
-            diagnostics.push(
-                Diagnostic::error(format!(
-                    "`{}` must be an integer literal",
-                    property.name.name
-                ))
-                .with_span(other.span())
-                .with_note(POSITION_NOTE),
-            );
-            None
-        }
+    let coordinate = |property: &Property, diagnostics: &mut Vec<Diagnostic>| {
+        coordinate(property)
+            .map_err(|diagnostic| diagnostics.push(diagnostic.with_note(POSITION_NOTE)))
+            .ok()
     };
     match (x, y) {
         (Some(x), Some(y)) => {
@@ -1546,15 +1623,13 @@ fn argument_count(
 }
 
 /// Resolves the receiver of a location method, `method`, to a managed
-/// object: its index in [`Game::managed`], if its declaration has no
-/// error, and whether it is portable. `None` if it is not one, which has
-/// been reported.
+/// object, or `None` if it is not one, which has been reported.
 fn managed_object(
     name: &Ident,
     method: &str,
     objects: &Objects,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Option<(Option<usize>, bool)> {
+) -> Option<ManagedClass> {
     match objects.names.get(name.name.as_str()) {
         Some(&(Kind::Object, _)) if name.name == "ego" => {
             let note = if method == "has" {
@@ -1578,7 +1653,7 @@ fn managed_object(
             None
         }
         Some(&(Kind::Object, declared)) => match objects.classes[name.name.as_str()] {
-            Class::Managed { index, portable } => Some((index, portable)),
+            Class::Managed(class) => Some(class),
             Class::Unmanaged(_) => {
                 diagnostics.push(
                     Diagnostic::error(if method == "has" {
@@ -1668,50 +1743,91 @@ fn location_argument(
 /// `OBJECT.remove()`.
 fn move_statement(
     call: &MethodCall,
-    objects: &Objects,
+    scope: &Scope,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Stmt> {
+    let objects = scope.objects();
     let method = call.method.name.as_str();
     let object = managed_object(&call.receiver, method, objects, diagnostics);
     let to = if method == "remove" {
         argument_count(call, &[0], "`remove` moves the object nowhere", diagnostics)
             .then_some(Location::Nowhere)
-    } else if call.args.len() == 3 {
-        diagnostics.push(
-            Diagnostic::error("moving an object to a position is not supported yet")
-                .with_span(call.span)
-                .with_note("managed objects cannot have a `view` yet, so they have no position"),
-        );
-        None
     } else if argument_count(
         call,
         &[1, 3],
         "the room to move the object to, or `ego` to give it to the player, and optionally \
-         its position",
+         its position in the room",
         diagnostics,
     ) {
         location_argument(call, objects, diagnostics)
     } else {
         None
     };
-    let (index, portable) = object?;
+    // The position's coordinates, checked like `show`'s.
+    let position = if method == "move_to" && call.args.len() == 3 {
+        let why = "`move_to` takes the column of the object's left edge and the row of its \
+                   bottom edge";
+        let x = scope.expect(&call.args[1], Type::Int, why, diagnostics);
+        let y = scope.expect(&call.args[2], Type::Int, why, diagnostics);
+        Some(x.zip(y))
+    } else {
+        None
+    };
+    let object = object?;
     let to = to?;
-    if to == Location::Ego && !portable {
-        let declared = objects.names[call.receiver.name.as_str()].1;
-        diagnostics.push(
+    let declared = objects.names[call.receiver.name.as_str()].1;
+    let name = &call.receiver.name;
+    let error = match (to, &position) {
+        (Location::Ego, _) if !object.portable => Some(
             Diagnostic::error(format!(
-                "object `{}` cannot be carried, as it has no `name`",
-                call.receiver.name
+                "object `{name}` cannot be carried, as it has no `name`"
             ))
             .with_span(call.args[0].span())
             .with_note_at(declared, "declared here")
             .with_note(PORTABLE_NOTE),
-        );
+        ),
+        (Location::Ego, Some(_)) => Some(
+            Diagnostic::error("only a move to a room can give a position")
+                .with_span(call.args[1].span().to(call.args[2].span()))
+                .with_note("a carried object is not drawn, so it has no position"),
+        ),
+        (Location::Room(_), Some(_)) if !object.view => Some(
+            Diagnostic::error(format!(
+                "object `{name}` has no `view`, so it cannot be given a position"
+            ))
+            .with_span(call.args[1].span().to(call.args[2].span()))
+            .with_note_at(declared, "declared here")
+            .with_note("only an object with a `view` is drawn, so only it has a position"),
+        ),
+        (Location::Room(_), None) if object.view && !object.positioned => Some(
+            Diagnostic::error(format!(
+                "object `{name}` may not have a position yet, so `move_to` needs one"
+            ))
+            .with_span(call.span)
+            .with_note_at(declared, "declared here")
+            .with_note(format!(
+                "`{name}` has a `view` but declares no `x` and `y`; give its position, as in \
+                 `{name}.move_to({}, X, Y);`",
+                match &call.args[0] {
+                    Expr::Name(room) => room.name.as_str(),
+                    _ => "ROOM",
+                }
+            )),
+        ),
+        _ => None,
+    };
+    if let Some(error) = error {
+        diagnostics.push(error);
         return None;
     }
+    let position = match position {
+        Some(position) => Some(position?),
+        None => None,
+    };
     Some(Stmt::Move {
-        object: index?,
+        object: object.index?,
         to,
+        position,
         span: call.span,
     })
 }
@@ -1788,7 +1904,7 @@ fn query(
         }
     };
     Some(game::Expr::IsIn {
-        object: object?.0?,
+        object: object?.index?,
         location: location?,
         span: call.span,
     })
@@ -1805,7 +1921,7 @@ fn method_statement(
     let method = call.method.name.as_str();
     match method {
         "show" => {}
-        "move_to" | "remove" => return move_statement(call, scope.objects(), diagnostics),
+        "move_to" | "remove" => return move_statement(call, scope, diagnostics),
         "is_in" | "is_nowhere" | "has" => {
             diagnostics.push(
                 Diagnostic::error(format!(
@@ -1848,7 +1964,7 @@ fn method_statement(
         }
         Some(&(Kind::Object, declared)) => match scope.objects().classes[receiver.name.as_str()] {
             Class::Unmanaged(index) => index,
-            Class::Managed { .. } => {
+            Class::Managed(_) => {
                 diagnostics.push(
                     Diagnostic::error("`show` can only be called on an unmanaged object")
                         .with_span(receiver.span)
@@ -3894,6 +4010,50 @@ mod tests {
         );
         // Errors in both properties are reported.
         assert_eq!(explained("object key { name = 1; location = 2; }").len(), 2);
+        // Positions.
+        let at = |objects: &str| {
+            let error = first(objects);
+            (error.0, error.1)
+        };
+        let pair = |message: &str, at: &str| (message.to_string(), at.to_string());
+        assert_eq!(
+            at("object boat { view = v; location = r; }"),
+            pair(
+                "object `boat` has a `view` and starts in a room, but has no position",
+                "view"
+            )
+        );
+        assert_eq!(
+            at("object boat { view = v; x = 1; }"),
+            pair("object `boat` has `x` but no `y`", "x")
+        );
+        assert_eq!(
+            at("object boat { view = v; y = 1; }"),
+            pair("object `boat` has `y` but no `x`", "y")
+        );
+        assert_eq!(
+            at("object boat { x = 1; y = 2; }"),
+            pair("object `boat` has a position but no `view`", "x")
+        );
+        assert_eq!(
+            at("object boat { view = v; x = r; y = 2; }"),
+            pair("`x` must be an integer literal", "r")
+        );
+        assert_eq!(
+            at("object boat { view = crab; }").0,
+            "`view` must name a view"
+        );
+        // A view without a position is fine while the object is nowhere or
+        // carried, and a position is fine wherever it starts.
+        for fine in [
+            "object boat { view = v; }",
+            "object boat { name = \"a boat\"; view = v; location = ego; }",
+            "object boat { view = v; x = 1; y = 2; }",
+            "object boat { view = v; location = r; x = 1; y = 2; }",
+        ] {
+            let text = format!("{EGO}room r {{}} view v {{ file = \"v.agv\"; }} {fine}");
+            assert!(check_text(&text).is_ok(), "{fine}");
+        }
     }
 
     /// The objects and rooms the location method tests use.
@@ -3901,7 +4061,10 @@ mod tests {
         view v { file = \"v.agv\"; } picture p { file = \"p.agp\"; }\n\
         object shell { name = \"a shell\"; location = s; }\n\
         object rock { location = r; }\n\
-        unmanaged object crab { view = v; }\n";
+        unmanaged object crab { view = v; }\n\
+        object lamp { view = v; }\n\
+        object boat { view = v; location = r; x = 10; y = 50; }\n\
+        object gem { name = \"a gem\"; view = v; x = 10; y = 50; }\n";
 
     #[test]
     fn location_methods() {
@@ -4049,10 +4212,31 @@ mod tests {
                 "`is_nowhere` takes 0 arguments but 1 was given",
                 "shell.is_nowhere(r)",
             ),
+            // Positions.
             (
                 "shell.move_to(r, 1, 2);",
-                "moving an object to a position is not supported yet",
-                "shell.move_to(r, 1, 2)",
+                "object `shell` has no `view`, so it cannot be given a position",
+                "1, 2",
+            ),
+            (
+                "lamp.move_to(r);",
+                "object `lamp` may not have a position yet, so `move_to` needs one",
+                "lamp.move_to(r)",
+            ),
+            (
+                "gem.move_to(ego, 1, 2);",
+                "only a move to a room can give a position",
+                "1, 2",
+            ),
+            (
+                "boat.move_to(r, 1, true);",
+                "expected an integer, found a boolean",
+                "true",
+            ),
+            (
+                "boat.move_to(r, 1);",
+                "`move_to` takes 1 or 3 arguments but 2 were given",
+                "boat.move_to(r, 1)",
             ),
             (
                 "rock.move_to(ego);",
@@ -4119,7 +4303,11 @@ mod tests {
         }
         // Moving a portable object to `ego` is fine; testing whether a
         // non-portable one is carried is too, though it never is.
-        let fine = "shell.move_to(ego); if ego.has(rock) || rock.is_in(ego) {}";
+        // A placed object can move with or without a new position, and
+        // one with a view that may have none, with one.
+        let fine = "shell.move_to(ego); if ego.has(rock) || rock.is_in(ego) {} \
+                    boat.move_to(s); boat.move_to(r, 1, 2 + 3); lamp.move_to(s, 4, 5); \
+                    gem.move_to(ego);";
         assert!(check_text(&format!("{PLACES}room r {{ on enter {{ {fine} }} }}")).is_ok());
         // The carry error says why.
         let text = format!("{PLACES}room r {{ on enter {{ rock.move_to(ego); }} }}");
@@ -4175,25 +4363,14 @@ mod tests {
                 ),
             ]
         );
-        // A managed object's properties come later. Its view is used, so
-        // that it is not also reported as unused.
+        // A managed object's `words` come later. Its view is used.
         assert_eq!(
             explained("object crab { view = v; words = \"crab\"; }"),
-            [
-                (
-                    "property `view` is not supported on managed objects yet".to_string(),
-                    "view".to_string(),
-                    owned(&[
-                        "objects are managed unless declared otherwise; a decorative \
-                             object that `show` displays is declared `unmanaged object crab`"
-                    ])
-                ),
-                (
-                    "property `words` is not supported on managed objects yet".to_string(),
-                    "words".to_string(),
-                    vec![]
-                ),
-            ]
+            [(
+                "property `words` is not supported on managed objects yet".to_string(),
+                "words".to_string(),
+                vec![]
+            )]
         );
     }
 

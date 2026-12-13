@@ -229,7 +229,20 @@ impl Folder {
                     span: text.span,
                 },
             },
-            Stmt::Quit { .. } | Stmt::Picture { .. } | Stmt::Move { .. } => stmt.clone(),
+            Stmt::Quit { .. } | Stmt::Picture { .. } => stmt.clone(),
+            Stmt::Move {
+                object,
+                to,
+                position,
+                span,
+            } => Stmt::Move {
+                object: *object,
+                to: *to,
+                position: position
+                    .as_ref()
+                    .map(|(x, y)| (self.coordinate(x, "move_to"), self.coordinate(y, "move_to"))),
+                span: *span,
+            },
             Stmt::Assign {
                 var,
                 op,
@@ -279,8 +292,8 @@ impl Folder {
             },
             Stmt::Show { object, x, y, span } => Stmt::Show {
                 object: *object,
-                x: self.coordinate(x),
-                y: self.coordinate(y),
+                x: self.coordinate(x, "show"),
+                y: self.coordinate(y, "show"),
                 span: *span,
             },
         }
@@ -311,7 +324,11 @@ impl Folder {
                 }
                 Stmt::Declare { value, .. } => self.draw_expr_uses(value),
                 Stmt::Block { body } => self.draw_uses(body),
-                Stmt::Show { x, y, .. } => {
+                Stmt::Show { x, y, .. }
+                | Stmt::Move {
+                    position: Some((x, y)),
+                    ..
+                } => {
                     self.draw_expr_uses(x);
                     self.draw_expr_uses(y);
                 }
@@ -362,16 +379,17 @@ impl Folder {
     }
 
     /// Folds a coordinate given to `show`, which must be known.
-    fn coordinate(&mut self, written: &Expr) -> Expr {
+    /// Folds a coordinate given to `method`, which must be known.
+    fn coordinate(&mut self, written: &Expr, method: &str) -> Expr {
         let errors = self.diagnostics.len();
         let value = self.expr(written);
         // An error in the expression, such as a value out of range, has
         // been reported, and leaves it unknown.
         if self.diagnostics.len() == errors && self.limits.known(&value).is_none() {
             self.diagnostics.push(
-                Diagnostic::error(
-                    "the position given to `show` must be known when the game is compiled",
-                )
+                Diagnostic::error(format!(
+                    "the position given to `{method}` must be known when the game is compiled"
+                ))
                 .with_span(written.span())
                 .with_note(
                     "use integer literals, `let` bindings with known values, and \

@@ -59,6 +59,12 @@ pub struct Managed {
     pub inventory_name: Option<Text>,
     /// Where it is when the game starts or restarts.
     pub start: Location,
+    /// Index into `views` of the view it is drawn with while it is in the
+    /// room the player is in, if it has one.
+    pub view: Option<usize>,
+    /// Its position when the game starts or restarts. An object with a view
+    /// that starts in a room has one; one without a view never does.
+    pub position: Option<Position>,
 }
 
 /// Where a managed object is.
@@ -325,12 +331,15 @@ pub enum Stmt {
         /// The whole call.
         span: Span,
     },
-    /// `OBJECT.move_to(ROOM)`, `OBJECT.move_to(ego)` or `OBJECT.remove()`:
-    /// moves a managed object, an index into [`Game::managed`]. Only a
-    /// portable object is moved to [`Location::Ego`].
+    /// `OBJECT.move_to(ROOM)`, `OBJECT.move_to(ROOM, X, Y)`,
+    /// `OBJECT.move_to(ego)` or `OBJECT.remove()`: moves a managed object,
+    /// an index into [`Game::managed`]. Only a portable object is moved to
+    /// [`Location::Ego`]. A move to a room may give an object with a view
+    /// a new position, two integers; without one, it keeps its position.
     Move {
         object: usize,
         to: Location,
+        position: Option<(Expr, Expr)>,
         /// The whole call.
         span: Span,
     },
