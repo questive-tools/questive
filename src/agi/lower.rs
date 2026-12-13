@@ -47,8 +47,8 @@
 //! A room logic runs its `on enter` handler when the interpreter's new room
 //! flag (f5) is set, which is during the first cycle in that room. Before
 //! the handler, it draws the room's picture, if it has one, or a black
-//! picture in a game where other rooms have one, `ego` has a view or a
-//! room shows an object, and
+//! picture in a game where other rooms have one, `ego` has a view, a room
+//! shows an object or a managed object with a view can be in a room, and
 //! `ego`, if it has a view, which `new.room` has removed. `ego` is moved to its starting
 //! position only at the start of the game; the interpreter then moves it
 //! with the arrow keys, animating it, and keeps it out of the places the
@@ -108,7 +108,9 @@ use std::collections::BTreeSet;
 
 use crate::diagnostic::Diagnostic;
 use crate::fold;
-use crate::game::{Direction, Expr, Game, Location, Position, Segment, Stmt, Text, Type};
+use crate::game::{
+    Coordinate, Direction, Expr, Game, Location, Position, Segment, Stmt, Text, Type,
+};
 use crate::source::Span;
 
 use super::code::{self, Code, PICTURE_VAR};
@@ -332,13 +334,31 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         );
         return Err(diagnostics);
     }
-    if let Some(extra) = game.objects.get(MAX_OBJECTS) {
+    // Unmanaged objects and managed objects with views are animated
+    // objects, numbered together in the order of their first declarations,
+    // which their spans' offsets follow, whichever file they are in.
+    let mut drawn: Vec<(Span, Drawn)> = game
+        .objects
+        .iter()
+        .enumerate()
+        .map(|(index, object)| (object.span, Drawn::Unmanaged(index)))
+        .chain(
+            game.managed
+                .iter()
+                .enumerate()
+                .filter(|(_, object)| object.view.is_some())
+                .map(|(index, object)| (object.span, Drawn::Managed(index))),
+        )
+        .collect();
+    drawn.sort_by_key(|(span, _)| span.start);
+    if let Some(&(span, _)) = drawn.get(MAX_OBJECTS) {
         diagnostics.push(
             Diagnostic::error("too many objects for AGI")
-                .with_span(extra.span)
+                .with_span(span)
                 .with_note(format!(
                     "Questive's AGI games have 16 animated objects, and `ego` is one of them, \
-                     so there can be at most {MAX_OBJECTS} other objects"
+                     so there can be at most {MAX_OBJECTS} other objects that are drawn: \
+                     unmanaged objects, and managed objects with a `view`"
                 ))
                 .with_note("this is a limit of the AGI backend, not of the language"),
         );
@@ -406,6 +426,8 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     let room_numbers = room_numbers(game);
     let start = room_numbers[game.start_room];
     let items = items(game, &room_numbers, &mut diagnostics);
+    let animated = animated(game, &folded, &drawn, &storage);
+    check_placed_positions(game, views, &mut diagnostics);
     let mut new_game = vec![
         Instr::Set(STARTED_FLAG),
         Instr::AssignN(SPEED_VAR, NORMAL_SPEED),
@@ -420,6 +442,16 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     ));
     if game.ego_view.is_some() {
         new_game.push(Instr::Set(PLACE_EGO_FLAG));
+    }
+    // Every object's declared position, which restarting also restores.
+    for (object, placed) in game.managed.iter().zip(&animated.placed) {
+        // A position out of range has been reported.
+        let value = |coordinate: &Coordinate| u8::try_from(coordinate.value()?).ok();
+        if let (Some(placed), Some(position)) = (placed, &object.position)
+            && let (Some(x), Some(y)) = (value(&position.x), value(&position.y))
+        {
+            new_game.extend([Instr::AssignN(placed.x, x), Instr::AssignN(placed.y, y)]);
+        }
     }
     let mut main_messages = Messages::default();
     Code::new(&storage, None, &mut main_messages, &mut diagnostics)
@@ -475,10 +507,10 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     // `new.room` leaves the picture buffer as it is, with the last room's
     // picture and `ego` drawn into it: Sierra's `NewRoom` forgets the
     // background `ego` was drawn over rather than restoring it. So if any
-    // room has a picture, `ego` is drawn or an object may be shown, the
-    // rooms without a picture draw a black one, which clears the buffer and
-    // lets objects be seen (see `show.pic` below). It comes after the
-    // imported pictures. At least one room has no imported picture, so it
+    // room has a picture, `ego` is drawn or an object may be shown or
+    // placed, the rooms without a picture draw a black one, which clears the
+    // buffer and lets objects be seen (see `show.pic` below). It comes after
+    // the imported pictures. At least one room has no imported picture, so it
     // has a number.
     let has_picture = |picture: bool| {
         game.rooms
@@ -505,8 +537,15 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             }
         }
     }
-    let needs_black = (!pictures.is_empty() || too_many.is_some() || ego.is_some() || shows)
-        && has_picture(false);
+    // A managed object with a view is drawn in every room it can be in.
+    let places = animated
+        .placed
+        .iter()
+        .flatten()
+        .any(|placed| placed.rooms.contains(&true));
+    let needs_black =
+        (!pictures.is_empty() || too_many.is_some() || ego.is_some() || shows || places)
+            && has_picture(false);
     let black = if needs_black {
         let number = u8::try_from(pictures.len()).ok();
         if number.is_some() {
@@ -551,7 +590,8 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         let shown = {
             let mut code = Code::new(&storage, Some(index), &mut messages, &mut diagnostics)
                 .with_pictures(&numbers)
-                .with_rooms(&room_numbers);
+                .with_rooms(&room_numbers)
+                .with_animated(&animated);
             // Each area the room is in is newly entered unless the previous
             // room was in it too. Every newly entered area initializes its
             // bindings, outermost first, and the room's `on draw` chooses
@@ -643,6 +683,27 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                 Instr::Draw(EGO),
             ]);
         }
+        // Every managed object that can be in the room is set up, so that
+        // moving it here draws it at once, and the ones here once `on draw`
+        // has run are drawn with `ego`, before the room is shown. `v0` is
+        // the room the player is in.
+        let placed_here: Vec<(usize, &code::Placed)> = animated
+            .placed
+            .iter()
+            .enumerate()
+            .filter_map(|(object, placed)| Some((object, placed.as_ref()?)))
+            .filter(|(_, placed)| placed.rooms[index])
+            .collect();
+        for &(object, placed) in &placed_here {
+            let view_index = game.managed[object]
+                .view
+                .expect("a placed object has a view");
+            on_enter.extend(set_up(placed.number, view_index, &view_numbers, views));
+            on_enter.push(Instr::If(
+                Cond::ObjInRoom(code::item(object), 0),
+                code::draw_placed(placed).to_vec(),
+            ));
+        }
         // The interpreter puts no object on the screen until `show.pic` has
         // shown the picture buffer (`picVisible` in Sierra's `PICTURE.C` and
         // `CMOBJSBR.ASM`). With `ego` drawn, or an object shown, every room
@@ -654,18 +715,13 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         // room's, is set up first, so that `show` only has to place it, and
         // showing it again keeps its phase.
         for &object in &shown {
-            let number = code::object_number(object);
-            let view_index = game.objects[object].view;
-            let view = view_numbers[view_index].expect("an object's view is used");
-            let cels = views[view_index].map_or(1, |view| view.loop_0_cels);
-            on_enter.extend([
-                Instr::AnimateObj(number),
-                Instr::LoadView(view),
-                Instr::SetView(number, view),
-                Instr::SetCel(number, number % cels),
-                Instr::IgnoreObjs(number),
-                Instr::IgnoreHorizon(number),
-            ]);
+            let number = animated.unmanaged[object];
+            on_enter.extend(set_up(
+                number,
+                game.objects[object].view,
+                &view_numbers,
+                views,
+            ));
         }
         on_enter.extend(handler);
 
@@ -676,6 +732,12 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         let mut view_set: BTreeSet<u8> = ego.iter().map(|&(view, _, _)| view).collect();
         view_set.extend(shown.iter().map(|&object| {
             view_numbers[game.objects[object].view].expect("an object's view is used")
+        }));
+        view_set.extend(placed_here.iter().map(|&(object, _)| {
+            let view = game.managed[object]
+                .view
+                .expect("a placed object has a view");
+            view_numbers[view].expect("an object's view is used")
         }));
         let entering: usize = chain
             .iter()
@@ -755,6 +817,144 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         })
     } else {
         Err(diagnostics)
+    }
+}
+
+/// An object other than `ego` that is drawn: an unmanaged object or a
+/// managed object with a view, by index.
+#[derive(Clone, Copy)]
+enum Drawn {
+    Unmanaged(usize),
+    Managed(usize),
+}
+
+/// Numbers the animated objects in `drawn`, in order from 1, and finds the
+/// rooms each managed object can be in: the room it starts in, and every
+/// room a statement moves it to.
+fn animated(
+    game: &Game,
+    folded: &fold::Folded,
+    drawn: &[(Span, Drawn)],
+    storage: &code::Storage,
+) -> code::Animated {
+    let mut rooms = vec![vec![false; game.rooms.len()]; game.managed.len()];
+    for (object, managed) in game.managed.iter().enumerate() {
+        if let Location::Room(room) = managed.start {
+            rooms[object][room] = true;
+        }
+    }
+    let handlers = folded
+        .rooms
+        .iter()
+        .flat_map(|room| [&room.on_draw, &room.on_enter])
+        .chain(
+            folded
+                .areas
+                .iter()
+                .flat_map(|area| [&area.on_enter, &area.on_exit]),
+        );
+    for stmts in handlers {
+        moves(stmts, &mut |object, room| rooms[object][room] = true);
+    }
+    let mut animated = code::Animated {
+        unmanaged: vec![0; game.objects.len()],
+        placed: game.managed.iter().map(|_| None).collect(),
+    };
+    for (number, &(_, object)) in (1..).zip(drawn) {
+        match object {
+            Drawn::Unmanaged(index) => animated.unmanaged[index] = number,
+            Drawn::Managed(index) => {
+                let (x, y) =
+                    storage.positions[index].expect("an object with a view has a position");
+                animated.placed[index] = Some(code::Placed {
+                    number,
+                    x,
+                    y,
+                    rooms: std::mem::take(&mut rooms[index]),
+                });
+            }
+        }
+    }
+    animated
+}
+
+/// Calls `found` with the object and room of every move to a room in
+/// `stmts`.
+fn moves(stmts: &[Stmt], found: &mut impl FnMut(usize, usize)) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Move {
+                object,
+                to: Location::Room(room),
+                ..
+            } => found(*object, *room),
+            Stmt::If {
+                branches,
+                otherwise,
+            } => {
+                for branch in branches {
+                    moves(&branch.body, found);
+                }
+                moves(otherwise, found);
+            }
+            Stmt::Block { body } => moves(body, found),
+            Stmt::Move { .. }
+            | Stmt::Print { .. }
+            | Stmt::Quit { .. }
+            | Stmt::Assign { .. }
+            | Stmt::Declare { .. }
+            | Stmt::Picture { .. }
+            | Stmt::Show { .. } => {}
+        }
+    }
+}
+
+/// Sets up animated object `number` to show view `view_index` as objects
+/// other than `ego` are: cycling through loop 0 from a cel chosen by its
+/// number, colliding with nothing, and allowed above the horizon.
+fn set_up(
+    number: u8,
+    view_index: usize,
+    view_numbers: &[Option<u8>],
+    views: &[Option<view::Checked>],
+) -> [Instr; 6] {
+    let view = view_numbers[view_index].expect("an object's view is used");
+    let cels = views[view_index].map_or(1, |view| view.loop_0_cels);
+    [
+        Instr::AnimateObj(number),
+        Instr::LoadView(view),
+        Instr::SetView(number, view),
+        Instr::SetCel(number, number % cels),
+        Instr::IgnoreObjs(number),
+        Instr::IgnoreHorizon(number),
+    ]
+}
+
+/// Checks the declared position of every managed object with a view
+/// against its view, as `show` positions are checked. Objects whose view
+/// is invalid, which has been reported, are skipped.
+fn check_placed_positions(
+    game: &Game,
+    views: &[Option<view::Checked>],
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    for object in &game.managed {
+        if let (Some(view), Some(position)) = (object.view, &object.position)
+            && let Some(view) = views[view]
+        {
+            let literal = |coordinate: &Coordinate| Expr::Int {
+                digits: coordinate.digits.clone(),
+                span: coordinate.span,
+            };
+            diagnostics.extend(object_position(
+                &object.name,
+                "`x`",
+                "`y`",
+                &literal(&position.x),
+                &literal(&position.y),
+                view.loop_0_size,
+            ));
+        }
     }
 }
 
@@ -1036,7 +1236,31 @@ fn check_shows(
             Stmt::Show { object, x, y, .. } => {
                 let object = &game.objects[*object];
                 if let Some(view) = views[object.view] {
-                    diagnostics.extend(show_position(&object.name, x, y, view.loop_0_size));
+                    diagnostics.extend(object_position(
+                        &object.name,
+                        "the column given to `show`",
+                        "the row given to `show`",
+                        x,
+                        y,
+                        view.loop_0_size,
+                    ));
+                }
+            }
+            Stmt::Move {
+                object,
+                position: Some((x, y)),
+                ..
+            } => {
+                let object = &game.managed[*object];
+                if let Some(view) = object.view.and_then(|view| views[view]) {
+                    diagnostics.extend(object_position(
+                        &object.name,
+                        "the column given to `move_to`",
+                        "the row given to `move_to`",
+                        x,
+                        y,
+                        view.loop_0_size,
+                    ));
                 }
             }
             Stmt::If {
@@ -1109,7 +1333,14 @@ fn has_show(stmts: &[Stmt]) -> bool {
 /// Checks that `name`, whose cels are up to `size` wide and high, is on the
 /// screen at the folded coordinates `x` and `y`. There is no horizon check:
 /// objects other than `ego` may be above it.
-fn show_position(name: &str, x: &Expr, y: &Expr, size: (u8, u8)) -> Vec<Diagnostic> {
+fn object_position(
+    name: &str,
+    column: &str,
+    row: &str,
+    x: &Expr,
+    y: &Expr,
+    size: (u8, u8),
+) -> Vec<Diagnostic> {
     let (width, height) = (u64::from(size.0), u64::from(size.1));
     let value = |expr: &Expr| match expr {
         Expr::Int { digits, .. } => digits.parse::<u64>().ok(),
@@ -1124,7 +1355,7 @@ fn show_position(name: &str, x: &Expr, y: &Expr, size: (u8, u8)) -> Vec<Diagnost
     let mut errors = Vec::new();
     if !value(x).is_some_and(|x| x <= max_x) {
         errors.push(
-            Diagnostic::error("the column given to `show` is out of range for AGI")
+            Diagnostic::error(format!("{column} is out of range for AGI"))
                 .with_span(x.span())
                 .with_label(format!("must be from 0 to {max_x}"))
                 .with_note(format!(
@@ -1137,7 +1368,7 @@ fn show_position(name: &str, x: &Expr, y: &Expr, size: (u8, u8)) -> Vec<Diagnost
     }
     if !value(y).is_some_and(|y| (min_y..=max_y).contains(&y)) {
         errors.push(
-            Diagnostic::error("the row given to `show` is out of range for AGI")
+            Diagnostic::error(format!("{row} is out of range for AGI"))
                 .with_span(y.span())
                 .with_label(format!("must be from {min_y} to {max_y}"))
                 .with_note(format!(
@@ -2858,6 +3089,125 @@ mod tests {
     }
 
     #[test]
+    fn placed_positions_are_checked_against_every_cel() {
+        let data = cels_view(&[(5, 2), (1, 4)]);
+        let errors = |declared: &str, moves: &str| -> Vec<(String, Option<String>)> {
+            let text = format!(
+                "object ego {{ location = r; }}\nview v {{ file = \"v.agv\"; }}\n\
+                 object o {{ view = v; {declared} }}\nroom r {{ on enter {{ {moves} }} }}"
+            );
+            match compile(&text, &[("v.agv", data.clone())]) {
+                Ok(_) => Vec::new(),
+                Err(errors) => errors.into_iter().map(|e| (e.message, e.label)).collect(),
+            }
+        };
+        let error = |message: &str, label: &str| (message.to_string(), Some(label.to_string()));
+        assert!(errors("x = 155; y = 3;", "o.move_to(r, 0, 167);").is_empty());
+        assert_eq!(
+            errors("x = 156; y = 2;", ""),
+            [
+                error("`x` is out of range for AGI", "must be from 0 to 155"),
+                error("`y` is out of range for AGI", "must be from 3 to 167"),
+            ]
+        );
+        assert_eq!(
+            errors("", "if false { o.move_to(r, 10, 168); }"),
+            [error(
+                "the row given to `move_to` is out of range for AGI",
+                "must be from 3 to 167"
+            )]
+        );
+        let unknown = errors("", "var $x = 1; o.move_to(r, $x, 10);");
+        assert_eq!(
+            unknown[0].0,
+            "the position given to `move_to` must be known when the game is compiled"
+        );
+    }
+
+    /// A game whose lamp and boat are drawn where they are: the gull is
+    /// animated object 1, the lamp 2 and the boat 3.
+    const PLACEMENT: &str = "object ego { location = beach; }\n\
+        view v { file = \"v.agv\"; }\n\
+        unmanaged object gull { view = v; }\n\
+        object lamp { name = \"a lamp\"; view = v; location = beach; x = 10; y = 50; }\n\
+        object boat { view = v; x = 30; y = 60; }\n\
+        object rock { location = cove; }\n\
+        var $visits = 0;\n\
+        room beach {\n\
+            east = cove;\n\
+            on enter {\n\
+                $visits += 1;\n\
+                gull.show(5, 20);\n\
+                if $visits == 2 { boat.move_to(beach, 40, 70); lamp.move_to(ego); }\n\
+            }\n\
+        }\n\
+        room cove {\n\
+            west = beach;\n\
+            on draw { if $visits == 2 { lamp.move_to(cove, 20, 80); } }\n\
+            on enter { if $visits == 1 { lamp.move_to(beach, 11, 51); boat.move_to(cove); } }\n\
+        }";
+
+    #[test]
+    fn a_placed_object_alone_gets_the_black_picture() {
+        use super::super::sim::{Event, Machine};
+        // No imported picture, no view for `ego` and no unmanaged object:
+        // only the lamp needs the black picture, shown after it is drawn,
+        // for it to be seen.
+        let text = "object ego { location = r; }\nview v { file = \"v.agv\"; }\n\
+                    object lamp { view = v; location = r; x = 10; y = 50; }\nroom r {}";
+        let resources = compile(text, &[("v.agv", DOT.to_vec())]).unwrap();
+        assert_eq!(resources.pictures, [BLACK_PICTURE.to_vec()]);
+        let mut game = Machine::with_items(resources.logics, &resources.items);
+        game.settle();
+        assert_eq!(
+            game.take(),
+            [Event::Picture(0), Event::Draw(1), Event::ShowPic]
+        );
+        assert!(game.objects[1].drawn);
+        // A managed object with a view that is never in a room needs none.
+        let text = text.replace("view = v; location = r; ", "view = v; ");
+        let resources = compile(&text, &[("v.agv", DOT.to_vec())]).unwrap();
+        assert!(resources.pictures.is_empty());
+    }
+
+    #[test]
+    fn placed_objects_are_drawn_where_they_are() {
+        use super::super::sim::Machine;
+        let (east, west) = (2, 4);
+        let resources = compile(PLACEMENT, &[("v.agv", DOT.to_vec())]).unwrap();
+        let mut game = Machine::with_items(resources.logics, &resources.items);
+        // Where the gull, lamp and boat are drawn, if they are.
+        let drawn = |game: &Machine| {
+            game.objects[1..4]
+                .iter()
+                .map(|object| object.drawn.then_some((object.x, object.y)))
+                .collect::<Vec<_>>()
+        };
+        game.settle();
+        assert_eq!(drawn(&game), [Some((5, 20)), Some((10, 50)), None]);
+        // In the cove, the lamp moves within the beach, unseen, and the
+        // boat appears where it was declared.
+        game.walk(east);
+        assert_eq!(drawn(&game), [None, None, Some((30, 60))]);
+        // Back on the beach, the lamp is drawn where it was moved, and then
+        // the boat arrives and the lamp is taken.
+        game.walk(west);
+        assert_eq!(game.items[1..3], [255, 1]);
+        assert_eq!(drawn(&game), [Some((5, 20)), None, Some((40, 70))]);
+        let saved = game.save();
+        // `on draw` moves the lamp to the cove before it is drawn there.
+        game.walk(east);
+        assert_eq!(drawn(&game), [None, Some((20, 80)), None]);
+        // Restarting puts every object back, and restoring returns them.
+        game.restart();
+        assert_eq!(drawn(&game), [Some((5, 20)), Some((10, 50)), None]);
+        game.restore(&saved);
+        assert_eq!(drawn(&game), [Some((5, 20)), None, Some((40, 70))]);
+        game.walk(east);
+        assert_eq!(drawn(&game), [None, Some((20, 80)), None]);
+    }
+
+    #[test]
     fn managed_objects_are_inventory_items() {
         // Rooms are numbered in the order of the area tree, so `s`, in the
         // area, is logic 2 and `t` logic 3.
@@ -3135,6 +3485,26 @@ mod tests {
             errors[0].notes[1].message,
             "this is a limit of the AGI backend, not of the language"
         );
+        // Managed objects with a view count too, in declaration order with
+        // the unmanaged ones; those without a view do not.
+        let objects: String = (0..15)
+            .map(|i| {
+                if i % 2 == 0 {
+                    format!("object m{i} {{ view = v; }}\nobject n{i} {{}}\n")
+                } else {
+                    format!("unmanaged object o{i} {{ view = v; }}\n")
+                }
+            })
+            .collect();
+        let mixed = format!(
+            "object ego {{ location = r; }}\nview v {{ file = \"v.agv\"; }}\n{objects}room r {{ }}"
+        );
+        assert!(compile(&mixed, &[("v.agv", DOT.to_vec())]).is_ok());
+        let mixed = mixed.replace("room r", "object last { view = v; }\nroom r");
+        let errors = compile(&mixed, &[("v.agv", DOT.to_vec())]).unwrap_err();
+        assert_eq!(errors[0].message, "too many objects for AGI");
+        let span = errors[0].span.unwrap();
+        assert_eq!(&mixed[span.start..span.end], "last");
         // Fifteen fit.
         let fifteen = text.replace("unmanaged object o15 { view = v; }\n", "");
         assert!(compile(&fifteen, &[("v.agv", DOT.to_vec())]).is_ok());

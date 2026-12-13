@@ -35,7 +35,7 @@ pub enum Event {
 }
 
 /// A saved game: the variables and flags, the script buffer, the key
-/// mappings and the inventory items' rooms.
+/// mappings, the inventory items' rooms and the animated objects.
 #[derive(Clone)]
 pub struct Saved {
     vars: [u8; 256],
@@ -43,6 +43,22 @@ pub struct Saved {
     script: Vec<Entry>,
     keys: Vec<[u8; 3]>,
     items: Vec<u8>,
+    objects: [Object; OBJECTS],
+}
+
+/// The animated objects a Questive game has.
+const OBJECTS: usize = 16;
+
+/// What the tests need of an animated object.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Object {
+    /// Its position: the column of its left edge and the row of its bottom
+    /// edge.
+    pub x: u8,
+    pub y: u8,
+    /// Whether it is drawn. Drawing it again, or erasing it when it is not
+    /// drawn, does nothing (`DrawObj` and `Erase` in Sierra's `DRAW.C`).
+    pub drawn: bool,
 }
 
 /// An entry in the script buffer.
@@ -78,6 +94,10 @@ pub struct Machine {
     pub items: Vec<u8>,
     /// The items' rooms in the `OBJECT` file, which restarting reloads.
     start_items: Vec<u8>,
+    /// The animated objects, by number. The interpreter finds a free
+    /// position for an object it draws; the tests' objects never collide,
+    /// so it is the one they were given.
+    pub objects: [Object; OBJECTS],
 }
 
 /// Set during the first cycle in a room.
@@ -108,6 +128,7 @@ impl Machine {
             keys: Vec::new(),
             items: vec![0],
             start_items: vec![0],
+            objects: Default::default(),
         }
     }
 
@@ -169,18 +190,21 @@ impl Machine {
             script: self.script.clone(),
             keys: self.keys.clone(),
             items: self.items.clone(),
+            objects: self.objects,
         }
     }
 
     /// Restores `saved`, then runs a cycle, as the interpreter does.
     /// Restoring draws the pictures the saved script buffer drew, in order,
-    /// and then shows the picture buffer once.
+    /// and then shows the picture buffer once, with the objects that were
+    /// drawn (`RESTORE.C`).
     pub fn restore(&mut self, saved: &Saved) {
         self.vars = saved.vars;
         self.flags = saved.flags;
         self.script = saved.script.clone();
         self.keys = saved.keys.clone();
         self.items = saved.items.clone();
+        self.objects = saved.objects;
         for entry in &self.script {
             if let Entry::DrawPic(picture) = entry {
                 self.events.push(Event::Picture(*picture));
@@ -316,6 +340,10 @@ impl Machine {
                     self.vars[EGO_EDGE] = 0;
                     self.flags[NEW_ROOM] = true;
                     self.script.clear();
+                    // `NewRoom` takes every object off the screen.
+                    for object in &mut self.objects {
+                        object.drawn = false;
+                    }
                     self.record(Entry::LoadLogic(arg(0)));
                     return Some(Stop::NewRoom);
                 }
@@ -349,7 +377,29 @@ impl Machine {
                 }
                 0x23 => {
                     self.events.push(Event::Draw(arg(0)));
+                    self.object(arg(0)).drawn = true;
                     2
+                }
+                0x24 => {
+                    self.object(arg(0)).drawn = false;
+                    2
+                }
+                0x25 | 0x26 => {
+                    let (x, y) = if op == 0x25 {
+                        (arg(1), arg(2))
+                    } else {
+                        (self.vars[var(1)], self.vars[var(2)])
+                    };
+                    let object = self.object(arg(0));
+                    assert!(!object.drawn, "positioning a drawn object");
+                    (object.x, object.y) = (x, y);
+                    4
+                }
+                0x27 => {
+                    let object = *self.object(arg(0));
+                    self.vars[var(1)] = object.x;
+                    self.vars[var(2)] = object.y;
+                    4
                 }
                 0x65 => {
                     let text = self.format(&messages[usize::from(arg(0)) - 1]);
@@ -380,10 +430,9 @@ impl Machine {
                 0x86 => return Some(Stop::Quit),
                 // Graphics, keys, saving and restoring, which the tests do
                 // themselves.
-                0x21 | 0x24 | 0x3D | 0x43 | 0x46 | 0x47 => 2,
+                0x21 | 0x3D | 0x43 | 0x46 | 0x47 => 2,
                 0x7D | 0x7E | 0x80 => 1,
                 0x29 | 0x2F => 3,
-                0x25 | 0x27 => 4,
                 0xFF => {
                     let (holds, end) = self.condition(code, pc + 1);
                     let len = usize::from(u16::from_le_bytes([code[end], code[end + 1]]));
@@ -398,6 +447,10 @@ impl Machine {
             pc += size;
         }
         None
+    }
+
+    fn object(&mut self, object: u8) -> &mut Object {
+        &mut self.objects[usize::from(object)]
     }
 
     /// Checks an item number, which the interpreter stops the game for

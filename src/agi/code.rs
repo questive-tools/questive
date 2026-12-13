@@ -126,9 +126,46 @@ impl Default for Pools {
     }
 }
 
+/// The AGI animated objects other than `ego`, numbered from 1 in the order
+/// of the objects' first declarations, unmanaged and managed together.
+#[derive(Debug, Default)]
+pub struct Animated {
+    /// The number of each unmanaged object, by index into the game's
+    /// objects.
+    pub unmanaged: Vec<u8>,
+    /// For each managed object, by index into the game's managed objects,
+    /// how it is drawn, if it has a view.
+    pub placed: Vec<Option<Placed>>,
+}
+
+/// How a managed object with a view is drawn.
+#[derive(Debug)]
+pub struct Placed {
+    /// Its animated object.
+    pub number: u8,
+    /// The variables holding its column and row.
+    pub x: u8,
+    pub y: u8,
+    /// Whether it can ever be in each room, by index into the game's rooms:
+    /// the room it starts in, and those it is moved to. A room sets up the
+    /// objects that can be in it when it is entered, and only they are
+    /// drawn or erased there.
+    pub rooms: Vec<bool>,
+}
+
+/// No animated objects, for code that shows and places none.
+static NO_ANIMATED: Animated = Animated {
+    unmanaged: Vec::new(),
+    placed: Vec::new(),
+};
+
 /// Where every binding is kept.
 #[derive(Debug)]
 pub struct Storage {
+    /// The variables holding each managed object's position, if it has a
+    /// view, by index into the game's managed objects. They come before
+    /// every binding.
+    pub positions: Vec<Option<(u8, u8)>>,
     /// For each global binding; `None` for a `let` with a known value.
     globals: Vec<Option<Slot>>,
     /// What is free after the global bindings, for temporaries in the main
@@ -152,6 +189,16 @@ pub struct Storage {
 pub fn allocate(game: &Game, folded: &Folded) -> Result<Storage, Vec<Diagnostic>> {
     let mut diagnostics = Vec::new();
     let mut pools = Pools::default();
+    let positions = game
+        .managed
+        .iter()
+        .map(|object| {
+            object.view.map(|_| {
+                let mut take = || pools.vars.take().expect("15 objects' positions fit");
+                (take(), take())
+            })
+        })
+        .collect();
     let globals = slots(&folded.globals, &mut pools, &mut diagnostics);
     let after_globals = pools;
     // An area with no rooms is never entered, so its bindings never live.
@@ -185,6 +232,7 @@ pub fn allocate(game: &Game, folded: &Folded) -> Result<Storage, Vec<Diagnostic>
         .collect();
     if diagnostics.is_empty() {
         Ok(Storage {
+            positions,
             globals,
             after_globals,
             areas,
@@ -291,6 +339,8 @@ pub struct Code<'a> {
     pictures: &'a [Option<u8>],
     /// The logic number of each of the game's rooms.
     rooms: &'a [u8],
+    /// The animated objects showing the game's objects.
+    animated: &'a Animated,
     /// Whether the code is a room's `on draw`, where assigning `picture`
     /// only chooses the picture the room will be shown with.
     drawing: bool,
@@ -329,6 +379,7 @@ impl<'a> Code<'a> {
             shown: BTreeSet::new(),
             pictures: &[],
             rooms: &[],
+            animated: &NO_ANIMATED,
             drawing: false,
             out_of_storage: false,
             messages,
@@ -346,6 +397,12 @@ impl<'a> Code<'a> {
     /// testing where they are.
     pub fn with_rooms(mut self, rooms: &'a [u8]) -> Self {
         self.rooms = rooms;
+        self
+    }
+
+    /// Gives the animated objects showing the game's objects.
+    pub fn with_animated(mut self, animated: &'a Animated) -> Self {
+        self.animated = animated;
         self
     }
 
@@ -469,24 +526,12 @@ impl<'a> Code<'a> {
     fn stmt(&mut self, stmt: &Stmt, out: &mut Vec<Instr>) {
         match stmt {
             Stmt::Print { text } => self.print(text, out),
-            Stmt::Move { object, to, span } => {
-                let item = item(*object);
-                match to {
-                    Location::Ego => out.push(Instr::Get(item)),
-                    Location::Nowhere => out.push(Instr::Drop(item)),
-                    Location::Room(_) => {
-                        let room = self.item_room(*to);
-                        self.statement(
-                            |code, out| {
-                                let temp = code.temp_var(*span)?;
-                                out.extend([Instr::AssignN(temp, room), Instr::Put(item, temp)]);
-                                Some(())
-                            },
-                            out,
-                        );
-                    }
-                }
-            }
+            Stmt::Move {
+                object,
+                to,
+                position,
+                span,
+            } => self.move_object(*object, *to, position.as_ref(), *span, out),
             Stmt::Quit { .. } => out.push(Instr::Quit(1)),
             Stmt::Picture { picture, .. } => {
                 let number = self.pictures[*picture].expect("an assigned picture is used");
@@ -523,7 +568,7 @@ impl<'a> Code<'a> {
             Stmt::Show { object, x, y, .. } => {
                 // `position` needs the object not to be drawn, and `erase`
                 // and `draw` leave its cel alone, so it keeps its phase.
-                let number = object_number(*object);
+                let number = self.animated.unmanaged[*object];
                 self.shown.insert(*object);
                 out.extend([
                     Instr::Erase(number),
@@ -531,6 +576,56 @@ impl<'a> Code<'a> {
                     Instr::Draw(number),
                 ]);
             }
+        }
+    }
+
+    /// Moves a managed object, and gives it `position`, if any. Outside
+    /// `on draw`, an object that can be in this logic's room is drawn at
+    /// once if it moves into it or within it, and erased if it moves out:
+    /// the room is the one the player is in whenever its logic runs. `on
+    /// draw` only changes where the object is, as the room is drawn after it.
+    fn move_object(
+        &mut self,
+        object: usize,
+        to: Location,
+        position: Option<&(Expr, Expr)>,
+        span: Span,
+        out: &mut Vec<Instr>,
+    ) {
+        let item = item(object);
+        match to {
+            Location::Ego => out.push(Instr::Get(item)),
+            Location::Nowhere => out.push(Instr::Drop(item)),
+            Location::Room(_) => {
+                let room = self.item_room(to);
+                self.statement(
+                    |code, out| {
+                        let temp = code.temp_var(span)?;
+                        out.extend([Instr::AssignN(temp, room), Instr::Put(item, temp)]);
+                        Some(())
+                    },
+                    out,
+                );
+            }
+        }
+        let Some(placed) = self.animated.placed.get(object).and_then(Option::as_ref) else {
+            return;
+        };
+        if let Some((x, y)) = position {
+            out.extend([
+                Instr::AssignN(placed.x, coordinate(x)),
+                Instr::AssignN(placed.y, coordinate(y)),
+            ]);
+        }
+        let Some(here) = self.room else { return };
+        if self.drawing || !placed.rooms[here] {
+            return;
+        }
+        // `position.v` needs the object not to be drawn; `get.posn` records
+        // where the interpreter drew it, which may be nearby.
+        out.push(Instr::Erase(placed.number));
+        if to == Location::Room(here) {
+            out.extend(draw_placed(placed));
         }
     }
 
@@ -1079,14 +1174,18 @@ impl<'a> Code<'a> {
 
 /// The inventory item of the game's managed object `index`: they follow
 /// the placeholder item 0 in declaration order.
-fn item(index: usize) -> u8 {
+pub fn item(index: usize) -> u8 {
     u8::try_from(index + 1).expect("item count checked")
 }
 
-/// The AGI animated object showing the game's object `index`: `ego` is
-/// object 0, and the others follow in declaration order.
-pub fn object_number(index: usize) -> u8 {
-    u8::try_from(index + 1).expect("object count checked")
+/// Draws a managed object at the position in its variables, which must
+/// not be drawn, and records where the interpreter drew it.
+pub fn draw_placed(placed: &Placed) -> [Instr; 3] {
+    [
+        Instr::PositionV(placed.number, placed.x, placed.y),
+        Instr::Draw(placed.number),
+        Instr::GetPosn(placed.number, placed.x, placed.y),
+    ]
 }
 
 /// A coordinate given to `show`, which folding has made a literal, and
