@@ -21,8 +21,8 @@ use crate::ast::{
 };
 use crate::diagnostic::Diagnostic;
 use crate::game::{
-    Area, Branch, Coordinate, Direction, Exit, Game, Object, Position, Resource, Room, Segment,
-    Stmt, Text, Type,
+    Area, Branch, Coordinate, Direction, Exit, Game, Location, Managed, Object, Position, Resource,
+    Room, Segment, Stmt, Text, Type,
 };
 use crate::source::Span;
 use scope::Scope;
@@ -319,6 +319,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
     }
     let mut ego = None;
     let mut objects = Vec::new();
+    let mut managed = Vec::new();
     let mut object_index = HashMap::new();
     for fragments in &object_decls {
         let name = fragments[0].name.name.as_str();
@@ -332,7 +333,16 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
             }
             ego = Some(fragments.as_slice());
         } else if classify(fragments, &mut diagnostics) {
-            check_managed(fragments, &names, &mut views, &mut diagnostics);
+            let checked = check_managed(
+                fragments,
+                &names,
+                &tree.room_index,
+                &mut views,
+                &mut diagnostics,
+            );
+            if let Some(checked) = checked {
+                managed.push(checked);
+            }
             object_index.insert(name, Class::Managed);
         } else {
             let checked = check_object(fragments, &names, &mut views, &mut diagnostics);
@@ -627,6 +637,7 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
             ego_position: ego.position,
             globals,
             objects,
+            managed,
         }),
         diagnostics,
     )
@@ -816,34 +827,126 @@ fn classify(fragments: &[&ObjectDecl], diagnostics: &mut Vec<Diagnostic>) -> boo
 /// The properties only a managed object can have.
 const MANAGED_PROPERTIES: &[&str] = &["location", "name", "words", "x", "y"];
 
-/// Checks a managed object, given its fragments. Its properties are not
-/// supported yet. A view it names is marked as used, so that it is not also
-/// reported as unused.
+/// Checks a managed object, given its fragments: its starting `location`,
+/// a room or `ego`, and its inventory `name`. Its other properties are not
+/// supported yet; a view one names is marked as used, so that it is not
+/// also reported as unused.
 fn check_managed(
     fragments: &[&ObjectDecl],
     names: &Names,
+    rooms: &HashMap<&str, usize>,
     views: &mut Resources,
     diagnostics: &mut Vec<Diagnostic>,
-) {
-    let name = &fragments[0].name.name;
+) -> Option<Managed> {
+    let object = fragments[0];
+    let mut location: Option<&Property> = None;
+    let mut name: Option<&Property> = None;
     for property in fragments.iter().flat_map(|fragment| &fragment.properties) {
-        if property.name.name == "view"
-            && let Ok(view) = resolve(&property.value, "view", Kind::View, names)
-        {
-            views.use_name(view);
+        let slot = match property.name.name.as_str() {
+            "location" => &mut location,
+            "name" => &mut name,
+            other => {
+                if other == "view"
+                    && let Ok(view) = resolve(&property.value, "view", Kind::View, names)
+                {
+                    views.use_name(view);
+                }
+                let mut diagnostic = Diagnostic::error(format!(
+                    "property `{other}` is not supported on managed objects yet"
+                ))
+                .with_span(property.name.span);
+                if other == "view" {
+                    diagnostic = diagnostic.with_note(format!(
+                        "objects are managed unless declared otherwise; a decorative object \
+                         that `show` displays is declared `unmanaged object {}`",
+                        object.name.name
+                    ));
+                }
+                diagnostics.push(diagnostic);
+                continue;
+            }
+        };
+        match slot {
+            Some(first) => diagnostics.push(repeated(property, first)),
+            None => *slot = Some(property),
         }
-        let mut diagnostic = Diagnostic::error(format!(
-            "property `{}` is not supported on managed objects yet",
-            property.name.name
-        ))
-        .with_span(property.name.span);
-        if property.name.name == "view" {
-            diagnostic = diagnostic.with_note(format!(
-                "objects are managed unless declared otherwise; a decorative object that \
-                 `show` displays is declared `unmanaged object {name}`"
-            ));
+    }
+
+    let inventory_name = name
+        .map(inventory_name)
+        .transpose()
+        .map_err(|diagnostic| diagnostics.push(diagnostic));
+    let start = match location
+        .map(|location| (location, starting_location(&location.value, names, rooms)))
+    {
+        None => Ok(Location::Nowhere),
+        Some((location, Ok(Location::Ego))) if name.is_none() => {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "object `{}` starts carried, but has no `name`",
+                    object.name.name
+                ))
+                .with_span(location.value.span())
+                .with_note(PORTABLE_NOTE),
+            );
+            Err(())
         }
-        diagnostics.push(diagnostic);
+        Some((_, start)) => start.map_err(|diagnostic| diagnostics.push(diagnostic)),
+    };
+    Some(Managed {
+        name: object.name.name.clone(),
+        span: object.name.span,
+        inventory_name: inventory_name.ok()?,
+        start: start.ok()?,
+    })
+}
+
+/// Explains which objects can be carried.
+const PORTABLE_NOTE: &str =
+    "only an object with a `name`, the name the inventory shows, can be carried";
+
+/// The text of an object's `name` property: a string literal without
+/// interpolations.
+fn inventory_name(property: &Property) -> Result<Text, Diagnostic> {
+    match &property.value {
+        Expr::Str { parts, span } => parts
+            .iter()
+            .map(|part| match part {
+                StrPart::Text(written) => Ok(Segment::Written(written.clone())),
+                StrPart::Var(name) => Err(Diagnostic::error(
+                    "an object's `name` cannot interpolate a binding",
+                )
+                .with_span(name.span)
+                .with_note("the name the inventory shows is fixed when the game is compiled")
+                .with_note("write `\\$` for a dollar sign")),
+            })
+            .collect::<Result<_, _>>()
+            .map(|segments| Text {
+                segments,
+                span: *span,
+            }),
+        other => Err(Diagnostic::error("`name` must be a string literal")
+            .with_span(other.span())
+            .with_note("it is the name the inventory shows, such as `name = \"a seashell\";`")),
+    }
+}
+
+/// The value of a managed object's `location` property: a room, or `ego`.
+fn starting_location(
+    value: &Expr,
+    names: &Names,
+    rooms: &HashMap<&str, usize>,
+) -> Result<Location, Diagnostic> {
+    match value {
+        Expr::Name(name) if name.name == "ego" => Ok(Location::Ego),
+        _ => resolve(value, "location", Kind::Room, names)
+            .map(|room| Location::Room(rooms[room]))
+            .map_err(|diagnostic| {
+                diagnostic.with_note(
+                    "an object's `location` names the room it starts in, or `ego` if it \
+                     starts carried; without one, it starts nowhere",
+                )
+            }),
     }
 }
 
@@ -3345,6 +3448,117 @@ mod tests {
     }
 
     #[test]
+    fn managed_object_locations_and_names() {
+        use crate::game::{Location, Managed};
+        let text = "object ego { location = r; } room r {} room s {}\n\
+                    object shell { name = \"a shell\"; location = s; }\n\
+                    object candle { location = ego; }\n\
+                    object rock { location = r; }\n\
+                    object ghost {}\n\
+                    object candle { name = \"a candle\"; }";
+        let game = check_text(text).unwrap();
+        let summary: Vec<(&str, Option<String>, Location)> = game
+            .managed
+            .iter()
+            .map(
+                |Managed {
+                     name,
+                     inventory_name,
+                     start,
+                     ..
+                 }| {
+                    (
+                        name.as_str(),
+                        inventory_name.as_ref().and_then(Text::written),
+                        *start,
+                    )
+                },
+            )
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("shell", Some("a shell".to_string()), Location::Room(1)),
+                ("candle", Some("a candle".to_string()), Location::Ego),
+                ("rock", None, Location::Room(0)),
+                ("ghost", None, Location::Nowhere),
+            ]
+        );
+        let name = game.managed[0].inventory_name.as_ref().unwrap();
+        assert_eq!(&text[name.span.start..name.span.end], "\"a shell\"");
+        assert!(game.objects.is_empty());
+    }
+
+    #[test]
+    fn managed_object_errors() {
+        let explained = |objects: &str| {
+            explain(&format!(
+                "{EGO}room r {{}} view v {{ file = \"v.agv\"; }} unmanaged object crab {{ view = v; }} {objects}"
+            ))
+            .into_iter()
+            .map(|(message, at, notes)| (message, at.to_string(), notes))
+            .collect::<Vec<_>>()
+        };
+        let location_note = "an object's `location` names the room it starts in, or `ego` if it \
+                             starts carried; without one, it starts nowhere";
+        let first = |objects: &str| {
+            let mut errors = explained(objects);
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            errors.remove(0)
+        };
+        let error = first("object key { location = v; }");
+        assert_eq!(
+            (error.0.as_str(), error.1.as_str()),
+            ("`location` must name a room", "v")
+        );
+        assert_eq!(error.2, ["declared here", location_note]);
+        for (value, at) in [("crab", "crab"), ("\"r\"", "\"r\""), ("3", "3")] {
+            let error = first(&format!("object key {{ location = {value}; }}"));
+            assert_eq!(
+                (error.0.as_str(), error.1.as_str()),
+                ("`location` must name a room", at)
+            );
+            assert_eq!(error.2.last().unwrap(), location_note);
+        }
+        let error = first("object key { location = nowhere; }");
+        assert_eq!(error.0, "cannot find room `nowhere`");
+        assert_eq!(
+            first("object key { location = ego; }"),
+            (
+                "object `key` starts carried, but has no `name`".to_string(),
+                "ego".to_string(),
+                vec![
+                    "only an object with a `name`, the name the inventory shows, can be carried"
+                        .to_string()
+                ]
+            )
+        );
+        assert_eq!(
+            first("object key { name = 3; }").0,
+            "`name` must be a string literal"
+        );
+        assert_eq!(
+            first("object key { name = key; }").0,
+            "`name` must be a string literal"
+        );
+        let error = first("let $n = 1; object key { name = \"key $n\"; }");
+        assert_eq!(
+            (error.0.as_str(), error.1.as_str()),
+            ("an object's `name` cannot interpolate a binding", "$n")
+        );
+        assert_eq!(
+            first("object key { name = \"a\"; } object key { name = \"b\"; }"),
+            (
+                "`name` is set more than once".to_string(),
+                "name".to_string(),
+                vec!["first set here".to_string()]
+            )
+        );
+        // Errors in both properties are reported.
+        assert_eq!(explained("object key { name = 1; location = 2; }").len(), 2);
+    }
+
+    #[test]
     fn object_classification_errors() {
         let explained = |objects: &str| {
             explain(&format!(
@@ -3390,7 +3604,7 @@ mod tests {
         // A managed object's properties come later. Its view is used, so
         // that it is not also reported as unused.
         assert_eq!(
-            explained("object crab { view = v; location = r; }"),
+            explained("object crab { view = v; words = \"crab\"; }"),
             [
                 (
                     "property `view` is not supported on managed objects yet".to_string(),
@@ -3401,8 +3615,8 @@ mod tests {
                     ])
                 ),
                 (
-                    "property `location` is not supported on managed objects yet".to_string(),
-                    "location".to_string(),
+                    "property `words` is not supported on managed objects yet".to_string(),
+                    "words".to_string(),
                     vec![]
                 ),
             ]

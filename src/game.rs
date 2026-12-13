@@ -32,19 +32,44 @@ pub struct Game {
     /// Game-global bindings, in declaration order, which is the order they
     /// are initialized in when the game starts or restarts.
     pub globals: Vec<Binding>,
-    /// The objects other than `ego`, in the order of their first
-    /// declarations.
+    /// The unmanaged objects, in the order of their first declarations.
     pub objects: Vec<Object>,
+    /// The managed objects, in the order of their first declarations.
+    pub managed: Vec<Managed>,
 }
 
-/// An object other than `ego`. For now, such an object is decorative: it
-/// has a view, and handlers can show it, animated, until the room is left.
+/// An unmanaged object: decoration, with a view, that handlers can show,
+/// animated, until the room is left.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Object {
     pub name: String,
     pub span: Span,
     /// Index into `views` of the view showing it.
     pub view: usize,
+}
+
+/// A managed object: one with a location, which may be portable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Managed {
+    pub name: String,
+    pub span: Span,
+    /// The name the inventory shows, from its `name` property, which has no
+    /// interpolations. Only an object with one is portable: it can be
+    /// carried.
+    pub inventory_name: Option<Text>,
+    /// Where it is when the game starts or restarts.
+    pub start: Location,
+}
+
+/// Where a managed object is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Location {
+    /// In a room, an index into [`Game::rooms`].
+    Room(usize),
+    /// Carried by `ego`.
+    Ego,
+    /// Out of play.
+    Nowhere,
 }
 
 /// A position in the target's coordinates. Its meaning and range are the
