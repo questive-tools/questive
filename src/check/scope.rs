@@ -261,6 +261,12 @@ impl<'a> Scope<'a> {
         self.enter(chain);
     }
 
+    /// Starts checking the handlers of an object, which see only the
+    /// global bindings.
+    pub fn enter_object(&mut self) {
+        self.enter_area(Vec::new());
+    }
+
     fn enter(&mut self, chain: Vec<usize>) {
         self.chain = chain;
         self.locals.clear();

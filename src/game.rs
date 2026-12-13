@@ -68,6 +68,14 @@ pub struct Managed {
     /// The nouns the player can type for it, from its `words` property, in
     /// order. No two objects share one.
     pub words: Vec<Word>,
+    /// The statements of its `on take` handlers, which replace the default
+    /// action of `take`, or `None` if it has none.
+    pub on_take: Option<Vec<Stmt>>,
+    /// The statements of its `on drop` handlers, or `None`.
+    pub on_drop: Option<Vec<Stmt>>,
+    /// The bindings declared in its handlers and their blocks, in
+    /// declaration order.
+    pub locals: Vec<Local>,
 }
 
 /// A word the player can type: ASCII letters and digits, starting with a
@@ -363,6 +371,10 @@ pub enum Stmt {
         /// The whole call.
         span: Span,
     },
+    /// `default()`, in an object's `on take` or `on drop`: runs the
+    /// command's default action, unless one has run already for this
+    /// command.
+    Default { span: Span },
     /// `OBJECT.move_to(ROOM)`, `OBJECT.move_to(ROOM, X, Y)`,
     /// `OBJECT.move_to(ego)` or `OBJECT.remove()`: moves a managed object,
     /// an index into [`Game::managed`]. Only a portable object is moved to

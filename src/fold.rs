@@ -36,6 +36,17 @@ pub struct Folded {
     pub areas: Vec<FoldedArea>,
     /// For each room, in the same order.
     pub rooms: Vec<FoldedRoom>,
+    /// For each managed object, in the same order.
+    pub managed: Vec<FoldedManaged>,
+}
+
+/// A managed object's handlers, folded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoldedManaged {
+    pub on_take: Option<Vec<Stmt>>,
+    pub on_drop: Option<Vec<Stmt>>,
+    /// The object's local bindings, unchanged.
+    pub locals: Vec<Local>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,11 +151,28 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
             }
         })
         .collect();
+    // An object's handlers run in any room, and see only the global
+    // bindings.
+    folder.room.clear();
+    folder.room_bindings.clear();
+    let managed = game
+        .managed
+        .iter()
+        .map(|object| {
+            folder.enter(&object.locals);
+            FoldedManaged {
+                on_take: object.on_take.as_deref().map(|stmts| folder.stmts(stmts)),
+                on_drop: object.on_drop.as_deref().map(|stmts| folder.stmts(stmts)),
+                locals: object.locals.clone(),
+            }
+        })
+        .collect();
     if folder.diagnostics.is_empty() {
         Ok(Folded {
             globals,
             areas,
             rooms,
+            managed,
         })
     } else {
         Err(folder.diagnostics)
@@ -229,7 +257,7 @@ impl Folder {
                     span: text.span,
                 },
             },
-            Stmt::Quit { .. } | Stmt::Picture { .. } => stmt.clone(),
+            Stmt::Quit { .. } | Stmt::Picture { .. } | Stmt::Default { .. } => stmt.clone(),
             Stmt::Move {
                 object,
                 to,
@@ -335,6 +363,7 @@ impl Folder {
                 Stmt::Print { .. }
                 | Stmt::Quit { .. }
                 | Stmt::Picture { .. }
+                | Stmt::Default { .. }
                 | Stmt::Move { .. } => {}
             }
         }

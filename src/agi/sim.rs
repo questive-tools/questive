@@ -65,6 +65,9 @@ pub struct Object {
     /// The cel `set.cel` last gave it. The interpreter then cycles it, which
     /// the tests do not model, so this changes only when `set.cel` runs.
     pub cel: u8,
+    /// Whether `animate.obj` has set it up since the last `new.room`. Only
+    /// an object that is set up can be drawn.
+    pub animated: bool,
 }
 
 /// An entry in the script buffer.
@@ -409,6 +412,7 @@ impl Machine {
                     // `NewRoom` takes every object off the screen.
                     for object in &mut self.objects {
                         object.drawn = false;
+                        object.animated = false;
                     }
                     self.record(Entry::LoadLogic(arg(0)));
                     return Some(Stop::NewRoom);
@@ -443,7 +447,13 @@ impl Machine {
                 }
                 0x23 => {
                     self.events.push(Event::Draw(arg(0)));
-                    self.object(arg(0)).drawn = true;
+                    let object = self.object(arg(0));
+                    assert!(
+                        object.animated,
+                        "drawing object {} before setting it up",
+                        arg(0)
+                    );
+                    object.drawn = true;
                     2
                 }
                 0x24 => {
@@ -508,7 +518,11 @@ impl Machine {
                 0x86 => return Some(Stop::Quit),
                 // Graphics, keys, saving and restoring, which the tests do
                 // themselves.
-                0x21 | 0x3D | 0x43 | 0x46 | 0x47 => 2,
+                0x21 => {
+                    self.object(arg(0)).animated = true;
+                    2
+                }
+                0x3D | 0x43 | 0x46 | 0x47 => 2,
                 0x7D | 0x7E | 0x80 => 1,
                 0x2F => {
                     self.object(arg(0)).cel = arg(1);
