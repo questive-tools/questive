@@ -180,7 +180,8 @@ pub struct Call {
     pub span: Span,
 }
 
-/// A call to a method of a named object, as a statement.
+/// A call to a method of a named object, as a statement or, for a method
+/// that returns a value, an expression.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MethodCall {
     pub receiver: Ident,
@@ -259,6 +260,8 @@ pub enum Expr {
         inner: Box<Expr>,
         span: Span,
     },
+    /// `OBJECT.METHOD(ARGUMENT, ...)`
+    Method(MethodCall),
 }
 
 impl Expr {
@@ -270,6 +273,7 @@ impl Expr {
             | Expr::Group { span, .. } => *span,
             Expr::Name(ident) | Expr::Var(ident) => ident.span,
             Expr::Not { op_span, operand } => op_span.to(operand.span()),
+            Expr::Method(call) => call.span,
             Expr::Binary { lhs, rhs, .. } => lhs.span().to(rhs.span()),
         }
     }

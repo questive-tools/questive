@@ -34,14 +34,15 @@ pub enum Event {
     Draw(u8),
 }
 
-/// A saved game: the variables and flags, the script buffer and the key
-/// mappings.
+/// A saved game: the variables and flags, the script buffer, the key
+/// mappings and the inventory items' rooms.
 #[derive(Clone)]
 pub struct Saved {
     vars: [u8; 256],
     flags: [bool; 256],
     script: Vec<Entry>,
     keys: Vec<[u8; 3]>,
+    items: Vec<u8>,
 }
 
 /// An entry in the script buffer.
@@ -72,6 +73,11 @@ pub struct Machine {
     /// controller. Restarting keeps them, as `ResetAll` in Sierra's
     /// `INIT.C` does, and a saved game holds them.
     pub keys: Vec<[u8; 3]>,
+    /// The room of each inventory item, by number, starting with the
+    /// placeholder item 0: 255 when carried and 0 when nowhere.
+    pub items: Vec<u8>,
+    /// The items' rooms in the `OBJECT` file, which restarting reloads.
+    start_items: Vec<u8>,
 }
 
 /// Set during the first cycle in a room.
@@ -100,7 +106,19 @@ impl Machine {
             script: Vec::new(),
             most_script: 0,
             keys: Vec::new(),
+            items: vec![0],
+            start_items: vec![0],
         }
+    }
+
+    /// A new game whose `OBJECT` file has, after the placeholder item 0,
+    /// items in the rooms `items`, as [`super::lower::Resources`] gives
+    /// them.
+    pub fn with_items(logics: Vec<Vec<u8>>, items: &[(Vec<u8>, u8)]) -> Self {
+        let mut machine = Machine::new(logics);
+        machine.items.extend(items.iter().map(|&(_, room)| room));
+        machine.start_items = machine.items.clone();
+        machine
     }
 
     /// Runs cycles until the game is waiting for the player in a room: the
@@ -150,6 +168,7 @@ impl Machine {
             flags: self.flags,
             script: self.script.clone(),
             keys: self.keys.clone(),
+            items: self.items.clone(),
         }
     }
 
@@ -161,6 +180,7 @@ impl Machine {
         self.flags = saved.flags;
         self.script = saved.script.clone();
         self.keys = saved.keys.clone();
+        self.items = saved.items.clone();
         for entry in &self.script {
             if let Entry::DrawPic(picture) = entry {
                 self.events.push(Event::Picture(*picture));
@@ -176,6 +196,7 @@ impl Machine {
         self.vars = [0; 256];
         self.flags = [false; 256];
         self.flags[RESTART] = true;
+        self.items = self.start_items.clone();
         self.settle();
     }
 
@@ -344,6 +365,18 @@ impl Machine {
                     self.keys.push([arg(0), arg(1), arg(2)]);
                     4
                 }
+                0x5C => {
+                    *self.item(arg(0)) = 255;
+                    2
+                }
+                0x5E => {
+                    *self.item(arg(0)) = 0;
+                    2
+                }
+                0x5F => {
+                    *self.item(arg(0)) = self.vars[var(1)];
+                    3
+                }
                 0x86 => return Some(Stop::Quit),
                 // Graphics, keys, saving and restoring, which the tests do
                 // themselves.
@@ -365,6 +398,19 @@ impl Machine {
             pc += size;
         }
         None
+    }
+
+    /// Checks an item number, which the interpreter stops the game for
+    /// (error 23) if it is past the end of the `OBJECT` file's table.
+    fn item_number(&self, item: u8) -> usize {
+        let item = usize::from(item);
+        assert!(item < self.items.len(), "item {item} is not in the table");
+        item
+    }
+
+    fn item(&mut self, item: u8) -> &mut u8 {
+        let item = self.item_number(item);
+        &mut self.items[item]
     }
 
     /// Tests the condition starting at `pc`, after the opening `0xFF`.
@@ -393,6 +439,8 @@ impl Machine {
                 0x06 => (a() > b(), 3),
                 0x07 => (self.flags[usize::from(code[pc + 1])], 2),
                 0x0C => (false, 2),
+                0x09 => (self.items[self.item_number(code[pc + 1])] == 255, 2),
+                0x0A => (self.items[self.item_number(code[pc + 1])] == b(), 3),
                 other => panic!("unknown condition {other:#04x}"),
             };
             holds &= result != negate;

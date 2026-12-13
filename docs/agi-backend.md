@@ -326,7 +326,18 @@ Each managed object (see [Objects, locations and inventory](DESIGN.md#objects-lo
 - **Name characters.** A name is printable ASCII without `%`, as messages are (see [Percent signs on AGI 2](DESIGN.md#percent-signs-on-agi-2)), because the inventory screen passes it to `printf` as the format.
 - **Name length.** A name has 1 to 18 characters, so that two names fit on a row of the inventory screen, and at least one of them is not a space, so that it is not a blank entry. Spaces around a name are kept.
 
-The location methods, and drawing managed objects with views, come later in M8.
+The location methods (see [Moving objects and testing where they are](DESIGN.md#moving-objects-and-testing-where-they-are)) use the interpreter's own item commands, so the item table holds every object's location, and saving, restoring and restarting need no code of Questive's:
+
+| Method | AGI |
+|---|---|
+| `OBJECT.move_to(ego)` | `get(iN)` |
+| `OBJECT.remove()` | `drop(iN)` |
+| `OBJECT.move_to(ROOM)` | `assignn(vT, ROOM); put(iN, vT)` |
+| `ego.has(OBJECT)`, `OBJECT.is_in(ego)` | `has(iN)` |
+| `OBJECT.is_in(ROOM)` | `assignn(vT, ROOM); obj.in.room(iN, vT)` |
+| `OBJECT.is_nowhere()` | `assignn(vT, 0); obj.in.room(iN, vT)` |
+
+`put` and `obj.in.room` take the room in a variable, so the room's logic number is first assigned to a temporary variable (see [Bindings](#bindings)). A query is tested directly in a condition; inside a larger boolean expression, it is evaluated into a temporary flag like any other test. Global initializers can test where objects are: restarting reloads the `OBJECT` file before the new game block runs them. Drawing managed objects with views comes later in M8.
 
 ## Limits
 

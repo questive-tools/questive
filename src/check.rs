@@ -21,8 +21,8 @@ use crate::ast::{
 };
 use crate::diagnostic::Diagnostic;
 use crate::game::{
-    Area, Branch, Coordinate, Direction, Exit, Game, Location, Managed, Object, Position, Resource,
-    Room, Segment, Stmt, Text, Type,
+    self, Area, Branch, Coordinate, Direction, Exit, Game, Location, Managed, Object, Position,
+    Resource, Room, Segment, Stmt, Text, Type,
 };
 use crate::source::Span;
 use scope::Scope;
@@ -66,10 +66,27 @@ type Names<'a> = HashMap<&'a str, (Kind, Span)>;
 /// Whether an object other than `ego` is managed or unmanaged.
 #[derive(Clone, Copy)]
 enum Class {
-    Managed,
+    /// A managed object, with its index in [`Game::managed`], or `None` if
+    /// its declaration has an error, which has been reported, and whether
+    /// it has a `name`, which makes it portable.
+    Managed {
+        index: Option<usize>,
+        portable: bool,
+    },
     /// An unmanaged object, with its index in [`Game::objects`], or `None`
     /// if its declaration has an error, which has been reported.
     Unmanaged(Option<usize>),
+}
+
+/// What method calls need to know about the game's declarations: every
+/// name, the objects other than `ego`, and the rooms.
+#[derive(Default)]
+struct Objects<'a> {
+    names: Names<'a>,
+    /// The objects other than `ego` by name, and how each is classified.
+    classes: HashMap<&'a str, Class>,
+    /// The rooms by name: each one's index in [`Game::rooms`].
+    rooms: HashMap<&'a str, usize>,
 }
 
 /// What statements need to know about the world's declarations, and about
@@ -77,8 +94,6 @@ enum Class {
 #[derive(Clone, Copy)]
 struct World<'a> {
     names: &'a Names<'a>,
-    /// The objects other than `ego` by name, and how each is classified.
-    objects: &'a HashMap<&'a str, Class>,
     /// The pictures by name: each one's index in [`Game::pictures`].
     pictures: &'a HashMap<&'a str, usize>,
     /// Whether each picture is assigned by a statement.
@@ -293,13 +308,11 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
         .map(|room| room.fragments.as_slice())
         .collect();
     let mut scope = Scope::new(program, &area_decls, &room_decls);
-    let mut globals = Vec::new();
     for item in &program.items {
         match item {
             Item::Picture(decl) => pictures.add(decl, Kind::Picture, read, &mut diagnostics),
             Item::View(decl) => views.add(decl, Kind::View, read, &mut diagnostics),
-            Item::Binding(binding) => globals.extend(scope.global(binding, &mut diagnostics)),
-            Item::Object(_) | Item::Room(_) | Item::Area(_) | Item::Use(_) => {}
+            Item::Binding(_) | Item::Object(_) | Item::Room(_) | Item::Area(_) | Item::Use(_) => {}
         }
     }
 
@@ -340,10 +353,15 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 &mut views,
                 &mut diagnostics,
             );
-            if let Some(checked) = checked {
+            let index = checked.map(|checked| {
                 managed.push(checked);
-            }
-            object_index.insert(name, Class::Managed);
+                managed.len() - 1
+            });
+            let portable = fragments
+                .iter()
+                .flat_map(|fragment| &fragment.properties)
+                .any(|property| property.name.name == "name");
+            object_index.insert(name, Class::Managed { index, portable });
         } else {
             let checked = check_object(fragments, &names, &mut views, &mut diagnostics);
             let index = checked.map(|checked| {
@@ -353,11 +371,24 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
             object_index.insert(name, Class::Unmanaged(index));
         }
     }
+
+    // Global initializers can test where objects are, so objects are
+    // classified first.
+    scope.set_objects(Objects {
+        names: names.clone(),
+        classes: object_index,
+        rooms: tree.room_index.clone(),
+    });
+    let mut globals = Vec::new();
+    for item in &program.items {
+        if let Item::Binding(binding) = item {
+            globals.extend(scope.global(binding, &mut diagnostics));
+        }
+    }
     let picture_index = pictures.index.clone();
     let assigned = vec![Cell::new(false); pictures.list.len()];
     let world = World {
         names: &names,
-        objects: &object_index,
         pictures: &picture_index,
         assigned: &assigned,
         drawing: false,
@@ -1476,8 +1507,295 @@ fn call_statement(
     }
 }
 
-/// Checks a method call. The only method so far is `show`, on unmanaged
-/// objects.
+/// The methods, for notes about a method that cannot be found.
+const METHODS_NOTE: &str = "the methods are `show`, on unmanaged objects, `move_to`, `remove`, \
+                            `is_in` and `is_nowhere`, on managed objects, and `ego.has`";
+
+fn unknown_method(call: &MethodCall) -> Diagnostic {
+    Diagnostic::error(format!("cannot find method `{}`", call.method.name))
+        .with_span(call.method.span)
+        .with_note(METHODS_NOTE)
+}
+
+/// Reports a method call with the wrong number of arguments. `what` says
+/// what they are.
+fn argument_count(
+    call: &MethodCall,
+    expected: &[usize],
+    what: &str,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> bool {
+    let given = call.args.len();
+    if expected.contains(&given) {
+        return true;
+    }
+    let expected = match expected {
+        [n] => format!("{n} argument{}", if *n == 1 { "" } else { "s" }),
+        _ => "1 or 3 arguments".to_string(),
+    };
+    diagnostics.push(
+        Diagnostic::error(format!(
+            "`{}` takes {expected} but {given} {} given",
+            call.method.name,
+            if given == 1 { "was" } else { "were" },
+        ))
+        .with_span(call.span)
+        .with_note(what.to_string()),
+    );
+    false
+}
+
+/// Resolves the receiver of a location method, `method`, to a managed
+/// object: its index in [`Game::managed`], if its declaration has no
+/// error, and whether it is portable. `None` if it is not one, which has
+/// been reported.
+fn managed_object(
+    name: &Ident,
+    method: &str,
+    objects: &Objects,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<(Option<usize>, bool)> {
+    match objects.names.get(name.name.as_str()) {
+        Some(&(Kind::Object, _)) if name.name == "ego" => {
+            let note = if method == "has" {
+                "`ego.has(OBJECT)` tests whether the player carries an object".to_string()
+            } else if method.starts_with("is_") {
+                "`ego.has(OBJECT)` tests whether the player carries an object; `ego` itself is \
+                 always in the current room"
+                    .to_string()
+            } else {
+                "`ego` moves between rooms through exits".to_string()
+            };
+            diagnostics.push(
+                Diagnostic::error(if method == "has" {
+                    "`ego.has` cannot test `ego` itself".to_string()
+                } else {
+                    format!("`{method}` cannot be called on `ego`")
+                })
+                .with_span(name.span)
+                .with_note(note),
+            );
+            None
+        }
+        Some(&(Kind::Object, declared)) => match objects.classes[name.name.as_str()] {
+            Class::Managed { index, portable } => Some((index, portable)),
+            Class::Unmanaged(_) => {
+                diagnostics.push(
+                    Diagnostic::error(if method == "has" {
+                        "`ego.has` can only test a managed object".to_string()
+                    } else {
+                        format!("`{method}` can only be called on a managed object")
+                    })
+                    .with_span(name.span)
+                    .with_label(format!("`{}` is an unmanaged object", name.name))
+                    .with_note_at(declared, "declared here")
+                    .with_note(
+                        "only managed objects have a location; an object is managed unless \
+                         it is declared `unmanaged`",
+                    ),
+                );
+                None
+            }
+        },
+        Some(&(kind, declared)) => {
+            diagnostics.push(
+                Diagnostic::error(if method == "has" {
+                    "`ego.has` takes an object".to_string()
+                } else {
+                    "a method can only be called on an object".to_string()
+                })
+                .with_span(name.span)
+                .with_label(format!(
+                    "`{}` is {} {}",
+                    name.name,
+                    kind.article(),
+                    kind.noun()
+                ))
+                .with_note_at(declared, "declared here"),
+            );
+            None
+        }
+        None => {
+            diagnostics.push(
+                Diagnostic::error(format!("cannot find object `{}`", name.name))
+                    .with_span(name.span),
+            );
+            None
+        }
+    }
+}
+
+/// Resolves the argument of `move_to` or `is_in`: a room, or `ego`.
+fn location_argument(
+    call: &MethodCall,
+    objects: &Objects,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Location> {
+    let value = &call.args[0];
+    let error = |span| {
+        Diagnostic::error(format!("`{}` takes a room or `ego`", call.method.name)).with_span(span)
+    };
+    let Expr::Name(name) = value else {
+        diagnostics.push(error(value.span()));
+        return None;
+    };
+    match objects.names.get(name.name.as_str()) {
+        Some(&(Kind::Object, _)) if name.name == "ego" => Some(Location::Ego),
+        Some(&(Kind::Room, _)) => Some(Location::Room(objects.rooms[name.name.as_str()])),
+        Some(&(kind, declared)) => {
+            diagnostics.push(
+                error(name.span)
+                    .with_label(format!(
+                        "`{}` is {} {}",
+                        name.name,
+                        kind.article(),
+                        kind.noun()
+                    ))
+                    .with_note_at(declared, "declared here"),
+            );
+            None
+        }
+        None => {
+            diagnostics.push(
+                Diagnostic::error(format!("cannot find room `{}`", name.name)).with_span(name.span),
+            );
+            None
+        }
+    }
+}
+
+/// Checks `OBJECT.move_to(ROOM)`, `OBJECT.move_to(ego)` or
+/// `OBJECT.remove()`.
+fn move_statement(
+    call: &MethodCall,
+    objects: &Objects,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Stmt> {
+    let method = call.method.name.as_str();
+    let object = managed_object(&call.receiver, method, objects, diagnostics);
+    let to = if method == "remove" {
+        argument_count(call, &[0], "`remove` moves the object nowhere", diagnostics)
+            .then_some(Location::Nowhere)
+    } else if call.args.len() == 3 {
+        diagnostics.push(
+            Diagnostic::error("moving an object to a position is not supported yet")
+                .with_span(call.span)
+                .with_note("managed objects cannot have a `view` yet, so they have no position"),
+        );
+        None
+    } else if argument_count(
+        call,
+        &[1, 3],
+        "the room to move the object to, or `ego` to give it to the player, and optionally \
+         its position",
+        diagnostics,
+    ) {
+        location_argument(call, objects, diagnostics)
+    } else {
+        None
+    };
+    let (index, portable) = object?;
+    let to = to?;
+    if to == Location::Ego && !portable {
+        let declared = objects.names[call.receiver.name.as_str()].1;
+        diagnostics.push(
+            Diagnostic::error(format!(
+                "object `{}` cannot be carried, as it has no `name`",
+                call.receiver.name
+            ))
+            .with_span(call.args[0].span())
+            .with_note_at(declared, "declared here")
+            .with_note(PORTABLE_NOTE),
+        );
+        return None;
+    }
+    Some(Stmt::Move {
+        object: index?,
+        to,
+        span: call.span,
+    })
+}
+
+/// Checks a method call in an expression: `OBJECT.is_in(ROOM)`,
+/// `OBJECT.is_in(ego)`, `OBJECT.is_nowhere()` or `ego.has(OBJECT)`, each a
+/// boolean.
+fn query(
+    call: &MethodCall,
+    objects: &Objects,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<game::Expr> {
+    let method = call.method.name.as_str();
+    let (object, location) = match method {
+        "has" if call.receiver.name == "ego" => {
+            if !argument_count(call, &[1], "it is the object to test", diagnostics) {
+                return None;
+            }
+            let Expr::Name(name) = &call.args[0] else {
+                diagnostics.push(
+                    Diagnostic::error("`ego.has` takes an object").with_span(call.args[0].span()),
+                );
+                return None;
+            };
+            (
+                managed_object(name, method, objects, diagnostics),
+                Some(Location::Ego),
+            )
+        }
+        "has" => {
+            diagnostics.push(
+                Diagnostic::error("`has` can only be called on `ego`")
+                    .with_span(call.receiver.span)
+                    .with_note(format!(
+                        "to test where `{0}` is, write `ego.has({0})` or `{0}.is_in(ROOM)`",
+                        call.receiver.name
+                    )),
+            );
+            return None;
+        }
+        "is_in" => {
+            let object = managed_object(&call.receiver, method, objects, diagnostics);
+            let location = argument_count(call, &[1], "it is a room, or `ego`", diagnostics)
+                .then(|| location_argument(call, objects, diagnostics))
+                .flatten();
+            (object, location)
+        }
+        "is_nowhere" => {
+            let object = managed_object(&call.receiver, method, objects, diagnostics);
+            let ok = argument_count(
+                call,
+                &[0],
+                "it tests whether the object is nowhere",
+                diagnostics,
+            );
+            (object, ok.then_some(Location::Nowhere))
+        }
+        "show" | "move_to" | "remove" => {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "`{method}` returns nothing, so it cannot be used as a value"
+                ))
+                .with_span(call.method.span)
+                .with_note(format!(
+                    "it is a statement, such as `{}.{method}(...);`",
+                    call.receiver.name
+                )),
+            );
+            return None;
+        }
+        _ => {
+            diagnostics.push(unknown_method(call));
+            return None;
+        }
+    };
+    Some(game::Expr::IsIn {
+        object: object?.0?,
+        location: location?,
+        span: call.span,
+    })
+}
+
+/// Checks a method call statement: `show`, on unmanaged objects, or one
+/// that moves a managed object.
 fn method_statement(
     call: &MethodCall,
     scope: &Scope,
@@ -1485,13 +1803,30 @@ fn method_statement(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Stmt> {
     let method = call.method.name.as_str();
-    if method != "show" {
-        diagnostics.push(
-            Diagnostic::error(format!("cannot find method `{method}`"))
+    match method {
+        "show" => {}
+        "move_to" | "remove" => return move_statement(call, scope.objects(), diagnostics),
+        "is_in" | "is_nowhere" | "has" => {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "`{method}` returns a value, so it cannot be a statement"
+                ))
                 .with_span(call.method.span)
-                .with_note("the only method so far is `show`, on unmanaged objects"),
-        );
-        return None;
+                .with_note(format!(
+                    "use it in a condition, such as `if {} {{ ... }}`",
+                    if method == "has" {
+                        "ego.has(candle)"
+                    } else {
+                        "shell.is_in(beach)"
+                    }
+                )),
+            );
+            return None;
+        }
+        _ => {
+            diagnostics.push(unknown_method(call));
+            return None;
+        }
     }
     if world.drawing {
         diagnostics.push(not_in_draw(
@@ -1511,9 +1846,9 @@ fn method_statement(
             );
             return None;
         }
-        Some(&(Kind::Object, declared)) => match world.objects[receiver.name.as_str()] {
+        Some(&(Kind::Object, declared)) => match scope.objects().classes[receiver.name.as_str()] {
             Class::Unmanaged(index) => index,
-            Class::Managed => {
+            Class::Managed { .. } => {
                 diagnostics.push(
                     Diagnostic::error("`show` can only be called on an unmanaged object")
                         .with_span(receiver.span)
@@ -2758,7 +3093,7 @@ mod tests {
                     expr(lhs, out);
                     expr(rhs, out);
                 }
-                Expr::Int { .. } | Expr::Bool { .. } => {}
+                Expr::Int { .. } | Expr::Bool { .. } | Expr::IsIn { .. } => {}
             }
         }
         fn stmts(body: &[Stmt], out: &mut Vec<Var>) {
@@ -2784,7 +3119,10 @@ mod tests {
                         }
                         stmts(otherwise, out);
                     }
-                    Stmt::Print { .. } | Stmt::Quit { .. } | Stmt::Picture { .. } => {}
+                    Stmt::Print { .. }
+                    | Stmt::Quit { .. }
+                    | Stmt::Picture { .. }
+                    | Stmt::Move { .. } => {}
                 }
             }
         }
@@ -3556,6 +3894,242 @@ mod tests {
         );
         // Errors in both properties are reported.
         assert_eq!(explained("object key { name = 1; location = 2; }").len(), 2);
+    }
+
+    /// The objects and rooms the location method tests use.
+    const PLACES: &str = "object ego { location = r; } room r {} room s { picture = p; }\n\
+        view v { file = \"v.agv\"; } picture p { file = \"p.agp\"; }\n\
+        object shell { name = \"a shell\"; location = s; }\n\
+        object rock { location = r; }\n\
+        unmanaged object crab { view = v; }\n";
+
+    #[test]
+    fn location_methods() {
+        use crate::game::{Expr, Location};
+        let text = format!(
+            "{PLACES}var $had = ego.has(shell);\n\
+             room r {{ on enter {{\n\
+                 shell.move_to(ego); rock.move_to(s); shell.remove();\n\
+                 if !rock.is_in(r) && shell.is_nowhere() {{ quit(); }}\n\
+                 var $here = shell.is_in(ego);\n\
+             }} on draw {{ rock.move_to(r); }} }}"
+        );
+        let game = check_text(&text).unwrap();
+        let Expr::IsIn {
+            object: 0,
+            location: Location::Ego,
+            span,
+        } = game.globals[0].value
+        else {
+            panic!("unexpected initializer: {:?}", game.globals[0].value);
+        };
+        assert_eq!(&text[span.start..span.end], "ego.has(shell)");
+        let room = &game.rooms[0];
+        let moves: Vec<(usize, Location)> = room
+            .on_enter
+            .iter()
+            .filter_map(|stmt| match stmt {
+                Stmt::Move { object, to, .. } => Some((*object, *to)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            moves,
+            [
+                (0, Location::Ego),
+                (1, Location::Room(1)),
+                (0, Location::Nowhere)
+            ]
+        );
+        let Stmt::If { branches, .. } = &room.on_enter[3] else {
+            panic!("expected an `if`");
+        };
+        let Expr::Binary { lhs, rhs, .. } = &branches[0].condition else {
+            panic!("expected `&&`");
+        };
+        assert!(matches!(
+            &**lhs,
+            Expr::Not { operand, .. }
+                if matches!(**operand, Expr::IsIn { object: 1, location: Location::Room(0), .. })
+        ));
+        assert!(matches!(
+            **rhs,
+            Expr::IsIn {
+                object: 0,
+                location: Location::Nowhere,
+                ..
+            }
+        ));
+        assert_eq!(room.locals[0].ty, Type::Bool);
+        // Moves are allowed in `on draw`.
+        assert!(matches!(
+            room.on_draw[..],
+            [Stmt::Move {
+                object: 1,
+                to: Location::Room(0),
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn location_method_errors() {
+        let explained = |body: &str| -> Vec<(String, String)> {
+            let text = format!("{PLACES}room r {{ on enter {{ {body} }} }}");
+            explain(&text)
+                .into_iter()
+                .map(|(message, at, _)| (message, at.to_string()))
+                .collect()
+        };
+        let one = |message: &str, at: &str| vec![(message.to_string(), at.to_string())];
+        let cases = [
+            // Receivers.
+            (
+                "ego.move_to(r);",
+                "`move_to` cannot be called on `ego`",
+                "ego",
+            ),
+            (
+                "if ego.is_in(r) {}",
+                "`is_in` cannot be called on `ego`",
+                "ego",
+            ),
+            (
+                "crab.move_to(r);",
+                "`move_to` can only be called on a managed object",
+                "crab",
+            ),
+            (
+                "crab.remove();",
+                "`remove` can only be called on a managed object",
+                "crab",
+            ),
+            (
+                "if crab.is_nowhere() {}",
+                "`is_nowhere` can only be called on a managed object",
+                "crab",
+            ),
+            (
+                "r.remove();",
+                "a method can only be called on an object",
+                "r",
+            ),
+            ("nobody.remove();", "cannot find object `nobody`", "nobody"),
+            // Arguments.
+            ("shell.move_to(v);", "`move_to` takes a room or `ego`", "v"),
+            (
+                "shell.move_to(rock);",
+                "`move_to` takes a room or `ego`",
+                "rock",
+            ),
+            ("shell.move_to(3);", "`move_to` takes a room or `ego`", "3"),
+            (
+                "shell.move_to(nowhere);",
+                "cannot find room `nowhere`",
+                "nowhere",
+            ),
+            ("if shell.is_in(p) {}", "`is_in` takes a room or `ego`", "p"),
+            (
+                "shell.move_to();",
+                "`move_to` takes 1 or 3 arguments but 0 were given",
+                "shell.move_to()",
+            ),
+            (
+                "shell.remove(r);",
+                "`remove` takes 0 arguments but 1 was given",
+                "shell.remove(r)",
+            ),
+            (
+                "if shell.is_in() {}",
+                "`is_in` takes 1 argument but 0 were given",
+                "shell.is_in()",
+            ),
+            (
+                "if shell.is_nowhere(r) {}",
+                "`is_nowhere` takes 0 arguments but 1 was given",
+                "shell.is_nowhere(r)",
+            ),
+            (
+                "shell.move_to(r, 1, 2);",
+                "moving an object to a position is not supported yet",
+                "shell.move_to(r, 1, 2)",
+            ),
+            (
+                "rock.move_to(ego);",
+                "object `rock` cannot be carried, as it has no `name`",
+                "ego",
+            ),
+            // `ego.has`.
+            (
+                "if ego.has(crab) {}",
+                "`ego.has` can only test a managed object",
+                "crab",
+            ),
+            (
+                "if ego.has(ego) {}",
+                "`ego.has` cannot test `ego` itself",
+                "ego",
+            ),
+            ("if ego.has(r) {}", "`ego.has` takes an object", "r"),
+            (
+                "if ego.has(\"shell\") {}",
+                "`ego.has` takes an object",
+                "\"shell\"",
+            ),
+            (
+                "if ego.has() {}",
+                "`has` takes 1 argument but 0 were given",
+                "ego.has()",
+            ),
+            (
+                "if shell.has(rock) {}",
+                "`has` can only be called on `ego`",
+                "shell",
+            ),
+            // Statements and values.
+            (
+                "shell.is_in(r);",
+                "`is_in` returns a value, so it cannot be a statement",
+                "is_in",
+            ),
+            (
+                "ego.has(shell);",
+                "`has` returns a value, so it cannot be a statement",
+                "has",
+            ),
+            (
+                "var $x = shell.remove();",
+                "`remove` returns nothing, so it cannot be used as a value",
+                "remove",
+            ),
+            (
+                "if crab.show(1, 2) {}",
+                "`show` returns nothing, so it cannot be used as a value",
+                "show",
+            ),
+            ("if shell.wave() {}", "cannot find method `wave`", "wave"),
+            (
+                "var $n = 1 + shell.is_nowhere();",
+                "expected an integer, found a boolean",
+                "shell.is_nowhere()",
+            ),
+        ];
+        for (body, message, at) in cases {
+            assert_eq!(explained(body), one(message, at), "{body}");
+        }
+        // Moving a portable object to `ego` is fine; testing whether a
+        // non-portable one is carried is too, though it never is.
+        let fine = "shell.move_to(ego); if ego.has(rock) || rock.is_in(ego) {}";
+        assert!(check_text(&format!("{PLACES}room r {{ on enter {{ {fine} }} }}")).is_ok());
+        // The carry error says why.
+        let text = format!("{PLACES}room r {{ on enter {{ rock.move_to(ego); }} }}");
+        assert_eq!(
+            explain(&text)[0].2,
+            [
+                "declared here",
+                "only an object with a `name`, the name the inventory shows, can be carried"
+            ]
+        );
     }
 
     #[test]

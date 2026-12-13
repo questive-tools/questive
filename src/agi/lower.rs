@@ -423,6 +423,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     }
     let mut main_messages = Messages::default();
     Code::new(&storage, None, &mut main_messages, &mut diagnostics)
+        .with_rooms(&room_numbers)
         .initialize(&folded.globals, &mut new_game);
     new_game.push(Instr::NewRoom(start));
     let mut main = vec![Instr::If(
@@ -549,7 +550,8 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         let mut exits = Vec::new();
         let shown = {
             let mut code = Code::new(&storage, Some(index), &mut messages, &mut diagnostics)
-                .with_pictures(&numbers);
+                .with_pictures(&numbers)
+                .with_rooms(&room_numbers);
             // Each area the room is in is newly entered unless the previous
             // room was in it too. Every newly entered area initializes its
             // bindings, outermost first, and the room's `on draw` chooses
@@ -826,14 +828,19 @@ fn items(
                     name.into_bytes()
                 })
                 .unwrap_or_default();
-            let room = match object.start {
-                Location::Room(room) => room_numbers[room],
-                Location::Ego => CARRIED,
-                Location::Nowhere => NOWHERE,
-            };
-            (name, room)
+            (name, item_room(object.start, room_numbers))
         })
         .collect()
+}
+
+/// The room number the interpreter records for an item at `location`,
+/// given the logic number of each room.
+pub(super) fn item_room(location: Location, room_numbers: &[u8]) -> u8 {
+    match location {
+        Location::Room(room) => room_numbers[room],
+        Location::Ego => CARRIED,
+        Location::Nowhere => NOWHERE,
+    }
 }
 
 /// Checks that an inventory name can be shown on the interpreter's
@@ -1046,7 +1053,8 @@ fn check_shows(
             | Stmt::Quit { .. }
             | Stmt::Assign { .. }
             | Stmt::Declare { .. }
-            | Stmt::Picture { .. } => {}
+            | Stmt::Picture { .. }
+            | Stmt::Move { .. } => {}
         }
     }
 }
@@ -1074,7 +1082,8 @@ fn picture_changes(stmts: &[Stmt]) -> usize {
             | Stmt::Quit { .. }
             | Stmt::Assign { .. }
             | Stmt::Declare { .. }
-            | Stmt::Show { .. } => 0,
+            | Stmt::Show { .. }
+            | Stmt::Move { .. } => 0,
         })
         .sum()
 }
@@ -1092,7 +1101,8 @@ fn has_show(stmts: &[Stmt]) -> bool {
         | Stmt::Quit { .. }
         | Stmt::Assign { .. }
         | Stmt::Declare { .. }
-        | Stmt::Picture { .. } => false,
+        | Stmt::Picture { .. }
+        | Stmt::Move { .. } => false,
     })
 }
 
@@ -2870,6 +2880,132 @@ mod tests {
         // A game without managed objects has only the placeholder item.
         let resources = compile("object ego { location = r; } room r {}", &[]).unwrap();
         assert!(resources.items.is_empty());
+    }
+
+    /// A game that moves objects as the player walks between the beach
+    /// and the cove, and reports where they are on each entry.
+    const LOCATIONS: &str = "object ego { location = beach; }\n\
+        object shell { name = \"a shell\"; location = cove; }\n\
+        object candle { name = \"a candle\"; location = ego; }\n\
+        object rock { location = beach; }\n\
+        object ghost {}\n\
+        var $had_candle = ego.has(candle);\n\
+        let $shell_away = !shell.is_in(beach);\n\
+        var $visits = 0;\n\
+        room beach {\n\
+            east = cove;\n\
+            on draw { if $visits == 1 { ghost.move_to(beach); } }\n\
+            on enter {\n\
+                $visits += 1;\n\
+                print(\"Visit $visits: had candle $had_candle, shell away $shell_away.\");\n\
+                if ego.has(candle) { print(\"Carrying the candle.\"); }\n\
+                if shell.is_in(ego) || shell.is_in(beach) { print(\"The shell is near.\"); }\n\
+                if rock.is_in(beach) && !ghost.is_in(beach) { print(\"Only the rock.\"); }\n\
+                else if ghost.is_in(beach) { print(\"A ghost!\"); }\n\
+                var $gone = ghost.is_nowhere();\n\
+                if $gone { print(\"No ghost.\"); }\n\
+                if $visits == 2 { candle.remove(); ghost.remove(); }\n\
+            }\n\
+        }\n\
+        room cove {\n\
+            west = beach;\n\
+            on enter { shell.move_to(ego); rock.move_to(cove); }\n\
+        }";
+
+    #[test]
+    fn objects_move_and_are_tested_where_they_are() {
+        use super::super::sim::Machine;
+        let (east, west) = (2, 4);
+        let resources = compile(LOCATIONS, &[]).unwrap();
+        // shell, candle, rock and ghost: the beach is logic 1, the cove 2.
+        assert_eq!(
+            resources
+                .items
+                .iter()
+                .map(|&(_, room)| room)
+                .collect::<Vec<_>>(),
+            [2, 255, 1, 0]
+        );
+        let mut game = Machine::with_items(resources.logics, &resources.items);
+        game.settle();
+        // Every object is where it starts before the global initializers
+        // run.
+        assert_eq!(
+            game.printed(),
+            [
+                "Visit 1: had candle true, shell away true.",
+                "Carrying the candle.",
+                "Only the rock.",
+                "No ghost.",
+            ]
+        );
+        assert_eq!(game.items, [0, 2, 255, 1, 0]);
+        // The cove takes the shell and the rock; `on draw` brings the ghost
+        // to the beach before it is shown, which `on enter` sees.
+        game.walk(east);
+        assert_eq!(game.printed(), Vec::<String>::new());
+        assert_eq!(game.items, [0, 255, 255, 2, 0]);
+        game.walk(west);
+        assert_eq!(
+            game.printed(),
+            [
+                "Visit 2: had candle true, shell away true.",
+                "Carrying the candle.",
+                "The shell is near.",
+                "A ghost!",
+            ]
+        );
+        assert_eq!(game.items, [0, 255, 0, 2, 0]);
+        let saved = game.save();
+
+        // Restarting returns every object to where it starts.
+        game.take();
+        game.restart();
+        assert_eq!(game.items, [0, 2, 255, 1, 0]);
+        assert_eq!(
+            game.printed()[0],
+            "Visit 1: had candle true, shell away true."
+        );
+
+        // Restoring brings back where they were, without running a
+        // handler.
+        game.restore(&saved);
+        assert_eq!(game.items, [0, 255, 0, 2, 0]);
+        assert_eq!(game.printed(), Vec::<String>::new());
+        game.walk(east);
+        game.walk(west);
+        assert_eq!(
+            game.printed(),
+            [
+                "Visit 3: had candle true, shell away true.",
+                "The shell is near.",
+                "No ghost.",
+            ]
+        );
+    }
+
+    #[test]
+    fn moves_and_queries_generate_item_commands() {
+        let text = "object ego { location = r; }\n\
+                    object key { name = \"a key\"; }\n\
+                    room r { on enter {\n\
+                        key.move_to(ego); key.move_to(s); key.remove();\n\
+                        if ego.has(key) { quit(); }\n\
+                        if key.is_in(s) { quit(); }\n\
+                    } }\n\
+                    room s {}";
+        let resources = compile(text, &[]).unwrap();
+        let (code, _) = decode(&resources.logics[1]);
+        // Temporaries follow the logic's bindings, from v32.
+        let tail = [
+            0x5C, 1, // get(i1)
+            0x03, 32, 2, 0x5F, 1, 32, // put(i1, v32), with v32 = 2
+            0x5E, 1, // drop(i1)
+            0xFF, 0x09, 1, 0xFF, 2, 0, 0x86, 1, // if (has(i1)) quit(1)
+            0x03, 32, 2, 0xFF, 0x0A, 1, 32, 0xFF, 2, 0, 0x86, 1, // obj.in.room(i1, v32)
+            0x00,
+        ];
+        assert!(code.ends_with(&tail), "{code:?}");
     }
 
     #[test]

@@ -22,6 +22,8 @@ use crate::diagnostic::Diagnostic;
 use crate::game::{Binding, Expr, Local, Type, Var};
 use crate::source::Span;
 
+use super::Objects;
+
 /// A declared binding, as the checker sees it.
 struct Decl {
     /// The name, including its `$`.
@@ -152,6 +154,8 @@ pub struct Scope<'a> {
     /// The local bindings of blocks that have ended, by name: the last one
     /// declared. This explains uses after a block.
     ended: HashMap<&'a str, Span>,
+    /// The declarations method calls refer to, once known.
+    objects: Objects<'a>,
 }
 
 impl<'a> Scope<'a> {
@@ -207,7 +211,18 @@ impl<'a> Scope<'a> {
             local_names: Vec::new(),
             frames: Vec::new(),
             ended: HashMap::new(),
+            objects: Objects::default(),
         }
+    }
+
+    /// Gives the declarations method calls refer to, which must be known
+    /// before any expression is checked.
+    pub(super) fn set_objects(&mut self, objects: Objects<'a>) {
+        self.objects = objects;
+    }
+
+    pub(super) fn objects(&self) -> &Objects<'a> {
+        &self.objects
     }
 
     /// Checks a game-global binding and declares it. Global bindings must be
@@ -604,6 +619,9 @@ impl<'a> Scope<'a> {
             ast::Expr::Name(name) => {
                 not_a_value(diagnostics, name.span, Some(&name.name));
                 None
+            }
+            ast::Expr::Method(call) => {
+                super::query(call, &self.objects, diagnostics).map(|expr| (expr, Type::Bool))
             }
         }
     }

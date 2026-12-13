@@ -229,7 +229,7 @@ impl Folder {
                     span: text.span,
                 },
             },
-            Stmt::Quit { .. } | Stmt::Picture { .. } => stmt.clone(),
+            Stmt::Quit { .. } | Stmt::Picture { .. } | Stmt::Move { .. } => stmt.clone(),
             Stmt::Assign {
                 var,
                 op,
@@ -315,7 +315,10 @@ impl Folder {
                     self.draw_expr_uses(x);
                     self.draw_expr_uses(y);
                 }
-                Stmt::Print { .. } | Stmt::Quit { .. } | Stmt::Picture { .. } => {}
+                Stmt::Print { .. }
+                | Stmt::Quit { .. }
+                | Stmt::Picture { .. }
+                | Stmt::Move { .. } => {}
             }
         }
     }
@@ -328,7 +331,7 @@ impl Folder {
                 self.draw_expr_uses(lhs);
                 self.draw_expr_uses(rhs);
             }
-            Expr::Int { .. } | Expr::Bool { .. } => {}
+            Expr::Int { .. } | Expr::Bool { .. } | Expr::IsIn { .. } => {}
         }
     }
 
@@ -392,7 +395,8 @@ impl Folder {
                 }
                 expr.clone()
             }
-            Expr::Bool { .. } => expr.clone(),
+            // Where an object is is never known when the game is compiled.
+            Expr::Bool { .. } | Expr::IsIn { .. } => expr.clone(),
             Expr::Var { var, span } => {
                 let known = match var {
                     Var::Global(index) => self.globals[*index],
@@ -489,7 +493,7 @@ impl Limits {
                 .filter(|&value| value <= self.max)
                 .map(|value| Value::Int(value.into())),
             Expr::Bool { value, .. } => Some(Value::Bool(*value)),
-            Expr::Var { .. } | Expr::Not { .. } | Expr::Binary { .. } => None,
+            Expr::Var { .. } | Expr::Not { .. } | Expr::Binary { .. } | Expr::IsIn { .. } => None,
         }
     }
 }
