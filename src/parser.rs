@@ -8,7 +8,7 @@
 //!            | area
 //!            | binding
 //! area       = "area" IDENT "{" ( binding | "room" ... | area | handler )* "}"
-//! property   = IDENT "=" expr ";"
+//! property   = IDENT "=" expr ( "," expr )* ";"
 //! binding    = ( "var" | "let" ) VAR "=" expr ";"
 //! handler    = "on" IDENT block
 //! block      = "{" stmt* "}"
@@ -348,8 +348,21 @@ impl<'a> Parser<'a> {
     fn property(&mut self, name: Ident) -> Result<Property, Diagnostic> {
         self.expect(TokenKind::Eq, "`=`")?;
         let value = self.expr()?;
+        let mut more = Vec::new();
+        while self.peek().kind == TokenKind::Comma {
+            if name.name != "words" {
+                return Err(Diagnostic::error(format!(
+                    "property `{}` takes one value, not a list",
+                    name.name
+                ))
+                .with_span(self.peek().span)
+                .with_note("only `words` takes a list, of values separated by commas"));
+            }
+            self.bump();
+            more.push(self.expr()?);
+        }
         self.expect(TokenKind::Semi, "`;`")?;
-        Ok(Property { name, value })
+        Ok(Property { name, value, more })
     }
 
     fn room(&mut self) -> Result<RoomDecl, Diagnostic> {
@@ -866,6 +879,7 @@ mod tests {
                 properties: vec![Property {
                     name: ident("location", 13),
                     value: Expr::Name(ident("hello", 24)),
+                    more: Vec::new(),
                 }],
             })
         );
@@ -916,6 +930,7 @@ mod tests {
                         parts: vec![StrPart::Text(Written::plain("p.agp", 20))],
                         span: Span::new(19, 26),
                     },
+                    more: Vec::new(),
                 }],
             })
         );
@@ -941,6 +956,7 @@ mod tests {
                         parts: vec![StrPart::Text(Written::plain("v.agv", 17))],
                         span: Span::new(16, 23),
                     },
+                    more: Vec::new(),
                 }],
             })
         );
@@ -1768,6 +1784,34 @@ mod tests {
         ] {
             assert_eq!(error_at(text), (message.into(), at), "{text}");
         }
+    }
+
+    #[test]
+    fn property_lists() {
+        let text = "object shell { words = \"shell\", \"seashell\"; }";
+        let program = parse_text(text).unwrap();
+        let Item::Object(object) = &program.items[0] else {
+            panic!("expected an object");
+        };
+        let property = &object.properties[0];
+        let span = |expr: &Expr| &text[expr.span().start..expr.span().end];
+        assert_eq!(span(&property.value), "\"shell\"");
+        assert_eq!(
+            property.more.iter().map(span).collect::<Vec<_>>(),
+            ["\"seashell\""]
+        );
+        // Only `words` takes a list.
+        let text = "object boat { x = 1, 2; }";
+        let error = parse_text(text).unwrap_err();
+        assert_eq!(error.message, "property `x` takes one value, not a list");
+        let span = error.span.unwrap();
+        assert_eq!(&text[span.start..span.end], ",");
+        assert_eq!(
+            parse_text("object shell { words = \"shell\", ; }")
+                .unwrap_err()
+                .message,
+            "expected a value, found `;`"
+        );
     }
 
     #[test]

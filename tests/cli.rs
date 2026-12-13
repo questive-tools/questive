@@ -1282,3 +1282,38 @@ fn reopened_declarations_compile_like_single_ones() {
     assert_eq!(compiled(&reopened), expected);
     assert_eq!(compiled(&imported), expected);
 }
+
+#[test]
+fn shared_words_are_reported_across_files() {
+    // Each object gets its words in a reopened declaration, in another file
+    // than the other's.
+    let main = "use world::shore;\nuse world::rocks;\nobject ego { location = r; }\nroom r {}\n";
+    let shore = "object shell {\n    words = \"shell\";\n}\n\nobject stone {}\n";
+    let rocks =
+        "object shell {\n    name = \"a shell\";\n}\n\nobject stone {\n    words = \"Shell\";\n}\n";
+    let dir = program(
+        "shared_words_are_reported_across_files",
+        &[
+            ("main.qv", main),
+            ("world/shore.qv", shore),
+            ("world/rocks.qv", rocks),
+        ],
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(&dir)
+        .args(["--check", "main.qv"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let shown = stderr(&out);
+    assert!(
+        shown.starts_with(
+            "error: word `shell` already names object `shell`\n --> world/rocks.qv:6:13\n"
+        ),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("note: given to `shell` here\n --> world/shore.qv:2:13\n"),
+        "{shown}"
+    );
+}

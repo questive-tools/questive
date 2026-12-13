@@ -1,9 +1,10 @@
 //! Serializes AGI 2 game files.
 //!
 //! Every resource is stored in `VOL.0`: the logics, then the pictures, then
-//! the views. The game has no sounds yet, so `SNDDIR` is empty, and
-//! `WORDS.TOK` has no vocabulary. `OBJECT` holds a placeholder inventory
-//! item, then one item for each managed object.
+//! the views. The game has no sounds yet, so `SNDDIR` is empty.
+//! `WORDS.TOK` holds the vocabulary, which is empty in a game with nothing
+//! to command. `OBJECT` holds a placeholder inventory item, then one item
+//! for each managed object.
 
 use super::OutputFile;
 use super::logic::xor;
@@ -30,7 +31,7 @@ pub fn files(resources: &Resources) -> Result<Vec<OutputFile>, TooLarge> {
         OutputFile::new("VIEWDIR", viewdir),
         OutputFile::new("SNDDIR", Vec::new()),
         OutputFile::new("VOL.0", volume),
-        OutputFile::new("WORDS.TOK", words_tok()),
+        OutputFile::new("WORDS.TOK", words_tok(&resources.words)),
         OutputFile::new("OBJECT", object_file(&resources.items)),
     ])
 }
@@ -63,9 +64,65 @@ fn dir_entry(volume: u8, offset: usize) -> [u8; 3] {
     ]
 }
 
-/// WORDS.TOK with no vocabulary: 26 empty letter offsets and a terminator.
-fn words_tok() -> Vec<u8> {
-    vec![0; 53]
+/// WORDS.TOK for `words`, each a word and its group, sorted by word: an
+/// index of 26 big-endian offsets, one for each letter, 0 for a letter
+/// with no words, then each word's entry, and a terminating 0. With no
+/// words, it is the 53 bytes of an empty vocabulary.
+pub fn words_tok(words: &[(String, u16)]) -> Vec<u8> {
+    let mut index = [0u16; 26];
+    let mut body = Vec::new();
+    for (entry, (word, _)) in word_entries(words).zip(words) {
+        let letter = usize::from(word.as_bytes()[0] - b'a');
+        if index[letter] == 0 {
+            index[letter] =
+                u16::try_from(INDEX_SIZE + body.len()).expect("the vocabulary's size is checked");
+        }
+        body.extend(entry);
+    }
+    let mut file: Vec<u8> = index
+        .iter()
+        .flat_map(|offset| offset.to_be_bytes())
+        .collect();
+    file.extend(body);
+    file.push(0);
+    file
+}
+
+/// The size of WORDS.TOK's letter index.
+const INDEX_SIZE: usize = 2 * 26;
+
+/// The size of WORDS.TOK for `words`, sorted by word.
+pub fn words_tok_size(words: &[(String, u16)]) -> usize {
+    INDEX_SIZE + word_entries(words).map(|entry| entry.len()).sum::<usize>() + 1
+}
+
+/// The entry of each of `words`, sorted by word: the number of characters
+/// it shares with the word before, which is 0 for the first word of each
+/// letter; the rest of its characters, each XORed with 0x7F, with bit 7 set
+/// on the last; and its group, big-endian.
+pub fn word_entries(words: &[(String, u16)]) -> impl Iterator<Item = Vec<u8>> + '_ {
+    let mut previous: &[u8] = &[];
+    words.iter().map(move |(word, group)| {
+        let word = word.as_bytes();
+        let shared = if previous.first() == word.first() {
+            previous
+                .iter()
+                .zip(word)
+                .take_while(|(a, b)| a == b)
+                .count()
+        } else {
+            0
+        };
+        previous = word;
+        let rest = &word[shared..];
+        let mut entry = vec![u8::try_from(shared).expect("words are at most 35 characters")];
+        entry.extend(rest.iter().map(|c| c ^ 0x7F));
+        *entry
+            .last_mut()
+            .expect("a word is longer than the one before it") |= 0x80;
+        entry.extend(group.to_be_bytes());
+        entry
+    })
 }
 
 /// OBJECT with room for 16 animated objects, and its inventory items: a
@@ -143,7 +200,7 @@ mod tests {
             logics: vec![vec![1]],
             pictures: vec![vec![0xF0, 1, 0xFF], vec![0xFF]],
             views: vec![vec![7, 8]],
-            items: Vec::new(),
+            ..Resources::default()
         })
         .unwrap();
         assert_eq!(file(&files, "LOGDIR"), [0, 0, 0]);
@@ -164,6 +221,41 @@ mod tests {
     fn directory_entries() {
         assert_eq!(dir_entry(0, 0x12345), [0x01, 0x23, 0x45]);
         assert_eq!(dir_entry(2, 0xF_FFFF), [0x2F, 0xFF, 0xFF]);
+    }
+
+    #[test]
+    fn words_tok_matches_the_experiment() {
+        // The probe's encoding (docs/research/agi-inventory-input/probe.py),
+        // which both interpreters read, of this vocabulary.
+        let mut words: Vec<(String, u16)> = [
+            ("the", 0),
+            ("an", 0),
+            ("a", 0),
+            ("take", 2),
+            ("get", 2),
+            ("drop", 3),
+            ("inventory", 4),
+            ("i", 4),
+            ("shell", 5),
+            ("seashell", 5),
+            ("candle", 6),
+            ("sea2", 7),
+        ]
+        .into_iter()
+        .map(|(word, group)| (word.to_string(), group))
+        .collect();
+        words.sort();
+        let expected = "00340000003c004500000000004c0000005200000000000000000000000000000000\
+            000000610077000000000000000000000000009e000001910000001c1e111b139a0006001b0d108f\
+            000300181a8b0002009600040111091a110b100d860004000c1a1ecd0007030c171a139300050117\
+            1a13930005000b1e149a000201179a000000";
+        let hex: String = words_tok(&words)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(hex, expected);
+        assert_eq!(words_tok_size(&words), 132);
+        assert_eq!(words_tok(&[]), [0; 53]);
     }
 
     #[test]
@@ -193,15 +285,14 @@ mod tests {
         let resources = Resources {
             logics: vec![vec![0; 0xFFF0]; 16],
             pictures: vec![vec![0; 0xFFF0]],
-            views: Vec::new(),
-            items: Vec::new(),
+            ..Resources::default()
         };
         assert_eq!(files(&resources), Err(TooLarge));
         let resources = Resources {
             logics: vec![vec![0; 0xFFF0]; 15],
             pictures: vec![vec![0; 0xFFF0]],
             views: vec![vec![0; 0xFFF0]],
-            items: Vec::new(),
+            ..Resources::default()
         };
         assert_eq!(files(&resources), Err(TooLarge));
     }

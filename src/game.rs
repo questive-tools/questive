@@ -65,7 +65,39 @@ pub struct Managed {
     /// Its position when the game starts or restarts. An object with a view
     /// that starts in a room has one; one without a view never does.
     pub position: Option<Position>,
+    /// The nouns the player can type for it, from its `words` property, in
+    /// order. No two objects share one.
+    pub words: Vec<Word>,
 }
+
+/// A word the player can type: ASCII letters and digits, starting with a
+/// letter, in lower case, as words are matched without regard to case.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Word {
+    pub text: String,
+    /// The string literal that gives it.
+    pub span: Span,
+}
+
+/// A built-in command the player can type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    Take,
+    Drop,
+    Inventory,
+}
+
+/// The words that start the built-in commands.
+pub const COMMAND_WORDS: &[(&str, Command)] = &[
+    ("take", Command::Take),
+    ("get", Command::Take),
+    ("drop", Command::Drop),
+    ("inventory", Command::Inventory),
+    ("i", Command::Inventory),
+];
+
+/// The words commands ignore wherever they appear.
+pub const IGNORED_WORDS: &[&str] = &["the", "a", "an"];
 
 /// Where a managed object is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

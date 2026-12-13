@@ -22,7 +22,7 @@ use crate::ast::{
 use crate::diagnostic::Diagnostic;
 use crate::game::{
     self, Area, Branch, Coordinate, Direction, Exit, Game, Location, Managed, Object, Position,
-    Resource, Room, Segment, Stmt, Text, Type,
+    Resource, Room, Segment, Stmt, Text, Type, Word,
 };
 use crate::source::Span;
 use scope::Scope;
@@ -388,6 +388,27 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
                 objects.len() - 1
             });
             object_index.insert(name, Class::Unmanaged(index));
+        }
+    }
+
+    // One word cannot name two objects.
+    let mut named: HashMap<&str, (&Managed, Span)> = HashMap::new();
+    for object in &managed {
+        for word in &object.words {
+            match named.get(word.text.as_str()) {
+                Some(&(first, span)) => diagnostics.push(
+                    Diagnostic::error(format!(
+                        "word `{}` already names object `{}`",
+                        word.text, first.name
+                    ))
+                    .with_span(word.span)
+                    .with_note_at(span, format!("given to `{}` here", first.name))
+                    .with_note("one word cannot name two objects, without regard to case"),
+                ),
+                None => {
+                    named.insert(&word.text, (object, word.span));
+                }
+            }
         }
     }
 
@@ -879,7 +900,7 @@ const MANAGED_PROPERTIES: &[&str] = &["location", "name", "words", "x", "y"];
 
 /// Checks a managed object, given its fragments: its starting `location`,
 /// a room or `ego`, its inventory `name`, and its `view`, which is marked
-/// as used, and position, `x` and `y`. `words` is not supported yet.
+/// as used, position, `x` and `y`, and `words`.
 fn check_managed(
     fragments: &[&ObjectDecl],
     names: &Names,
@@ -890,6 +911,7 @@ fn check_managed(
     let object = fragments[0];
     let mut location: Option<&Property> = None;
     let mut name: Option<&Property> = None;
+    let mut words: Option<&Property> = None;
     let mut view: Option<&Property> = None;
     let mut x: Option<&Property> = None;
     let mut y: Option<&Property> = None;
@@ -897,6 +919,7 @@ fn check_managed(
         let slot = match property.name.name.as_str() {
             "location" => &mut location,
             "name" => &mut name,
+            "words" => &mut words,
             "view" => &mut view,
             "x" => &mut x,
             "y" => &mut y,
@@ -995,6 +1018,7 @@ fn check_managed(
         );
         ok = false;
     }
+    let words = words.map_or(Ok(Vec::new()), |words| object_words(words, diagnostics));
     let managed = Managed {
         name: object.name.name.clone(),
         span: object.name.span,
@@ -1002,8 +1026,120 @@ fn check_managed(
         start: start.ok()?,
         view: view_index.ok()?,
         position: position.ok()?,
+        words: words.ok()?,
     };
     ok.then_some(managed)
+}
+
+/// The words of an object's `words` property, a list of string literals,
+/// in lower case. Every error is reported.
+fn object_words(property: &Property, diagnostics: &mut Vec<Diagnostic>) -> Result<Vec<Word>, ()> {
+    let errors = diagnostics.len();
+    let mut words: Vec<Word> = Vec::new();
+    // Where each word was first given, for finding repeats.
+    let mut given: HashMap<String, Span> = HashMap::new();
+    for value in std::iter::once(&property.value).chain(&property.more) {
+        let word = match word(value) {
+            Ok(word) => word,
+            Err(error) => {
+                diagnostics.push(error);
+                continue;
+            }
+        };
+        if let Some(&first) = given.get(&word.text) {
+            diagnostics.push(
+                Diagnostic::error(format!("word `{}` is repeated", word.text))
+                    .with_span(word.span)
+                    .with_note_at(first, "first given here")
+                    .with_note("words are matched without regard to case"),
+            );
+        } else if command_words().any(|command| command == word.text) {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "`{}` is a command word, so it cannot be an object's word",
+                    word.text
+                ))
+                .with_span(word.span)
+                .with_note(format!("the command words are {}", listed(command_words()))),
+            );
+        } else if game::IGNORED_WORDS.contains(&word.text.as_str()) {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "`{}` is ignored in commands, so it cannot be an object's word",
+                    word.text
+                ))
+                .with_span(word.span)
+                .with_note(format!(
+                    "{} are ignored wherever they appear",
+                    listed(game::IGNORED_WORDS.iter().copied())
+                )),
+            );
+        } else {
+            given.insert(word.text.clone(), word.span);
+            words.push(word);
+        }
+    }
+    if diagnostics.len() == errors {
+        Ok(words)
+    } else {
+        Err(())
+    }
+}
+
+/// The command words, in order.
+fn command_words() -> impl Iterator<Item = &'static str> {
+    game::COMMAND_WORDS.iter().map(|&(word, _)| word)
+}
+
+/// `words` as a list in prose: "`a`, `b` and `c`".
+fn listed<'a>(words: impl Iterator<Item = &'a str>) -> String {
+    let words: Vec<String> = words.map(|word| format!("`{word}`")).collect();
+    match words.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// One word of a `words` list: a string literal of ASCII letters and
+/// digits, starting with a letter, lower-cased.
+fn word(value: &Expr) -> Result<Word, Diagnostic> {
+    let Expr::Str { parts, span } = value else {
+        return Err(Diagnostic::error("each word must be a string literal")
+            .with_span(value.span())
+            .with_note(
+                "`words` is a list of string literals, such as `words = \"shell\", \"seashell\";`",
+            ));
+    };
+    let mut text = String::new();
+    for part in parts {
+        match part {
+            StrPart::Text(written) => text.push_str(&written.text),
+            StrPart::Var(name) => {
+                return Err(Diagnostic::error("a word cannot interpolate a binding")
+                    .with_span(name.span)
+                    .with_note(
+                        "the words the player can type are fixed when the game is compiled",
+                    ));
+            }
+        }
+    }
+    let valid = text.starts_with(|c: char| c.is_ascii_alphabetic())
+        && text.chars().all(|c| c.is_ascii_alphanumeric());
+    if !valid {
+        return Err(Diagnostic::error(if text.is_empty() {
+            "a word cannot be empty".to_string()
+        } else {
+            format!("`{text}` is not a word the player can type")
+        })
+        .with_span(*span)
+        .with_note("a word starts with an ASCII letter and continues with ASCII letters and digits")
+        .with_note("nouns of more than one word are not supported"));
+    }
+    Ok(Word {
+        text: text.to_ascii_lowercase(),
+        span: *span,
+    })
 }
 
 /// The value of an `x` or `y` property: an integer literal.
@@ -4056,6 +4192,124 @@ mod tests {
         }
     }
 
+    #[test]
+    fn object_words() {
+        let text = format!(
+            "{EGO}room r {{}}\n\
+             object shell {{ words = \"Shell\", \"seashell2\"; name = \"a shell\"; }}\n\
+             object rock {{ words = \"rock\"; }}\n\
+             object pebble {{}}"
+        );
+        let game = check_text(&text).unwrap();
+        let words = |object: usize| -> Vec<&str> {
+            game.managed[object]
+                .words
+                .iter()
+                .map(|word| word.text.as_str())
+                .collect()
+        };
+        assert_eq!(words(0), ["shell", "seashell2"]);
+        assert_eq!(words(1), ["rock"]);
+        assert!(words(2).is_empty());
+        let span = game.managed[0].words[0].span;
+        assert_eq!(&text[span.start..span.end], "\"Shell\"");
+    }
+
+    #[test]
+    fn object_word_errors() {
+        let explained = |objects: &str| {
+            explain(&format!("{EGO}room r {{}} {objects}"))
+                .into_iter()
+                .map(|(message, at, notes)| (message, at.to_string(), notes))
+                .collect::<Vec<_>>()
+        };
+        let one = |objects: &str| {
+            let mut errors = explained(objects);
+            assert_eq!(errors.len(), 1, "{objects}: {errors:?}");
+            let (message, at, _) = errors.remove(0);
+            (message, at)
+        };
+        let pair = |message: &str, at: &str| (message.to_string(), at.to_string());
+        for (word, at) in [
+            ("\"sea shell\"", "\"sea shell\""),
+            ("\"2nd\"", "\"2nd\""),
+            ("\"caf\u{e9}\"", "\"caf\u{e9}\""),
+        ] {
+            let objects = format!("object o {{ words = {word}; }}");
+            assert_eq!(
+                one(&objects),
+                pair(
+                    &format!(
+                        "`{}` is not a word the player can type",
+                        &word[1..word.len() - 1]
+                    ),
+                    at
+                )
+            );
+        }
+        assert_eq!(
+            one("object o { words = \"\"; }"),
+            pair("a word cannot be empty", "\"\"")
+        );
+        assert_eq!(
+            one("object o { words = 3; }"),
+            pair("each word must be a string literal", "3")
+        );
+        assert_eq!(
+            one("let $n = 1; object o { words = \"a$n\"; }"),
+            pair("a word cannot interpolate a binding", "$n")
+        );
+        let (message, at, notes) =
+            explained("object o { words = \"shell\", \"SHELL\"; }").remove(0);
+        assert_eq!(
+            (message.as_str(), at.as_str()),
+            ("word `shell` is repeated", "\"SHELL\"")
+        );
+        assert_eq!(notes[0], "first given here");
+        let (message, at, notes) = explained("object o { words = \"Get\"; }").remove(0);
+        assert_eq!(
+            (message.as_str(), at.as_str()),
+            (
+                "`get` is a command word, so it cannot be an object's word",
+                "\"Get\""
+            )
+        );
+        assert_eq!(
+            notes,
+            ["the command words are `take`, `get`, `drop`, `inventory` and `i`"]
+        );
+        assert_eq!(
+            one("object o { words = \"an\"; }"),
+            pair(
+                "`an` is ignored in commands, so it cannot be an object's word",
+                "\"an\""
+            )
+        );
+        let (message, at, notes) =
+            explained("object o { words = \"rock\"; } object p { words = \"stone\", \"Rock\"; }")
+                .remove(0);
+        assert_eq!(
+            (message.as_str(), at.as_str()),
+            ("word `rock` already names object `o`", "\"Rock\"")
+        );
+        assert_eq!(notes[0], "given to `o` here");
+        // Every error in a list is reported, and a fragment adds no second
+        // list.
+        assert_eq!(
+            explained("object o { words = \"1\", \"take\", \"x y\"; }").len(),
+            3
+        );
+        assert_eq!(
+            one("object o { words = \"a1\"; } object o { words = \"b1\"; }"),
+            pair("`words` is set more than once", "words")
+        );
+        // Unmanaged objects have no words.
+        let errors = explained(
+            "view v { file = \"v.agv\"; } unmanaged object o { view = v; words = \"o\"; }",
+        );
+        assert_eq!(errors[0].1, "words");
+    }
+
     /// The objects and rooms the location method tests use.
     const PLACES: &str = "object ego { location = r; } room r {} room s { picture = p; }\n\
         view v { file = \"v.agv\"; } picture p { file = \"p.agp\"; }\n\
@@ -4363,15 +4617,10 @@ mod tests {
                 ),
             ]
         );
-        // A managed object's `words` come later. Its view is used.
-        assert_eq!(
-            explained("object crab { view = v; words = \"crab\"; }"),
-            [(
-                "property `words` is not supported on managed objects yet".to_string(),
-                "words".to_string(),
-                vec![]
-            )]
-        );
+        // A managed object's view is used, so it is not reported unused.
+        let text =
+            format!("{EGO}room r {{}} view v {{ file = \"v.agv\"; }} object crab {{ view = v; }}");
+        assert!(check_text(&text).is_ok());
     }
 
     #[test]
