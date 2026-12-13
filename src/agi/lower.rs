@@ -108,7 +108,7 @@ use std::collections::BTreeSet;
 
 use crate::diagnostic::Diagnostic;
 use crate::fold;
-use crate::game::{Direction, Expr, Game, Position, Segment, Stmt, Text, Type};
+use crate::game::{Direction, Expr, Game, Location, Position, Segment, Stmt, Text, Type};
 use crate::source::Span;
 
 use super::code::{self, Code, PICTURE_VAR};
@@ -184,6 +184,21 @@ const MAX_OBJECTS: usize = 15;
 const HORIZON: u64 = 36;
 /// The highest logic number.
 const MAX_LOGIC: usize = 255;
+/// The most rooms a game with managed objects can have: an item in room 255
+/// is carried.
+const MAX_ROOMS_WITH_ITEMS: usize = 254;
+/// The most managed objects: items 1 to 255, after the placeholder item 0.
+const MAX_ITEMS: usize = 255;
+/// The most portable objects, so that every set of carried objects fits the
+/// interpreter's inventory screen, two names to a row on rows 2 to 23.
+const MAX_PORTABLE: usize = 44;
+/// The longest inventory name that does not run into the name beside it on
+/// the inventory screen.
+const MAX_NAME_LEN: usize = 18;
+/// The room of an item that is carried.
+const CARRIED: u8 = 255;
+/// The room of an item that is nowhere.
+const NOWHERE: u8 = 0;
 /// The entries in the interpreter's script buffer, which records every
 /// logic, view and picture loaded, and every picture drawn or discarded,
 /// since the last `new.room`, so that restoring a game can do them again
@@ -194,7 +209,8 @@ pub(super) const SCRIPT_SIZE: usize = 50;
 /// `draw.pic` and `discard.pic`.
 const PICTURE_ENTRIES: usize = 3;
 
-/// Encoded AGI resources, each indexed by its resource number.
+/// Encoded AGI resources, each indexed by its resource number, and the
+/// inventory items.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Resources {
     pub logics: Vec<Vec<u8>>,
@@ -202,6 +218,10 @@ pub struct Resources {
     pub pictures: Vec<Vec<u8>>,
     /// View files, packaged unchanged.
     pub views: Vec<Vec<u8>>,
+    /// The inventory items after the placeholder item 0, one for each
+    /// managed object, in order: its name, empty if it is not portable, and
+    /// its starting room.
+    pub items: Vec<(Vec<u8>, u8)>,
 }
 
 /// Shows `ego` standing, rather than walking on the spot, while it is not
@@ -324,6 +344,10 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         );
         return Err(diagnostics);
     }
+    if let Some(error) = item_limits(game) {
+        diagnostics.push(error);
+        return Err(diagnostics);
+    }
     // Values are checked before storage is allocated, which needs to know
     // which `let` bindings have known values.
     let storage = fold::fold(game, LIMITS).and_then(|folded| {
@@ -381,6 +405,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
 
     let room_numbers = room_numbers(game);
     let start = room_numbers[game.start_room];
+    let items = items(game, &room_numbers, &mut diagnostics);
     let mut new_game = vec![
         Instr::Set(STARTED_FLAG),
         Instr::AssignN(SPEED_VAR, NORMAL_SPEED),
@@ -724,10 +749,141 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             logics,
             pictures,
             views: view_data,
+            items,
         })
     } else {
         Err(diagnostics)
     }
+}
+
+/// Checks the limits on rooms and managed objects that the inventory items
+/// set.
+fn item_limits(game: &Game) -> Option<Diagnostic> {
+    let backend = "this is a limit of the AGI backend, not of the language";
+    if !game.managed.is_empty()
+        && let Some(extra) = game.rooms.get(MAX_ROOMS_WITH_ITEMS)
+    {
+        return Some(
+            Diagnostic::error("too many rooms for AGI in a game with managed objects")
+                .with_span(extra.span)
+                .with_note(format!(
+                    "AGI records a carried object as being in room 255, so a game with \
+                     managed objects can have at most {MAX_ROOMS_WITH_ITEMS} rooms"
+                ))
+                .with_note_at(
+                    game.managed[0].span,
+                    "the first managed object is declared here",
+                ),
+        );
+    }
+    if let Some(extra) = game.managed.get(MAX_ITEMS) {
+        return Some(
+            Diagnostic::error("too many managed objects for AGI")
+                .with_span(extra.span)
+                .with_note(format!(
+                    "each managed object is an AGI inventory item, and there can be at most \
+                     {MAX_ITEMS}"
+                ))
+                .with_note(backend),
+        );
+    }
+    let mut portable = game
+        .managed
+        .iter()
+        .filter(|object| object.inventory_name.is_some());
+    if let Some(extra) = portable.nth(MAX_PORTABLE) {
+        return Some(
+            Diagnostic::error("too many portable objects for AGI")
+                .with_span(extra.span)
+                .with_note(format!(
+                    "the AGI inventory screen shows at most {MAX_PORTABLE} names, so at most \
+                     {MAX_PORTABLE} objects can have a `name`"
+                ))
+                .with_note(backend),
+        );
+    }
+    None
+}
+
+/// The inventory items, checking each portable object's name.
+fn items(
+    game: &Game,
+    room_numbers: &[u8],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<(Vec<u8>, u8)> {
+    game.managed
+        .iter()
+        .map(|object| {
+            let name = object
+                .inventory_name
+                .as_ref()
+                .map(|text| {
+                    let errors = check_name(text);
+                    let name = text.written().expect("names do not interpolate");
+                    diagnostics.extend(errors);
+                    name.into_bytes()
+                })
+                .unwrap_or_default();
+            let room = match object.start {
+                Location::Room(room) => room_numbers[room],
+                Location::Ego => CARRIED,
+                Location::Nowhere => NOWHERE,
+            };
+            (name, room)
+        })
+        .collect()
+}
+
+/// Checks that an inventory name can be shown on the interpreter's
+/// inventory screen: printable ASCII except `%`, as for messages, and at
+/// most [`MAX_NAME_LEN`] characters, but at least one.
+fn check_name(text: &Text) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    let written = || {
+        text.segments.iter().flat_map(|segment| match segment {
+            Segment::Written(written) => written.text.chars().zip(&written.spans).collect(),
+            Segment::Value { .. } => Vec::new(),
+        })
+    };
+    if let Some((c, &span)) = written().find(|&(c, _)| !(' '..='~').contains(&c)) {
+        diagnostics.push(
+            Diagnostic::error(format!(
+                "character U+{:04X} cannot be used in an inventory name",
+                c as u32
+            ))
+            .with_span(span)
+            .with_note(
+                "inventory names may only contain printable ASCII characters \
+                 (U+0020 to U+007E) so far",
+            ),
+        );
+    }
+    if let Some((_, &span)) = written().find(|&(c, _)| c == '%') {
+        diagnostics.push(
+            Diagnostic::error("`%` cannot be used in an AGI 2 inventory name")
+                .with_span(span)
+                .with_note("the AGI 2 interpreter treats `%` in an inventory name as formatting")
+                .with_note("this is a limitation of the AGI 2 target, not of Questive strings"),
+        );
+    }
+    let length = written().count();
+    if length == 0 || length > MAX_NAME_LEN {
+        diagnostics.push(
+            Diagnostic::error(if length == 0 {
+                "an inventory name cannot be empty".to_string()
+            } else {
+                format!(
+                    "this inventory name is {length} characters long, which is too long for AGI"
+                )
+            })
+            .with_span(text.span)
+            .with_note(format!(
+                "the AGI inventory screen shows two names to a row, so a name can be at most \
+                 {MAX_NAME_LEN} characters long"
+            )),
+        );
+    }
+    diagnostics
 }
 
 /// The logic number of each of the game's rooms, by index, from 1, in the
@@ -2676,6 +2832,132 @@ mod tests {
                 column("must be from 0 to 155"),
                 row("must be from 3 to 167")
             ]
+        );
+    }
+
+    #[test]
+    fn managed_objects_are_inventory_items() {
+        // Rooms are numbered in the order of the area tree, so `s`, in the
+        // area, is logic 2 and `t` logic 3.
+        let text = "object ego { location = r; }\n\
+                    room r {} area a { room s {} } room t {} area a { }\n\
+                    object rock { location = t; }\n\
+                    object shell { name = \"a seashell\"; location = s; }\n\
+                    object candle { name = \"a stub of candle\"; location = ego; }\n\
+                    object ghost { name = \"a ghost\"; }";
+        let resources = compile(text, &[]).unwrap();
+        assert_eq!(
+            resources.items,
+            [
+                (Vec::new(), 3),
+                (b"a seashell".to_vec(), 2),
+                (b"a stub of candle".to_vec(), 255),
+                (b"a ghost".to_vec(), 0),
+            ]
+        );
+        // A game without managed objects has only the placeholder item.
+        let resources = compile("object ego { location = r; } room r {}", &[]).unwrap();
+        assert!(resources.items.is_empty());
+    }
+
+    #[test]
+    fn inventory_name_errors() {
+        let explained = |name: &str| -> Vec<(String, String)> {
+            let text = format!(
+                "object ego {{ location = r; }} room r {{}} object key {{ name = \"{name}\"; }}"
+            );
+            compile(&text, &[])
+                .unwrap_err()
+                .into_iter()
+                .map(|d| {
+                    let span = d.span.unwrap();
+                    (d.message, text[span.start..span.end].to_string())
+                })
+                .collect()
+        };
+        let one = |message: &str, at: &str| vec![(message.to_string(), at.to_string())];
+        assert_eq!(
+            explained("a clé"),
+            one("character U+00E9 cannot be used in an inventory name", "é")
+        );
+        assert_eq!(
+            explained("100% key"),
+            one("`%` cannot be used in an AGI 2 inventory name", "%")
+        );
+        assert_eq!(
+            explained(""),
+            one("an inventory name cannot be empty", "\"\"")
+        );
+        let long = "a very long old key";
+        assert_eq!(
+            explained(long),
+            one(
+                "this inventory name is 19 characters long, which is too long for AGI",
+                &format!("\"{long}\"")
+            )
+        );
+        // Eighteen characters fit, and every printable character but `%`.
+        let text = "object ego { location = r; } room r {}\n\
+                    object a { name = \"a long rusty key!~\"; }\n\
+                    object b { name = \" !#&'()*+,-./0123\"; }";
+        assert!(compile(text, &[]).is_ok());
+    }
+
+    #[test]
+    fn item_limits() {
+        let game = |rooms: usize, objects: &str| {
+            let mut text = String::from("object ego { location = r0; }\n");
+            for i in 0..rooms {
+                text += &format!("room r{i} {{}}\n");
+            }
+            text + objects
+        };
+        let error = |text: &str| {
+            let errors = compile(text, &[]).unwrap_err();
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            let span = errors[0].span.unwrap();
+            (
+                errors[0].message.clone(),
+                text[span.start..span.end].to_string(),
+            )
+        };
+        // 255 rooms are allowed without managed objects, and 254 with them.
+        assert!(compile(&game(255, ""), &[]).is_ok());
+        assert!(compile(&game(254, "object o {}"), &[]).is_ok());
+        assert_eq!(
+            error(&game(255, "object o {}")),
+            (
+                "too many rooms for AGI in a game with managed objects".to_string(),
+                "r254".to_string()
+            )
+        );
+        // 255 managed objects are allowed.
+        let objects = |n: usize| {
+            (0..n)
+                .map(|i| format!("object o{i} {{}}\n"))
+                .collect::<String>()
+        };
+        assert!(compile(&game(1, &objects(255)), &[]).is_ok());
+        assert_eq!(
+            error(&game(1, &objects(256))),
+            (
+                "too many managed objects for AGI".to_string(),
+                "o255".to_string()
+            )
+        );
+        // 44 portable objects are allowed, among others that are not.
+        let portable = |n: usize| {
+            (0..n)
+                .map(|i| format!("object o{i} {{}} object p{i} {{ name = \"p\"; }}\n"))
+                .collect::<String>()
+        };
+        assert!(compile(&game(1, &portable(44)), &[]).is_ok());
+        assert_eq!(
+            error(&game(1, &portable(45))),
+            (
+                "too many portable objects for AGI".to_string(),
+                "p44".to_string()
+            )
         );
     }
 

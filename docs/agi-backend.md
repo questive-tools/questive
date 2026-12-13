@@ -18,7 +18,7 @@ The backend has two stages, kept separate from the engine-independent game repre
 | `SNDDIR` | Empty: there are no sounds yet |
 | `VOL.0` | Every logic, then every picture, then every view, each with a 5-byte header (`12 34`, volume, little-endian length) |
 | `WORDS.TOK` | No vocabulary: 26 empty letter offsets and a terminator |
-| `OBJECT` | One placeholder inventory item, `?`, and room for 16 animated objects, encrypted |
+| `OBJECT` | Room for 16 animated objects, a placeholder inventory item, `?`, and an item for each managed object, encrypted |
 
 Before writing, `qvc` checks the output directory for entries with these names, ignoring case as DOS does. If any exist, it writes nothing and reports them, so a mistaken `-o` cannot destroy an existing game. With `--force` it removes those entries and creates new files, so a symbolic link is replaced rather than followed. Directories are never replaced, and other files, such as the interpreter's, are kept. Writing is not transactional: an error partway through can leave a mix of old and new files.
 
@@ -190,7 +190,7 @@ An `ego` without a view may still have a starting position. Nothing is drawn, an
 
 ## Objects
 
-An unmanaged object (see [Decorative animated objects](DESIGN.md#decorative-animated-objects)) is an animated object of its own, numbered from 1 in declaration order, after `ego`. The generated `OBJECT` file gives the interpreter 16 animated objects, so a 16th unmanaged object is an error. Managed objects (see [Objects, locations and inventory](DESIGN.md#objects-locations-and-inventory)) are accepted, but have no properties or code yet: they take no animated-object number and change none of the generated files. Each view used by `ego` or another object is numbered from 0 in declaration order.
+An unmanaged object (see [Decorative animated objects](DESIGN.md#decorative-animated-objects)) is an animated object of its own, numbered from 1 in declaration order, after `ego`. The generated `OBJECT` file gives the interpreter 16 animated objects, so a 16th unmanaged object is an error. Managed objects take no animated-object number yet (see [Inventory items](#inventory-items)). Each view used by `ego` or another object is numbered from 0 in declaration order.
 
 A room logic sets up every object its code may show, right after drawing the picture and `ego` and before any handler runs. That includes the `on enter` of each area the room is in and the `on exit` of each area one of its exits leaves (see [Areas](#areas)), whose code is part of the room's logic:
 
@@ -317,11 +317,24 @@ Expressions are worked out in temporary variables and flags, which follow the bi
 
 Before dividing by a variable, the code tests it for zero. If it is zero, the game prints `Questive runtime error: division by zero.` and quits with `quit(1)`, the same command `quit()` uses, rather than letting the processor's divide error stop the interpreter. A compile-time-known divisor is never zero, so it is not tested.
 
+## Inventory items
+
+Each managed object (see [Objects, locations and inventory](DESIGN.md#objects-locations-and-inventory)) is an inventory item in the `OBJECT` file, numbered from 1 in declaration order, after the placeholder item 0, `?`, in room 0. The file is laid out as [The OBJECT file](research/agi-inventory-input.md#the-object-file) describes. A game without managed objects has only the placeholder, and its `OBJECT` file is the same as before M8.
+
+- **Rooms.** An item's room is where the object starts: the logic number of its room, 255 if it starts carried, or 0 if it starts nowhere. These are the interpreter's own conventions. Restarting reloads the file, so every object returns to its starting room before the new game block runs any global initializer.
+- **Names.** A portable object's item has its `name`. Any other object's item has an empty name; it can never be carried, so the inventory screen never shows it.
+- **Name characters.** A name is printable ASCII without `%`, as messages are (see [Percent signs on AGI 2](DESIGN.md#percent-signs-on-agi-2)), because the inventory screen passes it to `printf` as the format.
+- **Name length.** A name has 1 to 18 characters, so that two names fit on a row of the inventory screen.
+
+The location methods, and drawing managed objects with views, come later in M8.
+
 ## Limits
 
 These produce compilation errors:
 
-- More than 255 rooms (logics 1 to 255).
+- More than 255 rooms (logics 1 to 255), or more than 254 in a game with managed objects, as an item in room 255 is carried.
+- More than 255 managed objects (items 1 to 255), or more than 44 portable ones, the most names the inventory screen shows.
+- An inventory name that is empty, longer than 18 characters, or not printable ASCII, or that contains `%` (see [Inventory items](#inventory-items)).
 - More than 256 pictures used, counting the black picture `qvc` adds for rooms that do not declare one (pictures 0 to 255). Picture assignments can use pictures no room declares, so there can be more pictures than rooms.
 - More than 255 distinct messages in one room.
 - A room whose logic exceeds 64 KiB.

@@ -1,9 +1,9 @@
 //! Serializes AGI 2 game files.
 //!
 //! Every resource is stored in `VOL.0`: the logics, then the pictures, then
-//! the views. The game has no sounds yet, so `SNDDIR` is empty,
-//! `WORDS.TOK` has no vocabulary, and `OBJECT` holds one placeholder
-//! inventory item.
+//! the views. The game has no sounds yet, so `SNDDIR` is empty, and
+//! `WORDS.TOK` has no vocabulary. `OBJECT` holds a placeholder inventory
+//! item, then one item for each managed object.
 
 use super::OutputFile;
 use super::logic::xor;
@@ -31,7 +31,7 @@ pub fn files(resources: &Resources) -> Result<Vec<OutputFile>, TooLarge> {
         OutputFile::new("SNDDIR", Vec::new()),
         OutputFile::new("VOL.0", volume),
         OutputFile::new("WORDS.TOK", words_tok()),
-        OutputFile::new("OBJECT", object_file()),
+        OutputFile::new("OBJECT", object_file(&resources.items)),
     ])
 }
 
@@ -68,18 +68,31 @@ fn words_tok() -> Vec<u8> {
     vec![0; 53]
 }
 
-/// OBJECT with a single placeholder inventory item, "?", in room 0, and room
-/// for 16 animated objects.
-fn object_file() -> Vec<u8> {
+/// OBJECT with room for 16 animated objects, and its inventory items: a
+/// placeholder item 0, "?", in room 0, then `items`, each a name and a
+/// starting room. Name offsets count from the start of the item table, and
+/// the names follow it.
+fn object_file(items: &[(Vec<u8>, u8)]) -> Vec<u8> {
     const MAX_ANIMATED_OBJECTS: u8 = 16;
-    let name = b"?\0";
-    let header_len: u16 = 3;
+    let placeholder = (b"?".to_vec(), 0);
+    let items: Vec<&(Vec<u8>, u8)> = std::iter::once(&placeholder).chain(items).collect();
+    let table_len = 3 * items.len();
     let mut out = Vec::new();
-    out.extend(header_len.to_le_bytes());
+    out.extend(
+        u16::try_from(table_len)
+            .expect("item count checked")
+            .to_le_bytes(),
+    );
     out.push(MAX_ANIMATED_OBJECTS);
-    out.extend(header_len.to_le_bytes()); // name offset
-    out.push(0); // starting room
-    out.extend_from_slice(name);
+    let mut names = Vec::new();
+    for (name, room) in &items {
+        let offset = u16::try_from(table_len + names.len()).expect("OBJECT size checked");
+        out.extend(offset.to_le_bytes());
+        out.push(*room);
+        names.extend_from_slice(name);
+        names.push(0);
+    }
+    out.extend(names);
     xor(&mut out);
     out
 }
@@ -130,6 +143,7 @@ mod tests {
             logics: vec![vec![1]],
             pictures: vec![vec![0xF0, 1, 0xFF], vec![0xFF]],
             views: vec![vec![7, 8]],
+            items: Vec::new(),
         })
         .unwrap();
         assert_eq!(file(&files, "LOGDIR"), [0, 0, 0]);
@@ -154,9 +168,23 @@ mod tests {
 
     #[test]
     fn object_file_matches_the_experiment() {
-        let mut data = object_file();
+        let mut data = object_file(&[]);
         xor(&mut data);
         assert_eq!(data, [3, 0, 16, 3, 0, 0, b'?', 0]);
+    }
+
+    #[test]
+    fn object_file_items() {
+        let mut data = object_file(&[
+            (b"a shell".to_vec(), 2),
+            (Vec::new(), 0),
+            (b"candle".to_vec(), 255),
+        ]);
+        xor(&mut data);
+        let mut expected = vec![12, 0, 16];
+        expected.extend([12, 0, 0, 14, 0, 2, 22, 0, 0, 23, 0, 255]);
+        expected.extend(b"?\0a shell\0\0candle\0");
+        assert_eq!(data, expected);
     }
 
     #[test]
@@ -166,12 +194,14 @@ mod tests {
             logics: vec![vec![0; 0xFFF0]; 16],
             pictures: vec![vec![0; 0xFFF0]],
             views: Vec::new(),
+            items: Vec::new(),
         };
         assert_eq!(files(&resources), Err(TooLarge));
         let resources = Resources {
             logics: vec![vec![0; 0xFFF0]; 15],
             pictures: vec![vec![0; 0xFFF0]],
             views: vec![vec![0; 0xFFF0]],
+            items: Vec::new(),
         };
         assert_eq!(files(&resources), Err(TooLarge));
     }
