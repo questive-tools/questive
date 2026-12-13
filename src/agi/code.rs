@@ -147,9 +147,9 @@ pub struct Placed {
     pub x: u8,
     pub y: u8,
     /// Whether it can ever be in each room, by index into the game's rooms:
-    /// the room it starts in, and those it is moved to. A room sets up the
-    /// objects that can be in it when it is entered, and only they are
-    /// drawn or erased there.
+    /// the room it starts in, and those it is moved to, or every room if
+    /// the player can drop it. A room sets up the objects that can be in it
+    /// when it is entered, and only they are drawn or erased there.
     pub rooms: Vec<bool>,
 }
 
@@ -2029,7 +2029,9 @@ mod tests {
                 Cond::IsSet(f) => flags[usize::from(*f)],
                 Cond::Not(cond) => !test(cond, vars, flags),
                 Cond::All(conds) => conds.iter().all(|c| test(c, vars, flags)),
-                Cond::Controller(_) | Cond::Has(_) | Cond::ObjInRoom(..) => unreachable!(),
+                Cond::Controller(_) | Cond::Has(_) | Cond::ObjInRoom(..) | Cond::Said(_) => {
+                    unreachable!()
+                }
             }
         }
         fn go(
