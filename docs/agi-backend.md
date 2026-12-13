@@ -37,7 +37,9 @@ if (!isset(f200)) {     // the first cycle of a new game
         set.key(0, 63, c2); // F5
         set.key(0, 65, c3); // F7
         set.key(0, 67, c4); // F9
+        set.key(9, 0, c5);  // Tab, in a game with commands
     }
+    accept.input();     // in a game with commands (see Built-in commands)
     set(f201);          // if ego has a view: place it when it is first drawn
     ...                 // initialize the global bindings
     new.room(START);    // ends this cycle
@@ -54,7 +56,11 @@ if (controller(c3)) {
 if (controller(c4)) {
     restart.game();     // asks the player first
 }
+if (controller(c5)) {   // in a game with commands
+    status();           // the inventory screen
+}
 call.v(v0);             // v0 is the current room
+...                     // the built-in commands (see Built-in commands)
 return();
 ```
 
@@ -391,9 +397,73 @@ The words the player can type are in `WORDS.TOK`, laid out as [WORDS.TOK](resear
 | `inventory`, `i` | 4 |
 | An object's `words` | 5 for the first object with words, then one more for each, in declaration order |
 
-Groups 1 and 9999 have meanings of their own in `said()`, so they are not used. A game in which no managed object has a `name` or `words` has nothing to command, and keeps the empty vocabulary of games before M8, so the tutorials' files are unchanged. Every other game lists `a` and `i`, which the parser skips when they are not listed. Nothing reads the vocabulary yet: the built-in commands come later in M8. The limit of 35 characters for a word assumes that all 40 characters of the input line can be typed; that is to be checked on both interpreters with `take` and `drop` and a word of 35 characters once commands are read.
+Groups 1 and 9999 have meanings of their own in `said()`, so they are not used. A game in which no managed object has a `name` or `words` has nothing to command, and keeps the empty vocabulary of games before M8, so the tutorials' files are unchanged. Every other game lists `a` and `i`, which the parser skips when they are not listed, and has the [built-in commands](#built-in-commands). A word has at most 33 characters, so that `take ` or `drop ` and the word fit on the input line of every interpreter: 2.936 takes 40 characters, but ScummVM 2026.1.0 only 38 (see [WORDS.TOK](research/agi-inventory-input.md#wordstok)).
 
 A game with words was run on interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0: both loaded its `WORDS.TOK` and played as without words. The probe that established the layout read the same encoding on both (see [the probe](research/agi-inventory-input.md#the-probe)), and `cargo test` checks that `qvc` writes the bytes the probe wrote for the same vocabulary.
+
+## Built-in commands
+
+A game with commands (see [Words](#words)) turns input on with `accept.input` in the new game block, and maps Tab to a controller that shows the interpreter's inventory screen with `status()` (see [the design](DESIGN.md#built-in-commands)). Other games compile as before, without an input line. The inventory screen lists the names of the items carried, which are exactly the portable objects the player carries (see [Inventory items](#inventory-items)).
+
+Logic 0 runs the commands after the room's logic, in a cycle in which the player has typed a line, which sets flag 2. The room's logic has then run in full, including its `on enter` in the first cycle in a room. A line typed in a cycle in which the room changes is discarded (see [Typed input](research/agi-inventory-input.md#typed-input)). Each object with words has two commands, tested with `said()`, which compares the line's words, without the ignored ones, with the groups it is given. A match sets flag 4, so later `said()` tests fail, and a line matches one command at most:
+
+```text
+if (isset(f2)) {                    // a line was typed
+    if (said(2, G)) {               // take, get: G is the object's group
+        if (has(iN)) {              // if it is portable
+            print("You already have that.");
+        }
+        if (!has(iN)) {
+            if (!obj.in.room(iN, v0)) {
+                print("You don't see that here.");
+            }
+            if (obj.in.room(iN, v0)) {
+                get(iN);            // or, if it is not portable, print("You can't take that.")
+                erase(oM);          // if it has a view
+                print("Taken.");
+            }
+        }
+    }
+    if (said(3, G)) {               // drop
+        if (!has(iN)) {
+            print("You aren't carrying that.");
+        }
+        if (has(iN)) {              // if it is portable
+            put(iN, v0);
+            ...                     // if it has a view: set it up, as on entry
+            get.posn(o0, vX, vY);   // at ego's feet
+            position.v(oM, vX, vY);
+            draw(oM);
+            get.posn(oM, vX, vY);   // where it was drawn
+            print("Dropped.");
+        }
+    }
+    ...                             // the other objects
+    if (said(4)) {                  // inventory, i
+        status();
+    }
+    if (!isset(f4)) {               // nothing matched
+        if (greatern(v9, 0)) {      // the position of the first unknown word
+            print("I don't understand that word.");
+        }
+        if (!greatern(v9, 0)) {
+            print("I don't understand.");
+        }
+    }
+}
+```
+
+AGI logic has no `else`, so each branch tests the opposite of the one before, and comes after it only when the earlier branch cannot change what the later one tests. An empty line, or one of ignored words only, leaves flag 2 clear, and gets no response. `v9` is only read when flag 2 is set; a line of known words leaves it 0.
+
+`get.posn(o0, ...)` gives `ego`'s position: the column of its left edge and the row of its bottom edge, so a dropped object stands at `ego`'s feet, and `draw` moves it nearby if it cannot stand there. A portable object with a view can therefore be dropped in any room. Every room draws it on entry if it is there, setting it up first, as dropping it does, and a move in the room's code erases it, as for an object that can be in the room (see [Placed objects](#placed-objects)). A portable object with a view needs `ego` to have one.
+
+A test game, not part of the repository, with chapter 8's beach and cove, a portable shell without a view, a portable crab with chapter 8's crab view, a rock that is not portable, a candle that starts carried and has no words, and an object whose word has 33 characters, was run on interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, typing with `xdotool`. On both:
+
+- `take shell` showed "Taken." and then "You already have that.", as did `get seashell`. `take rock` showed "You can't take that.", `xyzzy` "I don't understand that word.", `rock` "I don't understand.", and `the` nothing.
+- `take crab` erased the crab. After walking `ego` to the rock, `drop crab` drew it at `ego`'s feet.
+- `i` and Tab showed the inventory screen with "a shell" and "a candle", and any key returned to the game.
+- `take` and `drop` with the 33-character word, a line of 38 characters, worked. With a 35-character word, 2.936 kept the whole 40-character line, but ScummVM kept 38 characters and answered "I don't understand that word.", which set the limit (see [Words](#words)).
+- A game saved after dropping the crab and restored after a restart showed the crab at `ego`'s feet again, and the inventory as it was saved. The restart had put it back where it was declared.
 
 ## Limits
 
@@ -402,7 +472,7 @@ These produce compilation errors:
 - More than 255 rooms (logics 1 to 255), or more than 254 in a game with managed objects, as an item in room 255 is carried.
 - More than 255 managed objects (items 1 to 255), or more than 44 portable ones, the most names the inventory screen shows.
 - An inventory name that is empty, only spaces, longer than 18 characters, or not printable ASCII, or that contains `%` (see [Inventory items](#inventory-items)).
-- A word longer than 35 characters, which would not fit on the 40-character input line after `take ` or `drop `, or a vocabulary whose `WORDS.TOK` would be larger than 65,535 bytes, as its letter index holds 16-bit offsets. The error is at the first word, in alphabetical order, that does not fit, or, if that is a built-in word such as `take`, at the object's word before it (see [Words](#words)). A word that is too long is left out of the vocabulary, so it is not also counted against its size.
+- A word longer than 33 characters, which would not fit on ScummVM's input line, of 38 characters, after `take ` or `drop ` (see [Words](#words)), or a vocabulary whose `WORDS.TOK` would be larger than 65,535 bytes, as its letter index holds 16-bit offsets. The error is at the first word, in alphabetical order, that does not fit, or, if that is a built-in word such as `take`, at the object's word before it (see [Words](#words)). A word that is too long is left out of the vocabulary, so it is not also counted against its size.
 - More than 256 pictures used, counting the black picture `qvc` adds for rooms that do not declare one (pictures 0 to 255). Picture assignments can use pictures no room declares, so there can be more pictures than rooms.
 - More than 255 distinct messages in one room.
 - A room whose logic exceeds 64 KiB.

@@ -173,6 +173,26 @@ const KEYS: [((u8, u8), u8, Instr); 4] = [
     // F9 restarts, asking the player first.
     ((0, 0x43), 4, Instr::RestartGame),
 ];
+/// Tab, which shows the inventory in a game with commands, and the
+/// controller it sets.
+const TAB_KEY: (u8, u8) = (9, 0);
+const INVENTORY_CONTROLLER: u8 = 5;
+/// Set by the interpreter when the player has typed a line this cycle.
+const INPUT_FLAG: u8 = 2;
+/// Set by the interpreter when `said()` has matched this cycle's line.
+const SAID_FLAG: u8 = 4;
+/// The position of the first word the interpreter did not know in this
+/// cycle's line, counting from 1, or 0.
+const UNKNOWN_WORD_VAR: u8 = 9;
+/// The built-in commands' responses (see the design's Built-in commands).
+const TAKEN: &str = "Taken.";
+const DROPPED: &str = "Dropped.";
+const ALREADY_HAVE: &str = "You already have that.";
+const NOT_HERE: &str = "You don't see that here.";
+const CANNOT_TAKE: &str = "You can't take that.";
+const NOT_CARRYING: &str = "You aren't carrying that.";
+const UNKNOWN_WORD: &str = "I don't understand that word.";
+const NOT_UNDERSTOOD: &str = "I don't understand.";
 /// A picture that fills the screen with black: `draw.pic` clears the
 /// screen to white, then the whole of it is filled.
 const BLACK_PICTURE: &[u8] = &[0xF0, 0x00, 0xF8, 0, 0, 0xFF];
@@ -200,9 +220,10 @@ const MAX_PORTABLE: usize = 44;
 const MAX_NAME_LEN: usize = 18;
 /// The room of an item that is carried.
 const CARRIED: u8 = 255;
-/// The longest word that fits on the 40-character input line after
-/// `take ` or `drop `.
-const MAX_WORD_LEN: usize = 35;
+/// The longest word that fits on the input line after `take ` or `drop `
+/// on every interpreter: 2.936 takes 40 characters, but ScummVM 2026.1.0
+/// only 38.
+const MAX_WORD_LEN: usize = 33;
 /// The largest `WORDS.TOK`, whose letter index holds 16-bit offsets.
 const MAX_WORDS_TOK: usize = 0xFFFF;
 /// The group of the words commands ignore, which `said()` skips.
@@ -452,14 +473,23 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         Instr::Set(STARTED_FLAG),
         Instr::AssignN(SPEED_VAR, NORMAL_SPEED),
     ];
-    let keys = KEYS
+    // A game with words has commands: it turns input on, and Tab shows the
+    // inventory.
+    let commands = !words.is_empty();
+    let mut keys: Vec<Instr> = KEYS
         .iter()
         .map(|&((ascii, scan), controller, _)| Instr::SetKey(ascii, scan, controller))
         .collect();
+    if commands {
+        keys.push(Instr::SetKey(TAB_KEY.0, TAB_KEY.1, INVENTORY_CONTROLLER));
+    }
     new_game.push(Instr::If(
         Cond::Not(Box::new(Cond::IsSet(RESTART_FLAG))),
         keys,
     ));
+    if commands {
+        new_game.push(Instr::AcceptInput);
+    }
     if game.ego_view.is_some() {
         new_game.push(Instr::Set(PLACE_EGO_FLAG));
     }
@@ -485,20 +515,52 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     for (_, controller, command) in KEYS {
         main.push(Instr::If(Cond::Controller(controller), vec![command]));
     }
+    if commands {
+        main.push(Instr::If(
+            Cond::Controller(INVENTORY_CONTROLLER),
+            vec![Instr::Status],
+        ));
+    }
     main.push(Instr::CallV(ROOM_VAR));
     if ego.is_some() {
         main.extend(standing());
     }
+    if commands {
+        let mut add = |text: &str| {
+            main_messages
+                .number(text.as_bytes().to_vec())
+                .expect("the main logic has few messages")
+        };
+        let messages = Responses {
+            taken: add(TAKEN),
+            dropped: add(DROPPED),
+            already_have: add(ALREADY_HAVE),
+            not_here: add(NOT_HERE),
+            cannot_take: add(CANNOT_TAKE),
+            not_carrying: add(NOT_CARRYING),
+            unknown_word: add(UNKNOWN_WORD),
+            not_understood: add(NOT_UNDERSTOOD),
+        };
+        let drawn = |object: usize| {
+            let placed = animated.placed[object].as_ref()?;
+            let view = game.managed[object].view?;
+            Some((placed, set_up(placed.number, view, &view_numbers, views)))
+        };
+        main.push(command_block(game, &messages, ego.is_some(), drawn));
+    }
     main.push(Instr::Return);
-    // The main logic is small: at most one message, and a few dozen
-    // instructions for each global binding.
+    // The main logic is small: at most a few messages, a few dozen
+    // instructions for each global binding, and about 60 bytes of commands
+    // for each of at most 255 objects with words.
     let main = logic::encode(&main).and_then(|code| logic::resource(&code, &main_messages.0));
     let mut logics = Vec::new();
     match main {
         Ok(main) => logics.push(main),
         Err(_) => diagnostics.push(
-            Diagnostic::error("the global bindings are too large for an AGI logic")
-                .with_note("they are initialized in the main logic, which is limited to 64 KiB"),
+            Diagnostic::error("the main logic is too large for AGI").with_note(
+                "it initializes the global bindings and runs the built-in commands, and is \
+                     limited to 64 KiB",
+            ),
         ),
     }
 
@@ -706,23 +768,29 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         // Every managed object that can be in the room is set up, so that
         // moving it here draws it at once, and the ones here once `on draw`
         // has run are drawn with `ego`, before the room is shown. `v0` is
-        // the room the player is in.
+        // the room the player is in. An object that is only here if the
+        // player dropped it is set up only if it is here: dropping it sets
+        // it up too.
         let placed_here: Vec<(usize, &code::Placed)> = animated
             .placed
             .iter()
             .enumerate()
             .filter_map(|(object, placed)| Some((object, placed.as_ref()?)))
-            .filter(|(_, placed)| placed.rooms[index])
+            .filter(|(_, placed)| placed.rooms[index] || placed.droppable)
             .collect();
         for &(object, placed) in &placed_here {
             let view_index = game.managed[object]
                 .view
                 .expect("a placed object has a view");
-            on_enter.extend(set_up(placed.number, view_index, &view_numbers, views));
-            on_enter.push(Instr::If(
-                Cond::ObjInRoom(code::item(object), 0),
-                code::draw_placed(placed).to_vec(),
-            ));
+            let set_up = set_up(placed.number, view_index, &view_numbers, views);
+            let here = Cond::ObjInRoom(code::item(object), 0);
+            let draw = code::draw_placed(placed);
+            if placed.rooms[index] {
+                on_enter.extend(set_up);
+                on_enter.push(Instr::If(here, draw.to_vec()));
+            } else {
+                on_enter.push(Instr::If(here, set_up.into_iter().chain(draw).collect()));
+            }
         }
         // The interpreter puts no object on the screen until `show.pic` has
         // shown the picture buffer (`picVisible` in Sierra's `PICTURE.C` and
@@ -841,6 +909,107 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     }
 }
 
+/// The message numbers of the built-in commands' responses in the main
+/// logic.
+struct Responses {
+    taken: u8,
+    dropped: u8,
+    already_have: u8,
+    not_here: u8,
+    cannot_take: u8,
+    not_carrying: u8,
+    unknown_word: u8,
+    not_understood: u8,
+}
+
+/// The built-in commands, which the main logic runs after the room's logic
+/// in a cycle in which the player typed a line. Each object with words has
+/// `take` and `drop`, matched with `said()`, which marks the line matched,
+/// so a line matches one command at most. A line that matches none gets a
+/// response from the position of its first unknown word, if any. `drawn`
+/// gives, for an object with a view, how it is drawn and the commands that
+/// set it up; one that is dropped is drawn at `ego`'s feet, if `ego` is
+/// drawn.
+fn command_block<'a>(
+    game: &Game,
+    messages: &Responses,
+    ego_drawn: bool,
+    drawn: impl Fn(usize) -> Option<(&'a code::Placed, [Instr; 6])>,
+) -> Instr {
+    let here = |item| Cond::ObjInRoom(item, ROOM_VAR);
+    let not = |cond| Cond::Not(Box::new(cond));
+    let mut block = Vec::new();
+    let objects = game
+        .managed
+        .iter()
+        .enumerate()
+        .filter(|(_, object)| !object.words.is_empty());
+    for (group, (index, object)) in (FIRST_OBJECT_GROUP..).zip(objects) {
+        let item = code::item(index);
+        let portable = object.inventory_name.is_some();
+        let drawn = drawn(index);
+        // Taking: the player cannot already have an object that is not
+        // portable.
+        let mut take = Vec::new();
+        if portable {
+            take.push(Instr::If(
+                Cond::Has(item),
+                vec![Instr::Print(messages.already_have)],
+            ));
+        }
+        let mut taking = vec![Instr::If(
+            not(here(item)),
+            vec![Instr::Print(messages.not_here)],
+        )];
+        let mut taken = Vec::new();
+        if portable {
+            taken.push(Instr::Get(item));
+            if let Some((placed, _)) = &drawn {
+                taken.push(Instr::Erase(placed.number));
+            }
+            taken.push(Instr::Print(messages.taken));
+        } else {
+            taken.push(Instr::Print(messages.cannot_take));
+        }
+        taking.push(Instr::If(here(item), taken));
+        if portable {
+            take.push(Instr::If(not(Cond::Has(item)), taking));
+        } else {
+            take.extend(taking);
+        }
+        block.push(Instr::If(Cond::Said(vec![TAKE_GROUP, group]), take));
+        // Dropping, into the room the player is in, and at `ego`'s feet.
+        let mut drop = vec![Instr::If(
+            not(Cond::Has(item)),
+            vec![Instr::Print(messages.not_carrying)],
+        )];
+        if portable {
+            let mut dropped = vec![Instr::Put(item, ROOM_VAR)];
+            if let (Some((placed, set_up)), true) = (drawn, ego_drawn) {
+                dropped.extend(set_up);
+                dropped.push(Instr::GetPosn(EGO, placed.x, placed.y));
+                dropped.extend(code::draw_placed(placed));
+            }
+            dropped.push(Instr::Print(messages.dropped));
+            drop.push(Instr::If(Cond::Has(item), dropped));
+        }
+        block.push(Instr::If(Cond::Said(vec![DROP_GROUP, group]), drop));
+    }
+    block.push(Instr::If(
+        Cond::Said(vec![INVENTORY_GROUP]),
+        vec![Instr::Status],
+    ));
+    let unknown = Cond::GreaterN(UNKNOWN_WORD_VAR, 0);
+    block.push(Instr::If(
+        not(Cond::IsSet(SAID_FLAG)),
+        vec![
+            Instr::If(unknown.clone(), vec![Instr::Print(messages.unknown_word)]),
+            Instr::If(not(unknown), vec![Instr::Print(messages.not_understood)]),
+        ],
+    ));
+    Instr::If(Cond::IsSet(INPUT_FLAG), block)
+}
+
 /// An object other than `ego` that is drawn: an unmanaged object or a
 /// managed object with a view, by index.
 #[derive(Clone, Copy)]
@@ -887,11 +1056,13 @@ fn animated(
             Drawn::Managed(index) => {
                 let (x, y) =
                     storage.positions[index].expect("an object with a view has a position");
+                let managed = &game.managed[index];
                 animated.placed[index] = Some(code::Placed {
                     number,
                     x,
                     y,
                     rooms: std::mem::take(&mut rooms[index]),
+                    droppable: managed.inventory_name.is_some(),
                 });
             }
         }
@@ -1066,8 +1237,9 @@ fn vocabulary(game: &Game, diagnostics: &mut Vec<Diagnostic>) -> Vec<(String, u1
                     Diagnostic::error(format!("word `{}` is too long for AGI", word.text))
                         .with_span(word.span)
                         .with_note(format!(
-                            "an input line holds 40 characters, so a word must fit after `take ` \
-                             or `drop `: at most {MAX_WORD_LEN} characters, and this one has {}",
+                            "the input line takes 38 characters on ScummVM, and 40 on Sierra's \
+                             interpreter, so a word must fit after `take ` or `drop `: at most \
+                             {MAX_WORD_LEN} characters, and this one has {}",
                             word.text.len()
                         )),
                 );
@@ -3400,7 +3572,7 @@ mod tests {
         let rest = size - vocabulary_size(&words) - 6;
         let first = rest / 2;
         for (tail, length) in tails.into_iter().zip([first, rest - first]) {
-            assert!((1..=35).contains(&length), "{length}");
+            assert!((1..=33).contains(&length), "{length}");
             words.push(format!("{tail}{}", "q".repeat(length - 1)));
         }
         assert_eq!(vocabulary_size(&words), size);
@@ -3410,8 +3582,8 @@ mod tests {
     #[test]
     fn word_limits() {
         let one = |word: String| worded_game(&[word]);
-        assert!(compile(&one("w".repeat(35)), &[]).is_ok());
-        let long = "w".repeat(36);
+        assert!(compile(&one("w".repeat(33)), &[]).is_ok());
+        let long = "w".repeat(34);
         let text = one(long.clone());
         let errors = compile(&text, &[]).unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -3476,6 +3648,102 @@ mod tests {
             errors[0].notes[1].message,
             "the built-in word `take`, which comes after this word, does not fit"
         );
+    }
+
+    /// A game with every kind of object the built-in commands treat
+    /// differently. Items: the shell 1, the lamp 2, the rock 3 and the
+    /// candle 4. The beach is room 1 and the cove room 2. The lamp is
+    /// animated object 1.
+    const COMMANDS: &str = "object ego { location = beach; view = v; x = 70; y = 100; }\n\
+        view v { file = \"v.agv\"; }\n\
+        object shell { name = \"a shell\"; words = \"shell\", \"seashell\"; location = beach; }\n\
+        object lamp { name = \"a lamp\"; words = \"lamp\"; view = v; location = cove; x = 10; y = 50; }\n\
+        object rock { words = \"rock\"; location = beach; }\n\
+        object candle { name = \"a candle\"; location = ego; }\n\
+        room beach { east = cove; }\n\
+        room cove { west = beach; }";
+
+    #[test]
+    fn built_in_commands() {
+        use super::super::sim::{Event, Machine};
+        let (east, west) = (2, 4);
+        let resources = compile(COMMANDS, &[("v.agv", DOT.to_vec())]).unwrap();
+        let mut game =
+            Machine::with_items(resources.logics, &resources.items).with_words(&resources.words);
+        game.settle();
+        assert!(game.input);
+        let mut says = |line: &str, expected: &[&str]| {
+            assert!(!game.type_line(line), "{line}");
+            assert_eq!(game.printed(), expected, "{line}");
+        };
+        says("take shell", &["Taken."]);
+        says("take shell", &["You already have that."]);
+        says("TAKE THE SeaShell!", &["You already have that."]);
+        says("take rock", &["You can't take that."]);
+        says("take lamp", &["You don't see that here."]);
+        says("drop rock", &["You aren't carrying that."]);
+        says("drop lamp", &["You aren't carrying that."]);
+        says("drop the shell", &["Dropped."]);
+        says("take xyzzy", &["I don't understand that word."]);
+        says("take candle", &["I don't understand that word."]);
+        says("rock", &["I don't understand."]);
+        says("take", &["I don't understand."]);
+        says("take shell rock", &["I don't understand."]);
+        says("the", &[]);
+        says("", &[]);
+        assert_eq!(game.items[1..], [1, 2, 1, 255]);
+        // The inventory, typed or with Tab, lists the items carried.
+        for line in ["inventory", "i", "an i"] {
+            assert!(!game.type_line(line));
+            assert_eq!(game.take(), [Event::Inventory(vec![4])], "{line}");
+        }
+        assert!(!game.press(9, 0));
+        assert_eq!(game.take(), [Event::Inventory(vec![4])]);
+
+        // In the cove, the lamp is drawn; taking it erases it.
+        game.walk(east);
+        assert!(game.objects[1].drawn);
+        assert!(!game.type_line("get lamp"));
+        assert_eq!(game.printed(), ["Taken."]);
+        assert!(!game.objects[1].drawn);
+        // Dropped on the beach, it is drawn at `ego`'s feet, and drawn there
+        // again when the player comes back.
+        game.walk(west);
+        assert!(!game.type_line("drop lamp"));
+        assert_eq!(game.printed(), ["Dropped."]);
+        assert_eq!(game.items[2], 1);
+        let at_feet = |game: &Machine| {
+            let (ego, lamp) = (game.objects[0], game.objects[1]);
+            lamp.drawn && (lamp.x, lamp.y) == (ego.x, ego.y)
+        };
+        assert!(at_feet(&game));
+        game.walk(east);
+        assert!(!game.objects[1].drawn);
+        game.walk(west);
+        assert!(at_feet(&game));
+        let saved = game.save();
+        // Restarting puts everything back; restoring brings back the lamp
+        // on the beach, and the input line.
+        game.restart();
+        assert_eq!(game.items[1..], [1, 2, 1, 255]);
+        assert!(!game.objects[1].drawn);
+        assert!(game.input);
+        game.restore(&saved);
+        assert!(at_feet(&game));
+        assert!(!game.type_line("take lamp"));
+        assert_eq!(game.printed(), ["Taken."]);
+    }
+
+    #[test]
+    fn games_without_commands_have_no_input() {
+        use super::super::sim::Machine;
+        // No object has a `name` or `words`.
+        let text = "object ego { location = r; }\nobject rock { location = r; }\nroom r {}";
+        let resources = compile(text, &[]).unwrap();
+        let mut game = Machine::with_items(resources.logics, &resources.items);
+        game.settle();
+        assert!(!game.input);
+        assert!(resources.words.is_empty());
     }
 
     #[test]

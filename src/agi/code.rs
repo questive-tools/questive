@@ -151,6 +151,10 @@ pub struct Placed {
     /// objects that can be in it when it is entered, and only they are
     /// drawn or erased there.
     pub rooms: Vec<bool>,
+    /// Whether the player can drop it, which can put it in any room. Every
+    /// room then draws it on entry if it is there, and erases it when it
+    /// moves.
+    pub droppable: bool,
 }
 
 /// No animated objects, for code that shows and places none.
@@ -618,7 +622,7 @@ impl<'a> Code<'a> {
             ]);
         }
         let Some(here) = self.room else { return };
-        if self.drawing || !placed.rooms[here] {
+        if self.drawing || !(placed.rooms[here] || placed.droppable) {
             return;
         }
         // `position.v` needs the object not to be drawn; `get.posn` records
