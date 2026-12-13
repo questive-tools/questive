@@ -316,7 +316,7 @@ Integers are the interpreter's unsigned 8-bit values, 0 to 255. Every compile-ti
 
 ## Bindings
 
-Integer bindings are variables and boolean bindings are flags (see `src/agi/code.rs`). They are allocated in declaration order from v32 to v199 and v206 to v255, and f32 to f199 and f203 to f255. That leaves out what the interpreter uses (v0 to v26 and f0 to f16, with a margin up to 31) and the backend's own bookkeeping (v200 to v205 and f200 to f202). The positions of managed objects with views come first, two variables for each (see [Placed objects](#placed-objects)), then the global bindings, then every area's bindings, each area's after the last, in declaration order, except those of an area with no rooms, which is never entered. Area bindings keep their slots for the whole game. So every area's bindings count against the slots, together, even those of areas whose lifetimes never overlap, such as sibling areas, or areas in different parts of the game: the language gives them separate lifetimes, but the current allocator does not use that. Letting areas that are never active at the same time share slots is an optimization left for later. Only one room's bindings are live at a time, so every room's bindings start where the areas' end. A binding declared in a handler or a block, including an area's handler, takes the next free slot when its declaration's code is generated, after the room's bindings and the locals still live, and gives it back at the end of its block, so sibling blocks reuse the same slots. A shadowed binding keeps its slot. Temporaries are allocated after the live locals. Saving and restoring cannot observe a local: a handler runs within one interpreter cycle, the save and restore keys are only handled between cycles, and each declaration initializes its binding every time it runs. A `let` binding with a known value has no storage: its uses are replaced by its value. A `let` whose value is worked out at run time, from a `var`, has storage like a `var`, which is set when it is initialized and never assigned again. If the slots run out, the first binding or expression that does not fit is an error.
+Integer bindings are variables and boolean bindings are flags (see `src/agi/code.rs`). They are allocated in declaration order from v32 to v199 and v206 to v255, and f32 to f199 and f203 to f255. That leaves out what the interpreter uses (v0 to v26 and f0 to f16, with a margin up to 31) and the backend's own bookkeeping (v200 to v205 and f200 to f202). The positions of managed objects with views come first, two variables for each (see [Placed objects](#placed-objects)), then the global bindings, then every area's bindings, each area's after the last, in declaration order, except those of an area with no rooms, which is never entered. Area bindings keep their slots for the whole game. So every area's bindings count against the slots, together, even those of areas whose lifetimes never overlap, such as sibling areas, or areas in different parts of the game: the language gives them separate lifetimes, but the current allocator does not use that. Letting areas that are never active at the same time share slots is an optimization left for later. Only one room's bindings are live at a time, so every room's bindings start where the areas' end. A binding declared in a handler or a block, including an area's handler, takes the next free slot when its declaration's code is generated, after the room's bindings and the locals still live, or, in an object's handler, after the bindings of the room with the most (see [Object handlers](#object-handlers)), and gives it back at the end of its block, so sibling blocks reuse the same slots. A shadowed binding keeps its slot. Temporaries are allocated after the live locals. Saving and restoring cannot observe a local: a handler runs within one interpreter cycle, the save and restore keys are only handled between cycles, and each declaration initializes its binding every time it runs. A `let` binding with a known value has no storage: its uses are replaced by its value. A `let` whose value is worked out at run time, from a `var`, has storage like a `var`, which is set when it is initialized and never assigned again. If the slots run out, the first binding or expression that does not fit is an error.
 
 Global bindings are initialized in logic 0, in the first cycle of a new game, before `new.room`. A restart clears the flags, including f200, so they are initialized again. A room's bindings are initialized when the new room flag is set, which includes entering the room from itself, after its picture and `ego` are shown and its newly entered areas' bindings are initialized and their `on enter` handlers have run, and before its own `on enter` runs (see [Areas](#areas)).
 
@@ -468,6 +468,47 @@ A test game, not part of the repository, with chapter 8's beach and cove, a port
 
 A second test game, with two crabs sharing chapter 8's crab view and a gull with chapter 8's gull view, all portable, was run the same way on both. In one room, the player took all three, then dropped and took them again, one at a time in turn, 100 times. Neither interpreter reported a full script buffer. Each dropped object stood at `ego`'s feet. Dropping all three, saving, restarting and restoring showed them there again, and the gull could then be taken.
 
+## Object handlers
+
+An object's `on take` and `on drop` run in logic 0, in the command block, in place of the default action, once the command's checks have passed (see [Built-in commands](#built-in-commands) and [the design](DESIGN.md#overriding-take-and-drop)). The handlers of every fragment follow each other, each in its own block. Only a portable object with words can be taken or dropped, so the handlers of any other object never run: `qvc` warns about them, and generates no code for them.
+
+```text
+if (said(2, G)) {                   // take
+    ...                             // the checks, as before
+        if (obj.in.room(iN, v0)) {
+            reset(fD);              // if more than one `default()` could run
+            ...                     // the handlers' code, where `default()` is:
+            if (!isset(fD)) {
+                set(fD);
+                get(iN);            // the default action
+                erase(oM);
+                print("Taken.");
+            }
+        }
+}
+```
+
+`default()` runs the default action where it is, without the checks, so it acts on the object as it is then. In `on drop`, the default action erases the object before positioning it at `ego`'s feet, in case a statement before it moved the object into the room, which drew it. A handler with a single `default()` needs no flag, as no other one can run.
+
+The handlers run in whichever room the player is in, after its logic, with its bindings and its areas' still live. Their local bindings and temporaries therefore come after the bindings of every area and of the room with the most, so that they never overwrite one (see [Bindings](#bindings)). They see only the global bindings.
+
+Statements in the handlers do what they do anywhere else, adjusted for not knowing the room:
+
+- **Moving an object** with a view erases it, which does nothing if it is not drawn (`Erase` in Sierra's `DRAW.C`), and, for a move to a room, draws it if `v0` is that room. Every room a handler can move an object to sets the object up on entry, as for a move in a room's handlers (see [Placed objects](#placed-objects)).
+- **Showing an unmanaged object** places it as in a room's handler, and every room sets the object up on entry, as the handler can run in any of them. Its view counts against every room's script buffer entries.
+- **Changing the picture** is an error. Each picture change takes 3 of the interpreter's 50 script buffer entries until the player leaves the room, and an object's handlers can run any number of times in one visit, so no number of entries is enough.
+
+Their messages are in logic 0, with the built-in commands' responses, and count against its 255 messages.
+
+A test game, not part of the repository, on chapter 8's beach and cove in an area with a binding, was run on interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, with the same results on both:
+
+- A crab whose `on take` declares a local, runs `default()` and counts pinches in a global was taken with "Taken." and "The crab pinches you. Pinches: 1.", and erased. Its `on drop`, which moves it beside the rock with `move_to`, drew it there at once, with no "Dropped.".
+- A lantern whose `on drop` only prints stayed carried.
+- A stone with an `on take` in each of two fragments, the first removing it before `default()`, printed "Taken." once, then both handlers' messages, and was carried.
+- A pebble whose `on take` shows an unmanaged gull, without `default()`, showed the gull and stayed on the beach.
+- A gull whose `on drop` moves it into the room before `default()` was drawn at `ego`'s feet with "Dropped.".
+- After saving, restarting and restoring, the inventory listed the crab, the stone and the lantern. Walking to the cove and back printed the area binding's value unchanged, so the handlers' locals had not overwritten it.
+
 ## Limits
 
 These produce compilation errors:
@@ -477,8 +518,9 @@ These produce compilation errors:
 - An inventory name that is empty, only spaces, longer than 18 characters, or not printable ASCII, or that contains `%` (see [Inventory items](#inventory-items)).
 - A word longer than 33 characters, which would not fit on ScummVM's input line, of 38 characters, after `take ` or `drop ` (see [Words](#words)), or a vocabulary whose `WORDS.TOK` would be larger than 65,535 bytes, as its letter index holds 16-bit offsets. The error is at the first word, in alphabetical order, that does not fit, or, if that is a built-in word such as `take`, at the object's word before it (see [Words](#words)). A word that is too long is left out of the vocabulary, so it is not also counted against its size.
 - More than 256 pictures used, counting the black picture `qvc` adds for rooms that do not declare one (pictures 0 to 255). Picture assignments can use pictures no room declares, so there can be more pictures than rooms.
-- More than 255 distinct messages in one room.
-- A room whose logic exceeds 64 KiB.
+- More than 255 distinct messages in one room, or in logic 0, which holds the built-in commands' responses and the messages of every object's `on take` and `on drop`.
+- A room whose logic exceeds 64 KiB, or a logic 0 that does, with the global bindings' initializers, the built-in commands and the objects' handlers.
+- A picture change in an object's `on take` or `on drop` (see [Object handlers](#object-handlers)).
 - Game data larger than one volume file (1 MiB). Splitting data across volumes is not supported yet.
 - An invalid picture or view, or one larger than 65,535 bytes (see [Pictures](#pictures) and [Views](#views)).
 - An `ego` starting position the interpreter would move `ego` from (see [Ego](#ego)).
