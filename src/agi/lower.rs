@@ -2495,7 +2495,7 @@ mod tests {
                         }
                     }
                     Event::Print(text) => seen.push(text),
-                    Event::Draw(_) => {}
+                    Event::Draw(_) | Event::Inventory(_) => {}
                 }
             }
             seen

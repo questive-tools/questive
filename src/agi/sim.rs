@@ -32,6 +32,8 @@ pub enum Event {
     ShowPic,
     /// An animated object is drawn, by number.
     Draw(u8),
+    /// The inventory screen is shown, listing the items carried.
+    Inventory(Vec<u8>),
 }
 
 /// A saved game: the variables and flags, the script buffer, the key
@@ -44,6 +46,7 @@ pub struct Saved {
     keys: Vec<[u8; 3]>,
     items: Vec<u8>,
     objects: [Object; OBJECTS],
+    input: bool,
 }
 
 /// The animated objects a Questive game has.
@@ -98,7 +101,23 @@ pub struct Machine {
     /// position for an object it draws; the tests' objects never collide,
     /// so it is the one they were given.
     pub objects: [Object; OBJECTS],
+    /// The vocabulary, from `WORDS.TOK`: each word and its group.
+    words: Vec<(String, u16)>,
+    /// Whether `accept.input` has turned input on.
+    pub input: bool,
+    /// The groups of the words of the line typed in this cycle, without the
+    /// ignored words, for `said()`.
+    said: Vec<u16>,
+    /// The controllers set in this cycle, by the keys mapped to them.
+    controllers: [bool; 256],
 }
+
+/// Set when a line of input is received (`MAIN.C`).
+const INPUT: usize = 2;
+/// Set when `said()` matches the line.
+const SAID: usize = 4;
+/// The position of the first unknown word in the line, counting from 1.
+const UNKNOWN_WORD: usize = 9;
 
 /// Set during the first cycle in a room.
 const NEW_ROOM: usize = 5;
@@ -129,6 +148,10 @@ impl Machine {
             items: vec![0],
             start_items: vec![0],
             objects: Default::default(),
+            words: Vec::new(),
+            input: false,
+            said: Vec::new(),
+            controllers: [false; 256],
         }
     }
 
@@ -153,10 +176,48 @@ impl Machine {
         panic!("the game keeps changing rooms");
     }
 
+    /// Gives the game its vocabulary, as [`super::lower::Resources`] has it.
+    pub fn with_words(mut self, words: &[(String, u16)]) -> Self {
+        self.words = words.to_vec();
+        self
+    }
+
     /// Runs one cycle. Returns whether it changed rooms.
     pub fn cycle(&mut self) -> bool {
+        self.cycle_with(None)
+    }
+
+    /// Types `line` and presses Enter, then runs the cycle that reads it.
+    /// Returns whether it changed rooms.
+    pub fn type_line(&mut self, line: &str) -> bool {
+        assert!(self.input, "input is off");
+        self.cycle_with(Some(line))
+    }
+
+    /// Presses the key with ASCII code `ascii` and scan code `scan`, which
+    /// sets the controllers mapped to it for one cycle, and runs the cycle.
+    pub fn press(&mut self, ascii: u8, scan: u8) -> bool {
+        for &[a, s, controller] in &self.keys {
+            if (a, s) == (ascii, scan) {
+                self.controllers[usize::from(controller)] = true;
+            }
+        }
+        self.cycle()
+    }
+
+    /// Runs one cycle, reading `line` first, if any: the interpreter clears
+    /// the input flags and then parses the line (`MAIN.C` and `PARSE.C`).
+    fn cycle_with(&mut self, line: Option<&str>) -> bool {
         assert!(!self.quit, "the game has quit");
-        match self.run(0) {
+        self.flags[INPUT] = false;
+        self.flags[SAID] = false;
+        self.said.clear();
+        if let Some(line) = line {
+            self.parse(line);
+        }
+        let stop = self.run(0);
+        self.controllers = [false; 256];
+        match stop {
             Some(Stop::NewRoom) => true,
             Some(Stop::Quit) => {
                 self.quit = true;
@@ -191,6 +252,7 @@ impl Machine {
             keys: self.keys.clone(),
             items: self.items.clone(),
             objects: self.objects,
+            input: self.input,
         }
     }
 
@@ -205,6 +267,7 @@ impl Machine {
         self.keys = saved.keys.clone();
         self.items = saved.items.clone();
         self.objects = saved.objects;
+        self.input = saved.input;
         for entry in &self.script {
             if let Entry::DrawPic(picture) = entry {
                 self.events.push(Event::Picture(*picture));
@@ -235,7 +298,7 @@ impl Machine {
             .into_iter()
             .filter_map(|event| match event {
                 Event::Print(text) => Some(text),
-                Event::Picture(_) | Event::ShowPic | Event::Draw(_) => None,
+                Event::Picture(_) | Event::ShowPic | Event::Draw(_) | Event::Inventory(_) => None,
             })
             .collect()
     }
@@ -427,6 +490,18 @@ impl Machine {
                     *self.item(arg(0)) = self.vars[var(1)];
                     3
                 }
+                0x78 => {
+                    self.input = true;
+                    1
+                }
+                0x7C => {
+                    let carried = (0..self.items.len())
+                        .filter(|&item| self.items[item] == 255)
+                        .map(|item| u8::try_from(item).expect("at most 256 items"))
+                        .collect();
+                    self.events.push(Event::Inventory(carried));
+                    1
+                }
                 0x86 => return Some(Stop::Quit),
                 // Graphics, keys, saving and restoring, which the tests do
                 // themselves.
@@ -453,6 +528,48 @@ impl Machine {
         &mut self.objects[usize::from(object)]
     }
 
+    /// Whether `said()` with `groups` matches the line, as `Said` in Sierra's
+    /// `DOTEST.ASM` does: only while a line is received and unmatched, word
+    /// by word, with group 1 matching any word and 9999 the rest of the
+    /// line. The tests' games use neither. A match sets the said flag.
+    fn said_matches(&self, groups: &[u16]) -> bool {
+        self.flags[INPUT] && !self.flags[SAID] && groups == self.said.as_slice()
+    }
+
+    /// Parses a typed line as `PARSE.C` does: lower-cased, without `'`,
+    /// `` ` ``, `-` and `"`, split into words at spaces and punctuation.
+    /// Group 0 words are left out. At the first unknown word, parsing stops
+    /// and `v9` is its position, counting from 1 without the ignored words,
+    /// and the words kept end with it, as group 0.
+    /// The input flag is set if any word other than an ignored one was
+    /// typed. A line of known words leaves `v9` 0, as 2.936 was seen to.
+    fn parse(&mut self, line: &str) {
+        self.vars[UNKNOWN_WORD] = 0;
+        let line: String = line
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| !matches!(c, '\'' | '`' | '-' | '"'))
+            .collect();
+        let words = line
+            .split(|c: char| c == ' ' || ",.?!();:[]{}".contains(c))
+            .filter(|word| !word.is_empty());
+        for word in words {
+            match self.words.iter().find(|(known, _)| known == word) {
+                Some(&(_, 0)) => {}
+                Some(&(_, group)) => self.said.push(group),
+                None => {
+                    // `Parse` counts the unknown word, as group 0, so no
+                    // `said()` without group 1 or 9999 can match.
+                    self.said.push(0);
+                    self.vars[UNKNOWN_WORD] = u8::try_from(self.said.len()).expect("a short line");
+                    self.flags[INPUT] = true;
+                    return;
+                }
+            }
+        }
+        self.flags[INPUT] = !self.said.is_empty();
+    }
+
     /// Checks an item number, which the interpreter stops the game for
     /// (error 23) if it is past the end of the `OBJECT` file's table.
     fn item_number(&self, item: u8) -> usize {
@@ -469,7 +586,7 @@ impl Machine {
     /// Tests the condition starting at `pc`, after the opening `0xFF`.
     /// Returns whether it holds, and where the code after its closing
     /// `0xFF` starts.
-    fn condition(&self, code: &[u8], mut pc: usize) -> (bool, usize) {
+    fn condition(&mut self, code: &[u8], mut pc: usize) -> (bool, usize) {
         let mut holds = true;
         let mut negate = false;
         loop {
@@ -491,9 +608,21 @@ impl Machine {
                 0x05 => (a() > n(), 3),
                 0x06 => (a() > b(), 3),
                 0x07 => (self.flags[usize::from(code[pc + 1])], 2),
-                0x0C => (false, 2),
+                0x0C => (self.controllers[usize::from(code[pc + 1])], 2),
                 0x09 => (self.items[self.item_number(code[pc + 1])] == 255, 2),
                 0x0A => (self.items[self.item_number(code[pc + 1])] == b(), 3),
+                0x0E => {
+                    let count = usize::from(code[pc + 1]);
+                    let groups: Vec<u16> = code[pc + 2..pc + 2 + 2 * count]
+                        .chunks(2)
+                        .map(|group| u16::from_le_bytes([group[0], group[1]]))
+                        .collect();
+                    let matched = self.said_matches(&groups);
+                    if matched {
+                        self.flags[SAID] = true;
+                    }
+                    (matched, 2 + 2 * count)
+                }
                 other => panic!("unknown condition {other:#04x}"),
             };
             holds &= result != negate;
@@ -558,4 +687,62 @@ fn messages(section: &[u8]) -> Vec<String> {
             String::from_utf8(text[offset..offset + end].to_vec()).expect("ASCII")
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::logic::{self, Cond, Instr};
+    use super::*;
+
+    #[test]
+    fn typed_lines_are_parsed_and_matched() {
+        // Logic 0 turns input on, maps Tab, and reports what was typed.
+        let report =
+            |groups: Vec<u16>, message| Instr::If(Cond::Said(groups), vec![Instr::Print(message)]);
+        let code = [
+            Instr::If(
+                Cond::Not(Box::new(Cond::IsSet(200))),
+                vec![Instr::Set(200), Instr::AcceptInput, Instr::SetKey(9, 0, 5)],
+            ),
+            Instr::If(Cond::Controller(5), vec![Instr::Status]),
+            report(vec![2, 5], 1),
+            report(vec![2], 2),
+            Instr::If(
+                Cond::All(vec![
+                    Cond::IsSet(INPUT as u8),
+                    Cond::Not(Box::new(Cond::IsSet(SAID as u8))),
+                ]),
+                vec![Instr::Print(3)],
+            ),
+            Instr::Return,
+        ];
+        let messages = [
+            b"take shell".to_vec(),
+            b"take".to_vec(),
+            b"unmatched %v9".to_vec(),
+        ];
+        let logic = logic::resource(&logic::encode(&code).unwrap(), &messages).unwrap();
+        let words: Vec<(String, u16)> = [("a", 0), ("shell", 5), ("take", 2), ("the", 0)]
+            .into_iter()
+            .map(|(word, group)| (word.to_string(), group))
+            .collect();
+        let mut game = Machine::new(vec![logic]).with_words(&words);
+        game.cycle();
+        assert!(game.input);
+        let mut typed = |line: &str| {
+            game.type_line(line);
+            game.printed()
+        };
+        assert_eq!(typed("Take the SHELL!"), ["take shell"]);
+        assert_eq!(typed("take-"), ["take"]);
+        // Unknown words: the position counts the words kept, from 1.
+        assert_eq!(typed("the take xyzzy"), ["unmatched 2"]);
+        assert_eq!(typed("take shell take"), ["unmatched 0"]);
+        assert_eq!(typed("the a"), Vec::<String>::new());
+        assert_eq!(typed(""), Vec::<String>::new());
+        assert!(!game.press(9, 0));
+        assert_eq!(game.take(), [Event::Inventory(vec![])]);
+        assert!(!game.press(9, 1));
+        assert_eq!(game.take(), []);
+    }
 }

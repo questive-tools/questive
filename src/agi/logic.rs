@@ -115,6 +115,11 @@ pub enum Instr {
     /// clears the variables and flags and runs logic 0 again from the start,
     /// with the restart flag (f6) set.
     RestartGame,
+    /// `accept.input()`: shows the input line and lets the player type.
+    AcceptInput,
+    /// `status()`: shows the inventory screen, the names of the items
+    /// carried, until a key is pressed.
+    Status,
     /// `print(mN)`: messages are numbered from 1.
     Print(u8),
     /// `set.string(sN, mM)`: copies message `M` into string `N`.
@@ -156,6 +161,10 @@ pub enum Cond {
     /// [`Cond::Not`]. How Sierra's interpreter treats consecutive `!`
     /// markers has not been established.
     Not(Box<Cond>),
+    /// `said(GROUP, ...)`: whether the line typed this cycle is these word
+    /// groups, if no `said()` has matched it yet. A match marks it matched
+    /// (flag 4).
+    Said(Vec<u16>),
     /// `COND && COND && ...`
     All(Vec<Cond>),
 }
@@ -211,6 +220,8 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
             Instr::SaveGame => out.push(0x7D),
             Instr::RestoreGame => out.push(0x7E),
             Instr::RestartGame => out.push(0x80),
+            Instr::AcceptInput => out.push(0x78),
+            Instr::Status => out.push(0x7C),
             Instr::Print(message) => out.extend([0x65, *message]),
             Instr::SetString(string, message) => out.extend([0x72, *string, *message]),
             Instr::Quit(mode) => out.extend([0x86, *mode]),
@@ -240,6 +251,12 @@ fn encode_cond(cond: &Cond, out: &mut Vec<u8>) {
         Cond::Controller(controller) => out.extend([0x0C, *controller]),
         Cond::Has(item) => out.extend([0x09, *item]),
         Cond::ObjInRoom(item, var) => out.extend([0x0A, *item, *var]),
+        Cond::Said(groups) => {
+            out.extend([0x0E, u8::try_from(groups.len()).expect("a few words")]);
+            for group in groups {
+                out.extend(group.to_le_bytes());
+            }
+        }
         Cond::Not(inner) => {
             assert!(
                 !matches!(**inner, Cond::All(_) | Cond::Not(_)),
@@ -401,6 +418,19 @@ mod tests {
                 0x5C, 1, 0x5E, 2, 0x26, 3, 40, 41, 0x03, 220, 7, 0x5F, 255, 220, //
                 0xFF, 0x09, 1, 0xFD, 0x0A, 2, 220, 0xFF, 1, 0, 0x00,
             ]
+        );
+    }
+
+    #[test]
+    fn input_commands() {
+        // As the probe encoded them (docs/research/agi-inventory-input).
+        let code = [
+            Instr::AcceptInput,
+            Instr::If(Cond::Said(vec![2, 300]), vec![Instr::Status]),
+        ];
+        assert_eq!(
+            encode(&code).unwrap(),
+            [0x78, 0xFF, 0x0E, 2, 2, 0, 44, 1, 0xFF, 1, 0, 0x7C]
         );
     }
 

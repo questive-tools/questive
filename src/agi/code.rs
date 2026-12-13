@@ -2029,7 +2029,9 @@ mod tests {
                 Cond::IsSet(f) => flags[usize::from(*f)],
                 Cond::Not(cond) => !test(cond, vars, flags),
                 Cond::All(conds) => conds.iter().all(|c| test(c, vars, flags)),
-                Cond::Controller(_) | Cond::Has(_) | Cond::ObjInRoom(..) => unreachable!(),
+                Cond::Controller(_) | Cond::Has(_) | Cond::ObjInRoom(..) | Cond::Said(_) => {
+                    unreachable!()
+                }
             }
         }
         fn go(
