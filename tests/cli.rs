@@ -192,6 +192,44 @@ error: character U+00E9 cannot be used in a message
 }
 
 #[test]
+fn object_handler_diagnostics_are_source_located() {
+    let text = "object ego { location = r; }\n\
+                picture p { file = \"p.agp\"; }\n\
+                object rock { words = \"rock\"; location = r; on take {} }\n\
+                object shell { name = \"a shell\"; words = \"shell\"; location = r;\n\
+                \x20   on take { picture = p; } }\n\
+                room r { picture = p; }\n";
+    let path = source("object_handlers", "game.qv", text.as_bytes());
+    std::fs::write(path.with_file_name("p.agp"), [0xF0, 1, 0xFF]).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(path.parent().unwrap())
+        .args(["game.qv", "-o", "game"])
+        .output()
+        .expect("run qvc");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        "\
+warning: object `rock` has no `name`, so its `on take` never runs
+ --> game.qv:3:45
+  |
+3 | object rock { words = \"rock\"; location = r; on take {} }
+  |                                             ^^^^^^^
+  = note: only an object with a `name` can be taken and dropped
+
+error: an object's `on take` or `on drop` cannot change the picture on AGI
+ --> game.qv:5:15
+  |
+5 |     on take { picture = p; } }
+  |               ^^^^^^^^^^^
+  = note: the interpreter records every picture change in a buffer of 50 entries until the player leaves the room, and stops the game when it is full; an object's handlers can run any number of times in one visit
+  = note: this is a limit of the AGI backend, not of the language
+"
+    );
+    assert!(!path.with_file_name("game").exists());
+}
+
+#[test]
 fn variables_and_conditionals_compile() {
     let text = "\
 var $visits = 0;
