@@ -9,6 +9,7 @@ python3 probe.py A                     # input off, Tab not mapped
 python3 probe.py B accept tab          # input on, Tab shows the inventory
 python3 probe.py C accept tab newroom  # `look` changes rooms
 python3 probe.py D accept tab restart once  # keys mapped once (#109)
+python3 probe.py E accept tab restart once items256  # 256 items
 ```
 
 Every build has:
@@ -21,3 +22,9 @@ Every build has:
 - **Responses.** The game answers `take`, `drop`, `inventory` and `look` commands. A sentence it does not match gets one of two replies, with `v9` shown:
   - `I don't understand that word.` when there is an unknown word;
   - `I don't understand.` otherwise.
+
+Build E adds:
+
+- **Items.** Items 3 to 254 have empty names and are in room 0. Item 255, `the last item`, is in room 1.
+- **Words.** `put`, `where` and `last`.
+- **Responses.** `take last`, `drop last` and `put last` move item 255 to room 255, room 0 and the current room. `where` reports its room, and whether `has` and `obj.in.room` are true for it.

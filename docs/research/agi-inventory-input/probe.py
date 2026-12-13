@@ -12,6 +12,9 @@ VOL.0, WORDS.TOK and OBJECT. Add an AGI 2 interpreter's files to play it.
              and the room's entry reports whether the input flag is set
     restart  map F5, F7 and F9 to saving, restoring and restarting
     once     map the keys only when the restart flag (f6) is clear
+    items256 a full OBJECT table of 256 items, with commands for item 255:
+             `take last`, `drop last`, `put last` (into the current room)
+             and `where`, which reports its room
 """
 import os, sys
 
@@ -54,6 +57,9 @@ draw_pic = lambda v: bytes([0x19, v])
 show_pic = b"\x1a"
 get = lambda i: bytes([0x5C, i])
 drop = lambda i: bytes([0x5E, i])
+put = lambda i, v: bytes([0x5F, i, v])
+get_room_v = lambda vi, vr: bytes([0x61, vi, vr])
+obj_in_room = lambda i, v: bytes([0x0A, i, v])
 prt = lambda s: bytes([0x65, m(s)])
 accept_input = b"\x78"
 set_key = lambda a, s, c: bytes([0x79, a, s, c])
@@ -62,12 +68,15 @@ quit_ = lambda n: bytes([0x86, n])
 
 # Word groups.
 G_TAKE, G_DROP, G_INV, G_LOOK, G_SHELL, G_CANDLE = 10, 11, 12, 13, 20, 21
+G_PUT, G_WHERE, G_LAST = 14, 15, 22
 words = {
     "the": 0, "an": 0, "anyword": 1,
     "take": G_TAKE, "get": G_TAKE, "drop": G_DROP,
     "inventory": G_INV, "i": G_INV, "look": G_LOOK,
     "shell": G_SHELL, "seashell": G_SHELL, "candle": G_CANDLE,
 }
+if "items256" in opts:
+    words.update({"put": G_PUT, "where": G_WHERE, "last": G_LAST})
 
 keys = set_key(0, 44, 1)
 if "tab" in opts:
@@ -108,6 +117,17 @@ cmds += IF([said(G_TAKE, G_SHELL)], IF([has(1)], prt("You already have that."), 
 cmds += IF([said(G_TAKE, G_CANDLE)], IF([has(2)], prt("You already have that."), get(2) + prt("Taken.")))
 cmds += IF([said(G_DROP, G_SHELL)], IF([has(1)], drop(1) + prt("Dropped."), prt("You aren't carrying that.")))
 cmds += IF([said(G_DROP, G_CANDLE)], IF([has(2)], drop(2) + prt("Dropped."), prt("You aren't carrying that.")))
+if "items256" in opts:
+    # Item 255, the last of 256. v30 holds 255, and v31 its room.
+    cmds += IF([said(G_TAKE, G_LAST)], get(255) + prt("Took item 255."))
+    cmds += IF([said(G_DROP, G_LAST)], drop(255) + prt("Dropped item 255."))
+    cmds += IF([said(G_PUT, G_LAST)], put(255, 0) + prt("Put item 255 in room %v0."))
+    cmds += IF([said(G_WHERE)],
+               assignn(30, 255) + get_room_v(30, 31)
+               + IF([has(255)], prt("has(255) is true."), prt("has(255) is false."))
+               + IF([obj_in_room(255, 0)], prt("obj.in.room(255, v0) is true."),
+                    prt("obj.in.room(255, v0) is false."))
+               + prt("Item 255 is in room %v31."))
 cmds += IF([said(G_INV)], status)
 cmds += IF([said(G_LOOK)], prt("You look. (said look matched)"))
 cmds += IF([NOT(isset(4))], IF([greatern(9, 0)],
@@ -163,6 +183,9 @@ words_tok = b"".join(i.to_bytes(2, "big") for i in index) + body + b"\0"
 
 # OBJECT: item 0 "?" in room 0, shell in room 1, candle carried.
 items = [("?", 0), ("a seashell", 1), ("a stub of candle", 255)]
+if "items256" in opts:
+    # Items 3 to 254 have empty names and are nowhere; item 255 is in room 1.
+    items += [("", 0)] * 252 + [("the last item", 1)]
 tbl_len = 3 * len(items)
 names, entries = b"", b""
 for name, room in items:
