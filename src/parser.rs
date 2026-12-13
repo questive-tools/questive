@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! program    = item* EOF
-//! item       = "object" IDENT "{" property* "}"
+//! item       = [ "managed" | "unmanaged" ] "object" IDENT "{" property* "}"
 //!            | "room" IDENT "{" ( property | binding | handler )* "}"
 //!            | ( "picture" | "view" ) IDENT "{" property* "}"
 //!            | area
@@ -36,7 +36,7 @@
 
 use crate::ast::{
     AreaDecl, Assign, BinaryOp, Binding, Block, Branch, Call, Expr, Handler, Ident, If, Item,
-    MethodCall, ObjectDecl, Program, Property, ResourceDecl, RoomDecl, Stmt, Use,
+    MethodCall, Modifier, ObjectDecl, Program, Property, ResourceDecl, RoomDecl, Stmt, Use,
 };
 use crate::diagnostic::Diagnostic;
 use crate::lexer::{self, Token, TokenKind};
@@ -169,6 +169,15 @@ impl<'a> Parser<'a> {
         self.files.slice(token.span)
     }
 
+    /// Whether the next tokens are `managed object` or `unmanaged object`.
+    /// The modifiers are keywords only there, so they remain names.
+    fn at_modified_object(&self) -> bool {
+        (self.at_keyword("managed") || self.at_keyword("unmanaged")) && {
+            let next = self.tokens[self.pos + 1];
+            next.kind == TokenKind::Ident && self.text(next) == "object"
+        }
+    }
+
     fn at_keyword(&self, keyword: &str) -> bool {
         let token = self.peek();
         token.kind == TokenKind::Ident && self.text(token) == keyword
@@ -244,6 +253,7 @@ impl<'a> Parser<'a> {
             }
             let word = self.text(token);
             match word {
+                _ if self.at_modified_object() => items.push(Item::Object(self.object()?)),
                 "object" if token.kind == TokenKind::Ident => {
                     items.push(Item::Object(self.object()?));
                 }
@@ -287,6 +297,15 @@ impl<'a> Parser<'a> {
     }
 
     fn object(&mut self) -> Result<ObjectDecl, Diagnostic> {
+        let modifier = if self.at_modified_object() {
+            let token = self.bump();
+            Some(Modifier {
+                managed: self.text(token) == "managed",
+                span: token.span,
+            })
+        } else {
+            None
+        };
         self.bump();
         let name = self.ident("an object name")?;
         if self.peek().kind == TokenKind::Colon {
@@ -295,7 +314,11 @@ impl<'a> Parser<'a> {
             );
         }
         let properties = self.properties()?;
-        Ok(ObjectDecl { name, properties })
+        Ok(ObjectDecl {
+            modifier,
+            name,
+            properties,
+        })
     }
 
     /// A resource declaration, `KIND NAME { PROPERTY = VALUE; ... }`, where
@@ -396,6 +419,11 @@ impl<'a> Parser<'a> {
                 self.text(token)
             } else {
                 ""
+            };
+            let word = if self.at_modified_object() {
+                "object"
+            } else {
+                word
             };
             match word {
                 "room" => items.push(Item::Room(self.room()?)),
@@ -800,6 +828,7 @@ mod tests {
         assert_eq!(
             program.items[0],
             Item::Object(ObjectDecl {
+                modifier: None,
                 name: ident("ego", 7),
                 properties: vec![Property {
                     name: ident("location", 13),
@@ -1665,6 +1694,62 @@ mod tests {
             error.notes[0].message,
             "objects, pictures and views are declared at the top level"
         );
+    }
+
+    #[test]
+    fn object_modifiers() {
+        let program = parse_text(
+            "managed object a {} unmanaged object b {} object c {} \
+             object managed {} unmanaged object unmanaged {}",
+        )
+        .unwrap();
+        let modifiers: Vec<_> = program
+            .items
+            .iter()
+            .map(|item| {
+                let Item::Object(object) = item else {
+                    panic!("expected an object");
+                };
+                (
+                    object.modifier.map(Modifier::word),
+                    object.name.name.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            modifiers,
+            [
+                (Some("managed"), "a"),
+                (Some("unmanaged"), "b"),
+                (None, "c"),
+                (None, "managed"),
+                (Some("unmanaged"), "unmanaged"),
+            ]
+        );
+        let Item::Object(b) = &program.items[1] else {
+            unreachable!()
+        };
+        assert_eq!(b.modifier.unwrap().span, Span::new(20, 29));
+        // The modifiers are keywords only before `object`.
+        for (text, message, at) in [
+            (
+                "managed room r {}",
+                "expected `area`, `let`, `object`, `picture`, `room`, `use`, `var` or `view`, found `managed`",
+                "managed",
+            ),
+            (
+                "unmanaged object {}",
+                "expected an object name, found `{`",
+                "{",
+            ),
+            (
+                "area a { unmanaged object o {} }",
+                "declaring an object in an area is not supported yet",
+                "unmanaged",
+            ),
+        ] {
+            assert_eq!(error_at(text), (message.into(), at), "{text}");
+        }
     }
 
     #[test]
