@@ -62,6 +62,9 @@ pub struct Object {
     /// Whether it is drawn. Drawing it again, or erasing it when it is not
     /// drawn, does nothing (`DrawObj` and `Erase` in Sierra's `DRAW.C`).
     pub drawn: bool,
+    /// The cel `set.cel` last gave it. The interpreter then cycles it, which
+    /// the tests do not model, so this changes only when `set.cel` runs.
+    pub cel: u8,
 }
 
 /// An entry in the script buffer.
@@ -507,7 +510,11 @@ impl Machine {
                 // themselves.
                 0x21 | 0x3D | 0x43 | 0x46 | 0x47 => 2,
                 0x7D | 0x7E | 0x80 => 1,
-                0x29 | 0x2F => 3,
+                0x2F => {
+                    self.object(arg(0)).cel = arg(1);
+                    3
+                }
+                0x29 => 3,
                 0xFF => {
                     let (holds, end) = self.condition(code, pc + 1);
                     let len = usize::from(u16::from_le_bytes([code[end], code[end + 1]]));

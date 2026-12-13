@@ -350,7 +350,7 @@ The location methods (see [Moving objects and testing where they are](DESIGN.md#
 
 A managed object with a `view` (see [Objects, locations and inventory](DESIGN.md#objects-locations-and-inventory)) is an animated object, numbered with the unmanaged ones (see [Objects](#objects)), and is drawn as they are: cycling through loop 0 from the same phase, ignoring other objects and the horizon. Its location is its inventory item's room (see [Inventory items](#inventory-items)), and its position is kept in two variables of its own, its column and its row, which come before every binding (see [Bindings](#bindings)). The new game block sets them to the declared position, if there is one, before it initializes the global bindings, so restarting puts every object back. Saving and restoring keep them, with the rest of the variables.
 
-The rooms an object can be in are worked out when the game is compiled: the room it starts in, and every room a `move_to` anywhere in the game moves it to. Each of those rooms sets the object up on entry, after `ego` and before `show.pic`, and draws it if it is there once `on draw` has run, so it is in the room's first frame:
+The rooms an object can be in are worked out when the game is compiled: the room it starts in, and every room a `move_to` anywhere in the game moves it to, or every room if the player can drop it (see [Built-in commands](#built-in-commands)). Each of those rooms sets the object up on entry, after `ego` and before `show.pic`, and draws it if it is there once `on draw` has run, so it is in the room's first frame:
 
 ```text
 animate.obj(oN);
@@ -429,8 +429,7 @@ if (isset(f2)) {                    // a line was typed
             print("You aren't carrying that.");
         }
         if (has(iN)) {              // if it is portable
-            put(iN, v0);
-            ...                     // if it has a view: set it up, as on entry
+            put(iN, v0);            // if it has a view, the room set it up on entry
             get.posn(o0, vX, vY);   // at ego's feet
             position.v(oM, vX, vY);
             draw(oM);
@@ -455,7 +454,9 @@ if (isset(f2)) {                    // a line was typed
 
 AGI logic has no `else`, so each branch tests the opposite of the one before, and comes after it only when the earlier branch cannot change what the later one tests. An empty line, or one of ignored words only, leaves flag 2 clear, and gets no response. `v9` is only read when flag 2 is set; a line of known words leaves it 0.
 
-`get.posn(o0, ...)` gives `ego`'s position: the column of its left edge and the row of its bottom edge, so a dropped object stands at `ego`'s feet, and `draw` moves it nearby if it cannot stand there. A portable object with a view can therefore be dropped in any room. Every room draws it on entry if it is there, setting it up first, as dropping it does, and a move in the room's code erases it, as for an object that can be in the room (see [Placed objects](#placed-objects)). A portable object with a view needs `ego` to have one.
+`get.posn(o0, ...)` gives `ego`'s position: the column of its left edge and the row of its bottom edge, so a dropped object stands at `ego`'s feet, and `draw` moves it nearby if it cannot stand there. A portable object with a view can therefore be in any room, and every room sets it up on entry and draws it if it is there, as for an object moved to the room (see [Placed objects](#placed-objects)). Its view is loaded with the room's others, and counted in the room's script buffer entries. Dropping it then only positions and draws it, so dropping and taking it again any number of times in one visit neither loads its view again nor sets its cel. A portable object with a view needs `ego` to have one.
+
+Setting the object up again on each drop would be harmless for its view, but not for its phase. `LoadView`, in Sierra's `VIEW.C`, adds a script buffer entry only for a view not yet loaded; `animate.obj` does nothing to an object already animated (`AnimateObj` in `ANIMATE.C`); and `set.view` keeps the loop, and so the cel, if the new view has it (`SetView` in `VIEW.C`). `set.cel`, though, would restart the object's cycling at its first cel.
 
 A test game, not part of the repository, with chapter 8's beach and cove, a portable shell without a view, a portable crab with chapter 8's crab view, a rock that is not portable, a candle that starts carried and has no words, and an object whose word has 33 characters, was run on interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, typing with `xdotool`. On both:
 
@@ -464,6 +465,8 @@ A test game, not part of the repository, with chapter 8's beach and cove, a port
 - `i` and Tab showed the inventory screen with "a shell" and "a candle", and any key returned to the game.
 - `take` and `drop` with the 33-character word, a line of 38 characters, worked. With a 35-character word, 2.936 kept the whole 40-character line, but ScummVM kept 38 characters and answered "I don't understand that word.", which set the limit (see [Words](#words)).
 - A game saved after dropping the crab and restored after a restart showed the crab at `ego`'s feet again, and the inventory as it was saved. The restart had put it back where it was declared.
+
+A second test game, with two crabs sharing chapter 8's crab view and a gull with chapter 8's gull view, all portable, was run the same way on both. In one room, the player took all three, then dropped and took them again, one at a time in turn, 100 times. Neither interpreter reported a full script buffer. Each dropped object stood at `ego`'s feet. Dropping all three, saving, restarting and restoring showed them there again, and the gull could then be taken.
 
 ## Limits
 

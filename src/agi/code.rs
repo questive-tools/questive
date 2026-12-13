@@ -147,14 +147,10 @@ pub struct Placed {
     pub x: u8,
     pub y: u8,
     /// Whether it can ever be in each room, by index into the game's rooms:
-    /// the room it starts in, and those it is moved to. A room sets up the
-    /// objects that can be in it when it is entered, and only they are
-    /// drawn or erased there.
+    /// the room it starts in, and those it is moved to, or every room if
+    /// the player can drop it. A room sets up the objects that can be in it
+    /// when it is entered, and only they are drawn or erased there.
     pub rooms: Vec<bool>,
-    /// Whether the player can drop it, which can put it in any room. Every
-    /// room then draws it on entry if it is there, and erases it when it
-    /// moves.
-    pub droppable: bool,
 }
 
 /// No animated objects, for code that shows and places none.
@@ -622,7 +618,7 @@ impl<'a> Code<'a> {
             ]);
         }
         let Some(here) = self.room else { return };
-        if self.drawing || !(placed.rooms[here] || placed.droppable) {
+        if self.drawing || !placed.rooms[here] {
             return;
         }
         // `position.v` needs the object not to be drawn; `get.posn` records

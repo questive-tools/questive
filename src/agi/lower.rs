@@ -541,12 +541,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             unknown_word: add(UNKNOWN_WORD),
             not_understood: add(NOT_UNDERSTOOD),
         };
-        let drawn = |object: usize| {
-            let placed = animated.placed[object].as_ref()?;
-            let view = game.managed[object].view?;
-            Some((placed, set_up(placed.number, view, &view_numbers, views)))
-        };
-        main.push(command_block(game, &messages, ego.is_some(), drawn));
+        main.push(command_block(game, &messages, ego.is_some(), &animated));
     }
     main.push(Instr::Return);
     // The main logic is small: at most a few messages, a few dozen
@@ -766,31 +761,25 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             ]);
         }
         // Every managed object that can be in the room is set up, so that
-        // moving it here draws it at once, and the ones here once `on draw`
-        // has run are drawn with `ego`, before the room is shown. `v0` is
-        // the room the player is in. An object that is only here if the
-        // player dropped it is set up only if it is here: dropping it sets
-        // it up too.
+        // moving or dropping it here draws it at once, and the ones here
+        // once `on draw` has run are drawn with `ego`, before the room is
+        // shown. `v0` is the room the player is in.
         let placed_here: Vec<(usize, &code::Placed)> = animated
             .placed
             .iter()
             .enumerate()
             .filter_map(|(object, placed)| Some((object, placed.as_ref()?)))
-            .filter(|(_, placed)| placed.rooms[index] || placed.droppable)
+            .filter(|(_, placed)| placed.rooms[index])
             .collect();
         for &(object, placed) in &placed_here {
             let view_index = game.managed[object]
                 .view
                 .expect("a placed object has a view");
-            let set_up = set_up(placed.number, view_index, &view_numbers, views);
-            let here = Cond::ObjInRoom(code::item(object), 0);
-            let draw = code::draw_placed(placed);
-            if placed.rooms[index] {
-                on_enter.extend(set_up);
-                on_enter.push(Instr::If(here, draw.to_vec()));
-            } else {
-                on_enter.push(Instr::If(here, set_up.into_iter().chain(draw).collect()));
-            }
+            on_enter.extend(set_up(placed.number, view_index, &view_numbers, views));
+            on_enter.push(Instr::If(
+                Cond::ObjInRoom(code::item(object), 0),
+                code::draw_placed(placed).to_vec(),
+            ));
         }
         // The interpreter puts no object on the screen until `show.pic` has
         // shown the picture buffer (`picVisible` in Sierra's `PICTURE.C` and
@@ -926,15 +915,15 @@ struct Responses {
 /// in a cycle in which the player typed a line. Each object with words has
 /// `take` and `drop`, matched with `said()`, which marks the line matched,
 /// so a line matches one command at most. A line that matches none gets a
-/// response from the position of its first unknown word, if any. `drawn`
-/// gives, for an object with a view, how it is drawn and the commands that
-/// set it up; one that is dropped is drawn at `ego`'s feet, if `ego` is
-/// drawn.
-fn command_block<'a>(
+/// response from the position of its first unknown word, if any. An
+/// object with a view that is dropped is drawn at `ego`'s feet, if `ego` is
+/// drawn. Every room has set it up on entry (see [`animated`]), so dropping
+/// it only positions and draws it, which keeps its phase and loads nothing.
+fn command_block(
     game: &Game,
     messages: &Responses,
     ego_drawn: bool,
-    drawn: impl Fn(usize) -> Option<(&'a code::Placed, [Instr; 6])>,
+    animated: &code::Animated,
 ) -> Instr {
     let here = |item| Cond::ObjInRoom(item, ROOM_VAR);
     let not = |cond| Cond::Not(Box::new(cond));
@@ -947,7 +936,7 @@ fn command_block<'a>(
     for (group, (index, object)) in (FIRST_OBJECT_GROUP..).zip(objects) {
         let item = code::item(index);
         let portable = object.inventory_name.is_some();
-        let drawn = drawn(index);
+        let drawn = animated.placed[index].as_ref();
         // Taking: the player cannot already have an object that is not
         // portable.
         let mut take = Vec::new();
@@ -964,7 +953,7 @@ fn command_block<'a>(
         let mut taken = Vec::new();
         if portable {
             taken.push(Instr::Get(item));
-            if let Some((placed, _)) = &drawn {
+            if let Some(placed) = drawn {
                 taken.push(Instr::Erase(placed.number));
             }
             taken.push(Instr::Print(messages.taken));
@@ -985,8 +974,7 @@ fn command_block<'a>(
         )];
         if portable {
             let mut dropped = vec![Instr::Put(item, ROOM_VAR)];
-            if let (Some((placed, set_up)), true) = (drawn, ego_drawn) {
-                dropped.extend(set_up);
+            if let (Some(placed), true) = (drawn, ego_drawn) {
                 dropped.push(Instr::GetPosn(EGO, placed.x, placed.y));
                 dropped.extend(code::draw_placed(placed));
             }
@@ -1020,7 +1008,9 @@ enum Drawn {
 
 /// Numbers the animated objects in `drawn`, in order from 1, and finds the
 /// rooms each managed object can be in: the room it starts in, and every
-/// room a statement moves it to.
+/// room a statement moves it to. A portable object can be dropped in any
+/// room, so every room sets it up on entry, and dropping it only draws it,
+/// which keeps its phase and loads nothing.
 fn animated(
     game: &Game,
     folded: &fold::Folded,
@@ -1046,6 +1036,11 @@ fn animated(
     for stmts in handlers {
         moves(stmts, &mut |object, room| rooms[object][room] = true);
     }
+    for (object, managed) in game.managed.iter().enumerate() {
+        if managed.inventory_name.is_some() {
+            rooms[object].fill(true);
+        }
+    }
     let mut animated = code::Animated {
         unmanaged: vec![0; game.objects.len()],
         placed: game.managed.iter().map(|_| None).collect(),
@@ -1056,13 +1051,11 @@ fn animated(
             Drawn::Managed(index) => {
                 let (x, y) =
                     storage.positions[index].expect("an object with a view has a position");
-                let managed = &game.managed[index];
                 animated.placed[index] = Some(code::Placed {
                     number,
                     x,
                     y,
                     rooms: std::mem::take(&mut rooms[index]),
-                    droppable: managed.inventory_name.is_some(),
                 });
             }
         }
@@ -3732,6 +3725,37 @@ mod tests {
         assert!(at_feet(&game));
         assert!(!game.type_line("take lamp"));
         assert_eq!(game.printed(), ["Taken."]);
+    }
+
+    #[test]
+    fn dropping_keeps_the_phase_and_loads_nothing() {
+        use super::super::sim::Machine;
+        let resources = compile(COMMANDS, &[("v.agv", DOT.to_vec())]).unwrap();
+        let mut game =
+            Machine::with_items(resources.logics, &resources.items).with_words(&resources.words);
+        game.settle();
+        // The lamp starts in the cove, but every room sets it up on entry,
+        // as it can be dropped there.
+        game.walk(2);
+        assert!(!game.type_line("take lamp"));
+        assert_eq!(game.printed(), ["Taken."]);
+        game.walk(4);
+        let entered = game.most_script;
+        // A cel the interpreter cycled to, which `set.cel` would reset.
+        game.objects[1].cel = 3;
+        for _ in 0..100 {
+            assert!(!game.type_line("drop lamp"));
+            assert!(!game.type_line("take lamp"));
+            assert_eq!(game.printed(), ["Dropped.", "Taken."]);
+        }
+        assert!(!game.type_line("drop lamp"));
+        assert_eq!(game.objects[1].cel, 3);
+        assert_eq!(game.most_script, entered);
+        let saved = game.save();
+        game.restart();
+        game.restore(&saved);
+        assert!(game.objects[1].drawn);
+        assert_eq!(game.most_script, entered);
     }
 
     #[test]
