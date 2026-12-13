@@ -109,13 +109,14 @@ use std::collections::BTreeSet;
 use crate::diagnostic::Diagnostic;
 use crate::fold;
 use crate::game::{
-    Coordinate, Direction, Expr, Game, Location, Position, Segment, Stmt, Text, Type,
+    COMMAND_WORDS, Command, Coordinate, Direction, Expr, Game, IGNORED_WORDS, Location, Position,
+    Segment, Stmt, Text, Type,
 };
 use crate::source::Span;
 
 use super::code::{self, Code, PICTURE_VAR};
 use super::logic::{self, Cond, Instr};
-use super::view;
+use super::{v2, view};
 
 /// Set by the interpreter during the first cycle after `new.room`.
 const NEW_ROOM_FLAG: u8 = 5;
@@ -199,6 +200,21 @@ const MAX_PORTABLE: usize = 44;
 const MAX_NAME_LEN: usize = 18;
 /// The room of an item that is carried.
 const CARRIED: u8 = 255;
+/// The longest word that fits on the 40-character input line after
+/// `take ` or `drop `.
+const MAX_WORD_LEN: usize = 35;
+/// The largest `WORDS.TOK`, whose letter index holds 16-bit offsets.
+const MAX_WORDS_TOK: usize = 0xFFFF;
+/// The group of the words commands ignore, which `said()` skips.
+const IGNORED_GROUP: u16 = 0;
+/// The groups of the command words. Groups 0, 1 and 9999 have meanings of
+/// their own in `said()`.
+const TAKE_GROUP: u16 = 2;
+const DROP_GROUP: u16 = 3;
+const INVENTORY_GROUP: u16 = 4;
+/// The group of the first object with words; each object's words are a
+/// group of their own, in declaration order.
+const FIRST_OBJECT_GROUP: u16 = 5;
 /// The room of an item that is nowhere.
 const NOWHERE: u8 = 0;
 /// The entries in the interpreter's script buffer, which records every
@@ -224,6 +240,9 @@ pub struct Resources {
     /// managed object, in order: its name, empty if it is not portable, and
     /// its starting room.
     pub items: Vec<(Vec<u8>, u8)>,
+    /// The vocabulary, sorted by word: each word the player can type and
+    /// its group.
+    pub words: Vec<(String, u16)>,
 }
 
 /// Shows `ego` standing, rather than walking on the spot, while it is not
@@ -426,6 +445,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     let room_numbers = room_numbers(game);
     let start = room_numbers[game.start_room];
     let items = items(game, &room_numbers, &mut diagnostics);
+    let words = vocabulary(game, &mut diagnostics);
     let animated = animated(game, &folded, &drawn, &storage);
     check_placed_positions(game, views, &mut diagnostics);
     let mut new_game = vec![
@@ -814,6 +834,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             pictures,
             views: view_data,
             items,
+            words,
         })
     } else {
         Err(diagnostics)
@@ -1007,6 +1028,76 @@ fn item_limits(game: &Game) -> Option<Diagnostic> {
         );
     }
     None
+}
+
+/// The vocabulary, sorted by word, checking each word against the target's
+/// limits. A game in which no object has a `name` or `words` has nothing to
+/// command, and keeps the empty vocabulary of games before M8. Otherwise
+/// the vocabulary always has `a` and `i`, which the parser otherwise
+/// ignores: `a` is ignored and `i` shows the inventory.
+fn vocabulary(game: &Game, diagnostics: &mut Vec<Diagnostic>) -> Vec<(String, u16)> {
+    let commands = game
+        .managed
+        .iter()
+        .any(|object| object.inventory_name.is_some() || !object.words.is_empty());
+    if !commands {
+        return Vec::new();
+    }
+    let mut words: Vec<(String, u16, Option<Span>)> = IGNORED_WORDS
+        .iter()
+        .map(|&word| (word.to_string(), IGNORED_GROUP, None))
+        .chain(COMMAND_WORDS.iter().map(|&(word, command)| {
+            let group = match command {
+                Command::Take => TAKE_GROUP,
+                Command::Drop => DROP_GROUP,
+                Command::Inventory => INVENTORY_GROUP,
+            };
+            (word.to_string(), group, None)
+        }))
+        .collect();
+    let objects = game
+        .managed
+        .iter()
+        .filter(|object| !object.words.is_empty());
+    for (group, object) in (FIRST_OBJECT_GROUP..).zip(objects) {
+        for word in &object.words {
+            if word.text.len() > MAX_WORD_LEN {
+                diagnostics.push(
+                    Diagnostic::error(format!("word `{}` is too long for AGI", word.text))
+                        .with_span(word.span)
+                        .with_note(format!(
+                            "an input line holds 40 characters, so a word must fit after `take ` \
+                             or `drop `: at most {MAX_WORD_LEN} characters, and this one has {}",
+                            word.text.len()
+                        )),
+                );
+            }
+            words.push((word.text.clone(), group, Some(word.span)));
+        }
+    }
+    // The checker has made every word unique.
+    words.sort_by(|a, b| a.0.cmp(&b.0));
+    let (words, spans): (Vec<(String, u16)>, Vec<Option<Span>>) = words
+        .into_iter()
+        .map(|(word, group, span)| ((word, group), span))
+        .unzip();
+    let mut size = v2::words_tok_size(&[]);
+    for (entry, span) in v2::word_entries(&words).zip(&spans) {
+        size += entry.len();
+        if size > MAX_WORDS_TOK {
+            diagnostics.push(
+                Diagnostic::error("too many words for AGI")
+                    .with_span(span.expect("the built-in words fit"))
+                    .with_note(format!(
+                        "`WORDS.TOK` holds at most {MAX_WORDS_TOK} bytes, as it is indexed \
+                         with 16-bit offsets, and this word does not fit"
+                    ))
+                    .with_note("words are stored in alphabetical order"),
+            );
+            break;
+        }
+    }
+    words
 }
 
 /// The inventory items, checking each portable object's name.
@@ -3205,6 +3296,93 @@ mod tests {
         assert_eq!(drawn(&game), [Some((5, 20)), None, Some((40, 70))]);
         game.walk(east);
         assert_eq!(drawn(&game), [None, Some((20, 80)), None]);
+    }
+
+    #[test]
+    fn the_vocabulary_has_the_commands_and_the_objects_words() {
+        let text = "object ego { location = r; }\nroom r {}\n\
+                    object shell { words = \"Shell\", \"seashell\"; }\n\
+                    object pebble {}\n\
+                    object candle { name = \"a candle\"; words = \"candle\"; }";
+        let resources = compile(text, &[]).unwrap();
+        let words: Vec<(&str, u16)> = resources
+            .words
+            .iter()
+            .map(|(word, group)| (word.as_str(), *group))
+            .collect();
+        assert_eq!(
+            words,
+            [
+                ("a", 0),
+                ("an", 0),
+                ("candle", 6),
+                ("drop", 3),
+                ("get", 2),
+                ("i", 4),
+                ("inventory", 4),
+                ("seashell", 5),
+                ("shell", 5),
+                ("take", 2),
+                ("the", 0),
+            ]
+        );
+        // A portable object is enough to have commands, but a game without
+        // one or any words keeps the empty vocabulary.
+        let portable = "object ego { location = r; }\nroom r {}\nobject o { name = \"o\"; }";
+        assert_eq!(compile(portable, &[]).unwrap().words.len(), 8);
+        let none = "object ego { location = r; }\nroom r {}\nobject o {}";
+        assert!(compile(none, &[]).unwrap().words.is_empty());
+    }
+
+    #[test]
+    fn word_limits() {
+        let game = |words: &str| {
+            format!("object ego {{ location = r; }}\nroom r {{}}\nobject o {{ words = {words}; }}")
+        };
+        let longest = format!("\"{}\"", "w".repeat(35));
+        assert!(compile(&game(&longest), &[]).is_ok());
+        let long = format!("\"{}\"", "w".repeat(36));
+        let text = game(&long);
+        let errors = compile(&text, &[]).unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(
+            errors[0].message,
+            format!("word `{}` is too long for AGI", "w".repeat(36))
+        );
+        let span = errors[0].span.unwrap();
+        assert_eq!(&text[span.start..span.end], long);
+        // Words of 30 letters that share at most their first two with the
+        // word before take 31 bytes each, so about 2,100 fill the file.
+        let word = |i: usize| {
+            let letter = |n: usize| char::from(b'a' + u8::try_from(n % 26).unwrap());
+            format!(
+                "\"{}{}{}{}\"",
+                letter(i / 676),
+                letter(i / 26),
+                letter(i),
+                "x".repeat(27)
+            )
+        };
+        let many = |count: usize| (0..count).map(word).collect::<Vec<_>>().join(", ");
+        assert!(compile(&game(&many(2000)), &[]).is_ok());
+        let text = game(&many(2200));
+        let errors = compile(&text, &[]).unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].message, "too many words for AGI");
+        // The first word, in alphabetical order, that does not fit: the
+        // vocabulary up to the word before it fits, and up to it does not.
+        let span = errors[0].span.unwrap();
+        let at = text[span.start + 1..span.end - 1].to_string();
+        let mut vocabulary: Vec<(String, u16)> = ["a", "an", "drop", "get", "i", "inventory"]
+            .iter()
+            .map(|word| (word.to_string(), 0))
+            .chain((0..2200).map(|i| (word(i).trim_matches('"').to_string(), 5)))
+            .filter(|(word, _)| *word <= at)
+            .collect();
+        vocabulary.sort();
+        assert!(v2::words_tok_size(&vocabulary) > 0xFFFF);
+        vocabulary.pop();
+        assert!(v2::words_tok_size(&vocabulary) <= 0xFFFF);
     }
 
     #[test]

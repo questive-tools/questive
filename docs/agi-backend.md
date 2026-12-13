@@ -17,7 +17,7 @@ The backend has two stages, kept separate from the engine-independent game repre
 | `VIEWDIR` | One 3-byte entry per view, in the same format |
 | `SNDDIR` | Empty: there are no sounds yet |
 | `VOL.0` | Every logic, then every picture, then every view, each with a 5-byte header (`12 34`, volume, little-endian length) |
-| `WORDS.TOK` | No vocabulary: 26 empty letter offsets and a terminator |
+| `WORDS.TOK` | The vocabulary (see [Words](#words)): 26 letter offsets, the words, and a terminator. A game with nothing to command has none |
 | `OBJECT` | Room for 16 animated objects, a placeholder inventory item, `?`, and an item for each managed object, encrypted |
 
 Before writing, `qvc` checks the output directory for entries with these names, ignoring case as DOS does. If any exist, it writes nothing and reports them, so a mistaken `-o` cannot destroy an existing game. With `--force` it removes those entries and creates new files, so a symbolic link is replaced rather than followed. Directories are never replaced, and other files, such as the interpreter's, are kept. Writing is not transactional: an error partway through can leave a mix of old and new files.
@@ -379,6 +379,22 @@ A test game, not part of the repository, with chapter 8's beach, cove, crab and 
 - On the next visit to the cove, `on draw` had moved the crab there, and it was drawn in the first frame, at the position `on draw` gave it.
 - Restarting showed the beach as at the start, with the crab and without the bird. Restoring a game saved on the beach after the bird landed showed the bird and not the crab.
 
+## Words
+
+The words the player can type are in `WORDS.TOK`, laid out as [WORDS.TOK](research/agi-inventory-input.md#wordstok) describes: sorted, in lower case, each sharing its first characters with the word before, except the first word of each letter. Each word has a group, the number `said()` matches, so words in the same group are synonyms:
+
+| Words | Group |
+|---|---|
+| `the`, `a`, `an` (see [Built-in commands](DESIGN.md#built-in-commands)) | 0, ignored by the parser |
+| `take`, `get` | 2 |
+| `drop` | 3 |
+| `inventory`, `i` | 4 |
+| An object's `words` | 5 for the first object with words, then one more for each, in declaration order |
+
+Groups 1 and 9999 have meanings of their own in `said()`, so they are not used. A game in which no managed object has a `name` or `words` has nothing to command, and keeps the empty vocabulary of games before M8, so the tutorials' files are unchanged. Every other game lists `a` and `i`, which the parser skips when they are not listed. Nothing reads the vocabulary yet: the built-in commands come later in M8.
+
+A game with words was run on interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0: both loaded its `WORDS.TOK` and played as without words. The probe that established the layout read the same encoding on both (see [the probe](research/agi-inventory-input.md#the-probe)), and `cargo test` checks that `qvc` writes the bytes the probe wrote for the same vocabulary.
+
 ## Limits
 
 These produce compilation errors:
@@ -386,6 +402,7 @@ These produce compilation errors:
 - More than 255 rooms (logics 1 to 255), or more than 254 in a game with managed objects, as an item in room 255 is carried.
 - More than 255 managed objects (items 1 to 255), or more than 44 portable ones, the most names the inventory screen shows.
 - An inventory name that is empty, only spaces, longer than 18 characters, or not printable ASCII, or that contains `%` (see [Inventory items](#inventory-items)).
+- A word longer than 35 characters, which would not fit on the 40-character input line after `take ` or `drop `, or a vocabulary whose `WORDS.TOK` would be larger than 65,535 bytes, as its letter index holds 16-bit offsets. The error is at the first word, in alphabetical order, that does not fit (see [Words](#words)).
 - More than 256 pictures used, counting the black picture `qvc` adds for rooms that do not declare one (pictures 0 to 255). Picture assignments can use pictures no room declares, so there can be more pictures than rooms.
 - More than 255 distinct messages in one room.
 - A room whose logic exceeds 64 KiB.
