@@ -697,6 +697,8 @@ Chapter 7, compiled from commit `d920232`, was run on the same NuXT, from a 1.44
 
 Chapter 7 with dark caves, compiled from commit `d506f6d`, was run on the same NuXT, from a 1.44 MB floppy image, and checked by the maintainer. The pool went dark when the candle went out, walking back and forth afterwards showed both rooms dark with no flash of the lit pictures, saving and restoring did not flash either, and leaving the caves or restarting with F9 gave a new, lit candle. `MEM` reported 589,104 bytes of free conventional memory both before and after running the game.
 
+Chapter 9, compiled from commit `fe6fab2`, was run on the same NuXT, from a 1.44 MB floppy image, and checked by the maintainer. The inventory screen, shown with Tab or `i`, took a moment to appear, and its text blinked. *Space Quest II* on the same machine did the same, so this is the interpreter on this hardware, not the game. Sierra's `Status()` (`STATUS.C`) switches to text mode and writes black on white, attribute `F0h`, whose top bit makes the text blink unless the video driver turns blinking off, and only the PCjr driver in the recovered source does. Under DOSBox-X, the screen is steady, bright white. The delay is probably the monitor adjusting to the switch from graphics to text mode and back.
+
 No 286 or other machine has been tested yet.
 
 `cargo test` compares the compiled Hello World with the golden files in `tests/golden/hello`. After an intended change to the output, regenerate them with `UPDATE_GOLDEN=1 cargo test`, and run the result on both interpreters again.

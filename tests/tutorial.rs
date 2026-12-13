@@ -179,8 +179,14 @@ fn hello_world_matches_the_verified_output() {
 /// The chapter's other files, including its `art` directory and the files
 /// its game imports, are copied along with the source.
 fn mistake_matches_qvc(chapter: &str, source: &str, from: &str, to: &str) {
+    mistake_in_file_matches_qvc(chapter, source, source, from, to);
+}
+
+/// The same, for a mistake made in `file`, which the game whose main file
+/// is `source` imports.
+fn mistake_in_file_matches_qvc(chapter: &str, source: &str, file: &str, from: &str, to: &str) {
     let chapter = tutorial_dir().join(chapter);
-    let text = fs::read_to_string(chapter.join(source))
+    let text = fs::read_to_string(chapter.join(file))
         .unwrap()
         .replace("\r\n", "\n");
     let broken = text.replace(from, to);
@@ -198,7 +204,7 @@ fn mistake_matches_qvc(chapter: &str, source: &str, from: &str, to: &str) {
         chapter.file_name().unwrap().to_str().unwrap()
     ));
     copy_tree(&chapter, &dir);
-    fs::write(dir.join(source), broken).unwrap();
+    fs::write(dir.join(file), broken).unwrap();
     let out = qvc(&dir, &["--check", source]);
     assert_eq!(out.status.code(), Some(1));
 
@@ -462,6 +468,29 @@ fn chapter_8_views_are_packaged_unchanged() {
     views_are_packaged_unchanged(
         "08-charting-the-island",
         &["ego.agv", "crab.agv", "gull.agv"],
+    );
+}
+
+/// The error shown in chapter 9's "Mistakes" section is what `qvc` reports:
+/// words for an unmanaged object.
+#[test]
+fn unmanaged_words_mistake_matches_qvc() {
+    mistake_in_file_matches_qvc(
+        "09-a-light-to-carry",
+        "island.qv",
+        "world/island.qv",
+        "unmanaged object crab {\n    view = crab_view;\n}",
+        "unmanaged object crab {\n    view = crab_view;\n    words = \"crab\";\n}",
+    );
+}
+
+/// Chapter 9's views are chapter 8's, packaged unchanged, then the shell's
+/// and the candle's.
+#[test]
+fn chapter_9_views_are_packaged_unchanged() {
+    views_are_packaged_unchanged(
+        "09-a-light-to-carry",
+        &["ego.agv", "crab.agv", "gull.agv", "shell.agv", "candle.agv"],
     );
 }
 

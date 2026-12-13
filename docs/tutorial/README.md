@@ -14,6 +14,7 @@ Chapter 1 is a standalone Hello World. From chapter 2 on, the chapters build one
 | [6. Out of Sight](06-out-of-sight/README.md) | Bindings in handlers and blocks, standalone blocks, `let` from run-time values, shadowing | AGI 2 |
 | [7. Into the Caves](07-into-the-caves/README.md) | Areas, nested areas, area bindings and how long they last, area `on enter` and `on exit`, choosing a room's picture with `on draw` and `picture = NAME;` | AGI 2 |
 | [8. Charting the Island](08-charting-the-island/README.md) | Splitting a game into files with `use`, import order, resource paths relative to their file, reopening areas and rooms, adding handlers to them | AGI 2 |
+| [9. A Light to Carry](09-a-light-to-carry/README.md) | Managed and unmanaged objects, `location`, `name` and `words`, placed objects, typing `take`, `drop` and `inventory`, Tab, `on take` and `default()`, `ego.has`, `is_nowhere`, `move_to` and `remove` | AGI 2 |
 
 ## Before you start
 
