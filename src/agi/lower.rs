@@ -47,8 +47,8 @@
 //! A room logic runs its `on enter` handler when the interpreter's new room
 //! flag (f5) is set, which is during the first cycle in that room. Before
 //! the handler, it draws the room's picture, if it has one, or a black
-//! picture in a game where other rooms have one, `ego` has a view or a
-//! room shows an object, and
+//! picture in a game where other rooms have one, `ego` has a view, a room
+//! shows an object or a managed object with a view can be in a room, and
 //! `ego`, if it has a view, which `new.room` has removed. `ego` is moved to its starting
 //! position only at the start of the game; the interpreter then moves it
 //! with the arrow keys, animating it, and keeps it out of the places the
@@ -507,10 +507,10 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     // `new.room` leaves the picture buffer as it is, with the last room's
     // picture and `ego` drawn into it: Sierra's `NewRoom` forgets the
     // background `ego` was drawn over rather than restoring it. So if any
-    // room has a picture, `ego` is drawn or an object may be shown, the
-    // rooms without a picture draw a black one, which clears the buffer and
-    // lets objects be seen (see `show.pic` below). It comes after the
-    // imported pictures. At least one room has no imported picture, so it
+    // room has a picture, `ego` is drawn or an object may be shown or
+    // placed, the rooms without a picture draw a black one, which clears the
+    // buffer and lets objects be seen (see `show.pic` below). It comes after
+    // the imported pictures. At least one room has no imported picture, so it
     // has a number.
     let has_picture = |picture: bool| {
         game.rooms
@@ -537,8 +537,15 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             }
         }
     }
-    let needs_black = (!pictures.is_empty() || too_many.is_some() || ego.is_some() || shows)
-        && has_picture(false);
+    // A managed object with a view is drawn in every room it can be in.
+    let places = animated
+        .placed
+        .iter()
+        .flatten()
+        .any(|placed| placed.rooms.contains(&true));
+    let needs_black =
+        (!pictures.is_empty() || too_many.is_some() || ego.is_some() || shows || places)
+            && has_picture(false);
     let black = if needs_black {
         let number = u8::try_from(pictures.len()).ok();
         if number.is_some() {
@@ -3139,6 +3146,29 @@ mod tests {
             on draw { if $visits == 2 { lamp.move_to(cove, 20, 80); } }\n\
             on enter { if $visits == 1 { lamp.move_to(beach, 11, 51); boat.move_to(cove); } }\n\
         }";
+
+    #[test]
+    fn a_placed_object_alone_gets_the_black_picture() {
+        use super::super::sim::{Event, Machine};
+        // No imported picture, no view for `ego` and no unmanaged object:
+        // only the lamp needs the black picture, shown after it is drawn,
+        // for it to be seen.
+        let text = "object ego { location = r; }\nview v { file = \"v.agv\"; }\n\
+                    object lamp { view = v; location = r; x = 10; y = 50; }\nroom r {}";
+        let resources = compile(text, &[("v.agv", DOT.to_vec())]).unwrap();
+        assert_eq!(resources.pictures, [BLACK_PICTURE.to_vec()]);
+        let mut game = Machine::with_items(resources.logics, &resources.items);
+        game.settle();
+        assert_eq!(
+            game.take(),
+            [Event::Picture(0), Event::Draw(1), Event::ShowPic]
+        );
+        assert!(game.objects[1].drawn);
+        // A managed object with a view that is never in a room needs none.
+        let text = text.replace("view = v; location = r; ", "view = v; ");
+        let resources = compile(&text, &[("v.agv", DOT.to_vec())]).unwrap();
+        assert!(resources.pictures.is_empty());
+    }
 
     #[test]
     fn placed_objects_are_drawn_where_they_are() {
