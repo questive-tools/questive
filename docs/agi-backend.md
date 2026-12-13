@@ -532,6 +532,8 @@ Whether a message fits in a message window is not checked.
 
 ## Verification
 
+`cargo test` builds every tutorial game twice, and checks that the two builds are identical and that the games of chapters 1 to 8 still hash to the files they had before M8 (`tests/tutorial.rs`). The lowering tests also compile games with commands and object handlers repeatedly in one process, where every hash map is seeded differently, and compare the results.
+
 Hello World (`tests/golden/hello`) was run on:
 
 - **Interpreter 2.936** from the GOG release of *Space Quest II*, under DOSBox-X 2026.01.02 with only the interpreter files copied next to the generated data. The message window shows "Hello, World!", and pressing Enter returns to DOS.

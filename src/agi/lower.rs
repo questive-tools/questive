@@ -3912,6 +3912,135 @@ mod tests {
         );
     }
 
+    /// A game whose room `r` declares `room`, and whose portable object
+    /// `shell` has the handlers `handlers`.
+    fn handler_game(room: &str, handlers: &str) -> String {
+        format!(
+            "object ego {{ location = r; }}\n\
+             object shell {{ name = \"a shell\"; words = \"shell\"; location = r; {handlers} }}\n\
+             room r {{ {room} }}"
+        )
+    }
+
+    #[test]
+    fn object_handlers_use_storage_after_every_room() {
+        // A handler's locals come after the bindings of the room with the
+        // most, wherever the player is: 218 variables are free in all.
+        let ints =
+            |count: usize| -> String { (0..count).map(|i| format!("var $v{i} = 1;")).collect() };
+        let handler = "on take { var $k = 2; default(); }";
+        assert!(compile(&handler_game(&ints(217), handler), &[]).is_ok());
+        assert!(compile(&handler_game(&ints(218), ""), &[]).is_ok());
+        let errors = compile(&handler_game(&ints(218), handler), &[]).unwrap_err();
+        let messages: Vec<_> = errors.iter().map(|error| error.message.as_str()).collect();
+        assert_eq!(messages, ["not enough AGI variables for this integer"]);
+        // With more than one `default()`, a flag records that one has run:
+        // 221 flags are free in all.
+        let bools =
+            |count: usize| -> String { (0..count).map(|i| format!("var $b{i} = true;")).collect() };
+        let twice = "on take { default(); default(); }";
+        assert!(compile(&handler_game(&bools(220), twice), &[]).is_ok());
+        assert!(compile(&handler_game(&bools(221), "on take { default(); }"), &[]).is_ok());
+        let errors = compile(&handler_game(&bools(221), twice), &[]).unwrap_err();
+        let messages: Vec<_> = errors.iter().map(|error| error.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            ["not enough AGI flags to run `default()` only once"]
+        );
+    }
+
+    #[test]
+    fn object_handler_messages_and_size_are_limited() {
+        // Logic 0 holds the built-in commands' 8 responses and the handlers'
+        // messages: at most 255 in all.
+        let prints =
+            |count: usize| -> String { (0..count).map(|i| format!("print(\"{i}\");")).collect() };
+        let game = |count| handler_game("", &format!("on take {{ {} }}", prints(count)));
+        assert!(compile(&game(247), &[]).is_ok());
+        let errors = compile(&game(248), &[]).unwrap_err();
+        let messages: Vec<_> = errors.iter().map(|error| error.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            ["too many different messages in objects' handlers for AGI"]
+        );
+        // Each `print` of the same message is 2 bytes of code.
+        let errors = compile(
+            &handler_game(
+                "",
+                &format!("on drop {{ {} }}", "print(\"x\");".repeat(33_000)),
+            ),
+            &[],
+        )
+        .unwrap_err();
+        let messages: Vec<_> = errors.iter().map(|error| error.message.as_str()).collect();
+        assert_eq!(messages, ["the main logic is too large for AGI"]);
+    }
+
+    #[test]
+    fn object_handlers_across_visits_saves_and_restarts() {
+        use super::super::sim::Machine;
+        let text = "object ego { location = beach; view = v; x = 70; y = 100; }\n\
+            view v { file = \"v.agv\"; }\n\
+            var $thrown = 0;\n\
+            object shell { name = \"a shell\"; words = \"shell\"; view = v; location = beach;\n\
+                x = 30; y = 60;\n\
+                on drop { shell.move_to(cove, 50, 70); $thrown += 1; print(\"Thrown $thrown.\"); } }\n\
+            room beach { east = cove; }\n\
+            room cove { west = beach; }";
+        let (east, west) = (2, 4);
+        let (beach, cove) = (1, 2);
+        let resources = compile(text, &[("v.agv", DOT.to_vec())]).unwrap();
+        let mut game =
+            Machine::with_items(resources.logics, &resources.items).with_words(&resources.words);
+        game.settle();
+        let says = |game: &mut Machine, line: &str, expected: &[&str]| {
+            assert!(!game.type_line(line), "{line}");
+            assert_eq!(game.printed(), expected, "{line}");
+        };
+        says(&mut game, "take shell", &["Taken."]);
+        says(&mut game, "drop shell", &["Thrown 1."]);
+        // Moved to another room, it is not drawn here, and is there on the
+        // next visit, where it can be taken and thrown again.
+        assert_eq!(game.items[1], cove);
+        assert!(!game.objects[1].drawn);
+        game.walk(east);
+        let shell = game.objects[1];
+        assert!(shell.drawn);
+        assert_eq!((shell.x, shell.y), (50, 70));
+        says(&mut game, "take shell", &["Taken."]);
+        game.walk(west);
+        game.walk(east);
+        assert!(!game.objects[1].drawn);
+        // Thrown into the room the player is in, it is drawn at once.
+        says(&mut game, "drop shell", &["Thrown 2."]);
+        assert!(game.objects[1].drawn);
+        let saved = game.save();
+        // Restarting undoes the handlers' effects; restoring brings them
+        // back.
+        game.restart();
+        assert_eq!(game.items[1], beach);
+        says(&mut game, "take shell", &["Taken."]);
+        says(&mut game, "drop shell", &["Thrown 1."]);
+        game.restore(&saved);
+        assert_eq!(game.items[1], cove);
+        assert!(game.objects[1].drawn);
+        says(&mut game, "take shell", &["Taken."]);
+        says(&mut game, "drop shell", &["Thrown 3."]);
+    }
+
+    #[test]
+    fn builds_are_deterministic() {
+        // Hash maps in the compiler are seeded differently each time, so
+        // compiling twice in one process would show any order they leak.
+        let files = [("v.agv", DOT.to_vec())];
+        let first = compile(HANDLERS, &files).unwrap();
+        for _ in 0..8 {
+            assert_eq!(compile(HANDLERS, &files).unwrap(), first);
+        }
+        let first = compile(COMMANDS, &files).unwrap();
+        assert_eq!(compile(COMMANDS, &files).unwrap(), first);
+    }
+
     #[test]
     fn games_without_commands_have_no_input() {
         use super::super::sim::Machine;
