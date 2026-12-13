@@ -1071,6 +1071,8 @@ fn vocabulary(game: &Game, diagnostics: &mut Vec<Diagnostic>) -> Vec<(String, u1
                             word.text.len()
                         )),
                 );
+                // It is left out, so the words encoded are all short.
+                continue;
             }
             words.push((word.text.clone(), group, Some(word.span)));
         }
@@ -1081,19 +1083,31 @@ fn vocabulary(game: &Game, diagnostics: &mut Vec<Diagnostic>) -> Vec<(String, u1
         .into_iter()
         .map(|(word, group, span)| ((word, group), span))
         .unzip();
+    // The first entry that does not fit may be a built-in word's. The
+    // built-in words alone fit, so an object's word comes before it, and
+    // the error is at the last of those.
     let mut size = v2::words_tok_size(&[]);
-    for (entry, span) in v2::word_entries(&words).zip(&spans) {
+    let mut last_object_word = None;
+    for ((entry, span), (word, _)) in v2::word_entries(&words).zip(&spans).zip(&words) {
         size += entry.len();
+        if span.is_some() {
+            last_object_word = *span;
+        }
         if size > MAX_WORDS_TOK {
-            diagnostics.push(
-                Diagnostic::error("too many words for AGI")
-                    .with_span(span.expect("the built-in words fit"))
-                    .with_note(format!(
-                        "`WORDS.TOK` holds at most {MAX_WORDS_TOK} bytes, as it is indexed \
-                         with 16-bit offsets, and this word does not fit"
-                    ))
-                    .with_note("words are stored in alphabetical order"),
-            );
+            let mut diagnostic = Diagnostic::error("too many words for AGI")
+                .with_span(last_object_word.expect("the built-in words alone fit"))
+                .with_note(format!(
+                    "`WORDS.TOK` holds at most {MAX_WORDS_TOK} bytes, as it is indexed with \
+                     16-bit offsets"
+                ));
+            diagnostic = if span.is_some() {
+                diagnostic.with_note("this word does not fit")
+            } else {
+                diagnostic.with_note(format!(
+                    "the built-in word `{word}`, which comes after this word, does not fit"
+                ))
+            };
+            diagnostics.push(diagnostic.with_note("words are stored in alphabetical order"));
             break;
         }
     }
@@ -3334,55 +3348,134 @@ mod tests {
         assert!(compile(none, &[]).unwrap().words.is_empty());
     }
 
+    /// A game whose one object has `words`, given as string literals.
+    fn worded_game(words: &[String]) -> String {
+        let list: Vec<String> = words.iter().map(|word| format!("\"{word}\"")).collect();
+        format!(
+            "object ego {{ location = r; }}\nroom r {{}}\nobject o {{ words = {}; }}",
+            list.join(", ")
+        )
+    }
+
+    /// The size of `WORDS.TOK` with the built-in words and `words`.
+    fn vocabulary_size(words: &[String]) -> usize {
+        let builtins = ["a", "an", "drop", "get", "i", "inventory", "take", "the"];
+        let mut vocabulary: Vec<(String, u16)> = builtins
+            .iter()
+            .map(|word| word.to_string())
+            .chain(words.iter().cloned())
+            .map(|word| (word, 0))
+            .collect();
+        vocabulary.sort();
+        v2::words_tok_size(&vocabulary)
+    }
+
+    /// Words of 30 letters, starting with `a` to `d`, that share at most
+    /// their first two letters with the word before: 31 bytes each.
+    fn filler(i: usize) -> String {
+        let letter = |n: usize| char::from(b'a' + u8::try_from(n % 26).unwrap());
+        format!(
+            "{}{}{}{}",
+            letter(i / 676),
+            letter(i / 26),
+            letter(i),
+            "x".repeat(27)
+        )
+    }
+
+    /// Words that, with the built-in words, make a `WORDS.TOK` of exactly
+    /// `size` bytes: fillers, then one word starting with each of `tails`,
+    /// the only words with those letters, whose lengths make up the rest.
+    fn words_of_size(size: usize, tails: [char; 2]) -> Vec<String> {
+        // A filler takes at most 33 bytes, so this many fit, and the rest
+        // are added one at a time.
+        let mut words: Vec<String> = (0..(size - 8 - vocabulary_size(&[])) / 33 - 1)
+            .map(filler)
+            .collect();
+        while vocabulary_size(&words) + 33 <= size - 8 {
+            words.push(filler(words.len()));
+        }
+        // Each tail is the first word of its letter, so its entry is its
+        // length and 3 bytes.
+        let rest = size - vocabulary_size(&words) - 6;
+        let first = rest / 2;
+        for (tail, length) in tails.into_iter().zip([first, rest - first]) {
+            assert!((1..=35).contains(&length), "{length}");
+            words.push(format!("{tail}{}", "q".repeat(length - 1)));
+        }
+        assert_eq!(vocabulary_size(&words), size);
+        words
+    }
+
     #[test]
     fn word_limits() {
-        let game = |words: &str| {
-            format!("object ego {{ location = r; }}\nroom r {{}}\nobject o {{ words = {words}; }}")
-        };
-        let longest = format!("\"{}\"", "w".repeat(35));
-        assert!(compile(&game(&longest), &[]).is_ok());
-        let long = format!("\"{}\"", "w".repeat(36));
-        let text = game(&long);
+        let one = |word: String| worded_game(&[word]);
+        assert!(compile(&one("w".repeat(35)), &[]).is_ok());
+        let long = "w".repeat(36);
+        let text = one(long.clone());
         let errors = compile(&text, &[]).unwrap_err();
         assert_eq!(errors.len(), 1);
         assert_eq!(
             errors[0].message,
-            format!("word `{}` is too long for AGI", "w".repeat(36))
+            format!("word `{long}` is too long for AGI")
         );
         let span = errors[0].span.unwrap();
-        assert_eq!(&text[span.start..span.end], long);
-        // Words of 30 letters that share at most their first two with the
-        // word before take 31 bytes each, so about 2,100 fill the file.
-        let word = |i: usize| {
-            let letter = |n: usize| char::from(b'a' + u8::try_from(n % 26).unwrap());
-            format!(
-                "\"{}{}{}{}\"",
-                letter(i / 676),
-                letter(i / 26),
-                letter(i),
-                "x".repeat(27)
-            )
-        };
-        let many = |count: usize| (0..count).map(word).collect::<Vec<_>>().join(", ");
-        assert!(compile(&game(&many(2000)), &[]).is_ok());
-        let text = game(&many(2200));
+        assert_eq!(&text[span.start..span.end], format!("\"{long}\""));
+        // Long words that share more than 255 letters are reported, and
+        // left out of the vocabulary rather than encoded.
+        let shared = "w".repeat(300);
+        let text = worded_game(&[format!("{shared}a"), format!("{shared}b")]);
+        let errors = compile(&text, &[]).unwrap_err();
+        assert_eq!(errors.len(), 2);
+        assert!(
+            errors
+                .iter()
+                .all(|error| error.message.ends_with("is too long for AGI"))
+        );
+    }
+
+    #[test]
+    fn words_tok_size_limit() {
+        // Up to 65,535 bytes fit, with the last letter's words at the end.
+        for size in [0xFFFE, 0xFFFF] {
+            let words = words_of_size(size, ['y', 'z']);
+            let resources = compile(&worded_game(&words), &[]).unwrap();
+            let file = v2::words_tok(&resources.words);
+            assert_eq!(file.len(), size);
+            // `z`'s offset points at its only word, which shares nothing
+            // with the word before it.
+            let offset = usize::from(u16::from_be_bytes([file[50], file[51]]));
+            let z = words.last().unwrap();
+            assert_eq!(offset, size - 1 - (z.len() + 3));
+            assert_eq!(file[offset..offset + 2], [0, b'z' ^ 0x7F]);
+        }
+        // One more byte is the last word's error.
+        let words = words_of_size(0x10000, ['y', 'z']);
+        let text = worded_game(&words);
         let errors = compile(&text, &[]).unwrap_err();
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].message, "too many words for AGI");
-        // The first word, in alphabetical order, that does not fit: the
-        // vocabulary up to the word before it fits, and up to it does not.
         let span = errors[0].span.unwrap();
-        let at = text[span.start + 1..span.end - 1].to_string();
-        let mut vocabulary: Vec<(String, u16)> = ["a", "an", "drop", "get", "i", "inventory"]
-            .iter()
-            .map(|word| (word.to_string(), 0))
-            .chain((0..2200).map(|i| (word(i).trim_matches('"').to_string(), 5)))
-            .filter(|(word, _)| *word <= at)
-            .collect();
-        vocabulary.sort();
-        assert!(v2::words_tok_size(&vocabulary) > 0xFFFF);
-        vocabulary.pop();
-        assert!(v2::words_tok_size(&vocabulary) <= 0xFFFF);
+        assert_eq!(&text[span.start + 1..span.end - 1], words.last().unwrap());
+        assert_eq!(errors[0].notes[1].message, "this word does not fit");
+    }
+
+    #[test]
+    fn words_tok_overflow_at_a_built_in_word() {
+        // The object's words end with `r` and `s` words, so `take` and then
+        // `the`, of 7 and 5 bytes, come last. At this size, the words up to
+        // `take` fit, and `take` does not.
+        let words = words_of_size(0xFFFF + 10, ['r', 's']);
+        let text = worded_game(&words);
+        let errors = compile(&text, &[]).unwrap_err();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].message, "too many words for AGI");
+        let span = errors[0].span.unwrap();
+        assert_eq!(&text[span.start + 1..span.end - 1], words.last().unwrap());
+        assert_eq!(
+            errors[0].notes[1].message,
+            "the built-in word `take`, which comes after this word, does not fit"
+        );
     }
 
     #[test]

@@ -115,7 +115,7 @@ pub fn word_entries(words: &[(String, u16)]) -> impl Iterator<Item = Vec<u8>> + 
         };
         previous = word;
         let rest = &word[shared..];
-        let mut entry = vec![u8::try_from(shared).expect("words are short")];
+        let mut entry = vec![u8::try_from(shared).expect("words are at most 35 characters")];
         entry.extend(rest.iter().map(|c| c ^ 0x7F));
         *entry
             .last_mut()
