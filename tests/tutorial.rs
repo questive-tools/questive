@@ -754,3 +754,68 @@ fn chapter_7_cove_and_cave_mouth_meet() {
         }
     }
 }
+
+/// The FNV-1a hash of every file of a compiled game, with its name, in
+/// name order.
+fn game_hash(dir: &Path) -> u64 {
+    let mut names: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for name in names {
+        let data = fs::read(dir.join(&name)).unwrap();
+        for byte in name.to_str().unwrap().bytes().chain([0]).chain(data) {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    hash
+}
+
+/// The games of the chapters written before M8, whose files M8 must not
+/// change, by chapter and source file. A game that changes on purpose
+/// needs the change documented, and its hash updated.
+const UNCHANGED: &[(&str, &str, u64)] = &[
+    ("01-hello-world", "hello.qv", 0x11da_2ae9_9f6b_d6b7),
+    ("02-a-room-of-your-own", "island.qv", 0x591b_adc8_5490_7c5d),
+    ("03-meet-ego", "island.qv", 0xe19a_121d_2985_2638),
+    ("04-a-world-to-explore", "island.qv", 0x2397_b1e8_fcc0_0de4),
+    ("05-the-turning-tide", "island.qv", 0xc772_8986_8183_f256),
+    ("06-out-of-sight", "island.qv", 0xb658_4f93_08c9_6b82),
+    ("07-into-the-caves", "island.qv", 0xbc32_857b_f3b4_fd6d),
+    ("08-charting-the-island", "island.qv", 0x379d_9ff9_6029_59b4),
+];
+
+#[test]
+fn tutorial_games_build_deterministically_and_unchanged() {
+    let mut hashes = Vec::new();
+    for chapter in chapters() {
+        let chapter_name = chapter.file_name().unwrap().to_str().unwrap().to_string();
+        for source in sources(&chapter) {
+            let file = source.file_name().unwrap().to_str().unwrap().to_string();
+            let mut built = Vec::new();
+            for run in 0..2 {
+                let out_dir = scratch(&format!("{chapter_name}-{file}-{run}"));
+                let out = qvc(&chapter, &[&file, "-o", out_dir.to_str().unwrap()]);
+                assert!(out.status.success(), "{chapter_name}/{file}");
+                built.push(game_hash(&out_dir));
+            }
+            assert_eq!(
+                built[0], built[1],
+                "{chapter_name}/{file} differs between builds"
+            );
+            hashes.push((chapter_name.clone(), file, built[0]));
+        }
+    }
+    for &(chapter, file, expected) in UNCHANGED {
+        let found = hashes
+            .iter()
+            .find(|(c, f, _)| c == chapter && f == file)
+            .unwrap_or_else(|| panic!("{chapter}/{file} is not built"));
+        assert_eq!(
+            found.2, expected,
+            "the files of {chapter}/{file} changed: document why, and update its hash"
+        );
+    }
+}
