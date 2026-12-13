@@ -324,7 +324,7 @@ Each managed object (see [Objects, locations and inventory](DESIGN.md#objects-lo
 - **Rooms.** An item's room is where the object starts: the logic number of its room, 255 if it starts carried, or 0 if it starts nowhere. These are the interpreter's own conventions. Restarting reloads the file, so every object returns to its starting room before the new game block runs any global initializer.
 - **Names.** A portable object's item has its `name`. Any other object's item has an empty name; it can never be carried, so the inventory screen never shows it.
 - **Name characters.** A name is printable ASCII without `%`, as messages are (see [Percent signs on AGI 2](DESIGN.md#percent-signs-on-agi-2)), because the inventory screen passes it to `printf` as the format.
-- **Name length.** A name has 1 to 18 characters, so that two names fit on a row of the inventory screen.
+- **Name length.** A name has 1 to 18 characters, so that two names fit on a row of the inventory screen, and at least one of them is not a space, so that it is not a blank entry. Spaces around a name are kept.
 
 The location methods, and drawing managed objects with views, come later in M8.
 
@@ -334,7 +334,7 @@ These produce compilation errors:
 
 - More than 255 rooms (logics 1 to 255), or more than 254 in a game with managed objects, as an item in room 255 is carried.
 - More than 255 managed objects (items 1 to 255), or more than 44 portable ones, the most names the inventory screen shows.
-- An inventory name that is empty, longer than 18 characters, or not printable ASCII, or that contains `%` (see [Inventory items](#inventory-items)).
+- An inventory name that is empty, only spaces, longer than 18 characters, or not printable ASCII, or that contains `%` (see [Inventory items](#inventory-items)).
 - More than 256 pictures used, counting the black picture `qvc` adds for rooms that do not declare one (pictures 0 to 255). Picture assignments can use pictures no room declares, so there can be more pictures than rooms.
 - More than 255 distinct messages in one room.
 - A room whose logic exceeds 64 KiB.

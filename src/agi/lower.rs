@@ -787,10 +787,12 @@ fn item_limits(game: &Game) -> Option<Diagnostic> {
                 .with_note(backend),
         );
     }
+    // Reported at the `name` that makes the object portable, which may be
+    // in another fragment than the object's first declaration.
     let mut portable = game
         .managed
         .iter()
-        .filter(|object| object.inventory_name.is_some());
+        .filter_map(|object| object.inventory_name.as_ref());
     if let Some(extra) = portable.nth(MAX_PORTABLE) {
         return Some(
             Diagnostic::error("too many portable objects for AGI")
@@ -836,14 +838,18 @@ fn items(
 
 /// Checks that an inventory name can be shown on the interpreter's
 /// inventory screen: printable ASCII except `%`, as for messages, and at
-/// most [`MAX_NAME_LEN`] characters, but at least one.
+/// most [`MAX_NAME_LEN`] characters, at least one of them not a space.
+/// Spaces around the name are kept, not trimmed.
 fn check_name(text: &Text) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     let written = || {
-        text.segments.iter().flat_map(|segment| match segment {
-            Segment::Written(written) => written.text.chars().zip(&written.spans).collect(),
-            Segment::Value { .. } => Vec::new(),
-        })
+        text.segments
+            .iter()
+            .filter_map(|segment| match segment {
+                Segment::Written(written) => Some(written),
+                Segment::Value { .. } => None,
+            })
+            .flat_map(|written| written.text.chars().zip(&written.spans))
     };
     if let Some((c, &span)) = written().find(|&(c, _)| !(' '..='~').contains(&c)) {
         diagnostics.push(
@@ -881,6 +887,12 @@ fn check_name(text: &Text) -> Vec<Diagnostic> {
                 "the AGI inventory screen shows two names to a row, so a name can be at most \
                  {MAX_NAME_LEN} characters long"
             )),
+        );
+    } else if written().all(|(c, _)| c == ' ') {
+        diagnostics.push(
+            Diagnostic::error("an inventory name cannot be only spaces")
+                .with_span(text.span)
+                .with_note("the inventory screen would show it as a blank entry"),
         );
     }
     diagnostics
@@ -2888,6 +2900,10 @@ mod tests {
             explained(""),
             one("an inventory name cannot be empty", "\"\"")
         );
+        assert_eq!(
+            explained("   "),
+            one("an inventory name cannot be only spaces", "\"   \"")
+        );
         let long = "a very long old key";
         assert_eq!(
             explained(long),
@@ -2948,7 +2964,11 @@ mod tests {
         // 44 portable objects are allowed, among others that are not.
         let portable = |n: usize| {
             (0..n)
-                .map(|i| format!("object o{i} {{}} object p{i} {{ name = \"p\"; }}\n"))
+                .map(|i| {
+                    format!(
+                        "object o{i} {{}} object p{i} {{}} object p{i} {{ name = \"p{i}\"; }}\n"
+                    )
+                })
                 .collect::<String>()
         };
         assert!(compile(&game(1, &portable(44)), &[]).is_ok());
@@ -2956,7 +2976,8 @@ mod tests {
             error(&game(1, &portable(45))),
             (
                 "too many portable objects for AGI".to_string(),
-                "p44".to_string()
+                // At the `name`, in the object's second fragment.
+                "\"p44\"".to_string()
             )
         );
     }
