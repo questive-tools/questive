@@ -325,6 +325,15 @@ pub enum Stmt {
         /// The whole call.
         span: Span,
     },
+    /// `OBJECT.move_to(ROOM)`, `OBJECT.move_to(ego)` or `OBJECT.remove()`:
+    /// moves a managed object, an index into [`Game::managed`]. Only a
+    /// portable object is moved to [`Location::Ego`].
+    Move {
+        object: usize,
+        to: Location,
+        /// The whole call.
+        span: Span,
+    },
 }
 
 /// One `if CONDITION { ... }` of an `if` chain.
@@ -418,6 +427,16 @@ pub enum Expr {
         /// parentheses around them.
         span: Span,
     },
+    /// `OBJECT.is_in(ROOM)`, `OBJECT.is_in(ego)`, `OBJECT.is_nowhere()` or
+    /// `ego.has(OBJECT)`: a boolean, whether a managed object, an index into
+    /// [`Game::managed`], is at `location`. It is never known when the game
+    /// is compiled.
+    IsIn {
+        object: usize,
+        location: Location,
+        /// The whole call.
+        span: Span,
+    },
 }
 
 impl Expr {
@@ -429,7 +448,8 @@ impl Expr {
             | Expr::Bool { span, .. }
             | Expr::Var { span, .. }
             | Expr::Not { span, .. }
-            | Expr::Binary { span, .. } => *span,
+            | Expr::Binary { span, .. }
+            | Expr::IsIn { span, .. } => *span,
         }
     }
 }

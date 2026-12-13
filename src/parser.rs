@@ -12,8 +12,9 @@
 //! binding    = ( "var" | "let" ) VAR "=" expr ";"
 //! handler    = "on" IDENT block
 //! block      = "{" stmt* "}"
-//! stmt       = call | assign | property | if | binding | block
+//! stmt       = call | method | assign | property | if | binding | block
 //! call       = IDENT "(" [ expr ( "," expr )* ] ")" ";"
+//! method     = IDENT "." IDENT "(" [ expr ( "," expr )* ] ")" ";"
 //! assign     = VAR ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expr ";"
 //! if         = "if" expr block [ "else" ( if | block ) ]
 //! expr       = and ( "||" and )*
@@ -24,6 +25,7 @@
 //! product    = unary ( ( "*" | "/" | "%" ) unary )*
 //! unary      = "!" unary | primary
 //! primary    = STRING | INT | "true" | "false" | IDENT | VAR | "(" expr ")"
+//!            | IDENT "." IDENT "(" [ expr ( "," expr )* ] ")"
 //! ```
 //!
 //! Keywords are identifiers recognized by position, except `true` and
@@ -623,21 +625,35 @@ impl<'a> Parser<'a> {
 
     /// The parenthesized arguments of a call and the statement's `;`,
     /// returning the arguments and the closing parenthesis.
+    /// The arguments of a call statement, and its `;`. Returns the closing
+    /// parenthesis.
     fn args(&mut self) -> Result<(Vec<Expr>, Span), Diagnostic> {
+        let (args, close) = self.arg_list(true)?;
+        self.expect(TokenKind::Semi, "`;`")?;
+        Ok((args, close))
+    }
+
+    /// A parenthesized argument list. Each argument of a statement is a
+    /// whole expression; those of a call in an expression are part of it,
+    /// and count towards its operators.
+    fn arg_list(&mut self, statement: bool) -> Result<(Vec<Expr>, Span), Diagnostic> {
         self.expect(TokenKind::LParen, "`(`")?;
         let mut args = Vec::new();
         let close = if self.peek().kind == TokenKind::RParen {
             self.bump()
         } else {
             loop {
-                args.push(self.expr()?);
+                args.push(if statement {
+                    self.expr()?
+                } else {
+                    self.binary(0)?
+                });
                 if self.peek().kind != TokenKind::Comma {
                     break self.expect(TokenKind::RParen, "`,` or `)`")?;
                 }
                 self.bump();
             }
         };
-        self.expect(TokenKind::Semi, "`;`")?;
         Ok((args, close.span))
     }
 
@@ -722,7 +738,24 @@ impl<'a> Parser<'a> {
                     span: token.span,
                 })
             }
-            TokenKind::Ident => Ok(Expr::Name(self.ident("a name")?)),
+            TokenKind::Ident => {
+                let name = self.ident("a name")?;
+                if self.peek().kind != TokenKind::Dot {
+                    return Ok(Expr::Name(name));
+                }
+                self.bump();
+                let method = self.ident("a method name")?;
+                let open = self.peek().span;
+                self.enter(open)?;
+                let (args, close) = self.arg_list(false)?;
+                self.leave();
+                Ok(Expr::Method(MethodCall {
+                    span: name.span.to(close),
+                    receiver: name,
+                    method,
+                    args,
+                }))
+            }
             TokenKind::Var => {
                 self.bump();
                 Ok(Expr::Var(Ident {
@@ -1020,6 +1053,12 @@ mod tests {
                 format!("({} {} {})", show(lhs), op.symbol(), show(rhs))
             }
             Expr::Group { inner, .. } => format!("[{}]", show(inner)),
+            Expr::Method(call) => format!(
+                "{}.{}({})",
+                call.receiver.name,
+                call.method.name,
+                call.args.iter().map(show).collect::<Vec<_>>().join(", ")
+            ),
         }
     }
 
@@ -1694,6 +1733,41 @@ mod tests {
             error.notes[0].message,
             "objects, pictures and views are declared at the top level"
         );
+    }
+
+    #[test]
+    fn method_calls_in_expressions() {
+        for (text, shown) in [
+            ("shell.is_in(beach)", "shell.is_in(beach)"),
+            ("ghost.is_nowhere()", "ghost.is_nowhere()"),
+            (
+                "!shell.is_in(beach) && ego.has(candle) || $x",
+                "((!shell.is_in(beach) && ego.has(candle)) || $x)",
+            ),
+            ("a.b(1 + 2, (c))", "a.b((1 + 2), [c])"),
+        ] {
+            assert_eq!(show(&parse_expr(text)), shown, "{text}");
+        }
+        let Expr::Method(call) = parse_expr("shell.is_in(beach)") else {
+            panic!("expected a method call");
+        };
+        // `var $v = ` is 9 bytes long.
+        assert_eq!(call.span, Span::new(9, 27));
+        assert_eq!(call.receiver, ident("shell", 9));
+        assert_eq!(call.method, ident("is_in", 15));
+        // A method call in an expression has no `;` of its own.
+        for (text, message, at) in [
+            ("var $v = a.;", "expected a method name, found `;`", ";"),
+            ("var $v = a.b;", "expected `(`, found `;`", ";"),
+            ("var $v = a.b(c;", "expected `,` or `)`, found `;`", ";"),
+            (
+                "var $v = a.b();;",
+                "expected `area`, `let`, `object`, `picture`, `room`, `use`, `var` or `view`, found `;`",
+                ";",
+            ),
+        ] {
+            assert_eq!(error_at(text), (message.into(), at), "{text}");
+        }
     }
 
     #[test]

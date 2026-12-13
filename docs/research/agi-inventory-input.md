@@ -12,7 +12,17 @@ The interpreter loads the whole file and decrypts it from its first byte with th
 - **Item table.** One 3-byte entry per item: a little-endian name offset, counted from the start of the item table rather than the file, and the item's room.
 - **Names.** NUL-terminated strings, after the table.
 
-Item numbers are bytes, so there are at most 256 items. A command naming an item past the end of the table is error 23 (`OBJACT.C`).
+Item numbers are bytes, so there are at most 256 items. A command naming an item past the end of the table is error 23 (`OBJACT.C`). The table's end comes from item 0's name offset (`INIT.C`), and the inventory screen walks the table with a pointer and an `int` counter (`InvSelect` in `STATUS.C`), so nothing in the source limits a full table of 256.
+
+**A full table.** A build of the probe with 256 items (`items256`) checked item 255, the last, on both interpreters:
+
+- `get.room.v`, `has` and `obj.in.room` read its room correctly, starting in room 1;
+- `get`, `drop` and `put` changed its room;
+- the inventory screen listed it when carried;
+- saving with it carried, dropping it and restoring brought it back carried;
+- restarting returned it to room 1.
+
+So the AGI target's limit of 255 managed objects, items 1 to 255, stands.
 
 **Rooms.** `OBJECT.H` names room 0 `LIMBO` and room 255 `CARRYING`.
 
@@ -143,7 +153,7 @@ A hand-assembled game written for this investigation. [`agi-inventory-input/prob
 
 - **Logic 0.** It turns input on, maps Tab to `status()`, and matches `said()` tests for `take`/`get`, `drop`, `inventory`/`i` and `look`, with the nouns `shell`/`seashell` and `candle`.
 - **Items.** The `OBJECT` file holds a shell in room 1 and a candle in room 255.
-- **Variants.** One build does not turn input on and does not map Tab. Another changes rooms when `look` is typed, before commands are matched.
+- **Variants.** One build does not turn input on and does not map Tab. Another changes rooms when `look` is typed, before commands are matched. Another fills the `OBJECT` table with 256 items.
 
 Results, the same on 2.936 in DOSBox-X and on ScummVM 2026.1.0 unless stated:
 
@@ -162,3 +172,4 @@ Results, the same on 2.936 in DOSBox-X and on ScummVM 2026.1.0 unless stated:
 | `drop candle`, `drop shell`, then `inventory` | The screen shows `nothing`. |
 | Any of these without `accept.input` or the Tab mapping | Nothing happens, and no input line appears. |
 | `look`, in the build where it changes rooms | The new room's entry sees flag 2 clear; no other response. |
+| `where`, `take last`, `put last`, `drop last`, Tab, save, restore and restart, in the build with 256 items | Item 255 behaves as any other item (see [A full table](#the-object-file)). |

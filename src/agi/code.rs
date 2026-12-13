@@ -52,11 +52,13 @@ use std::ops::RangeInclusive;
 
 use crate::diagnostic::Diagnostic;
 use crate::fold::Folded;
-use crate::game::{BinaryOp, Binding, Branch, Expr, Game, Local, Segment, Stmt, Text, Type, Var};
+use crate::game::{
+    BinaryOp, Binding, Branch, Expr, Game, Local, Location, Segment, Stmt, Text, Type, Var,
+};
 use crate::source::Span;
 
 use super::logic::{Cond, Instr};
-use super::lower::{FORMAT_STRINGS, Messages, Piece, check_text, encode, escape};
+use super::lower::{FORMAT_STRINGS, Messages, Piece, check_text, encode, escape, item_room};
 
 /// The variables Questive may use: all but v0 to v26, which the
 /// interpreter uses, a margin above them, and v200 to v205, which the
@@ -287,6 +289,8 @@ pub struct Code<'a> {
     shown: BTreeSet<usize>,
     /// The number of each of the game's pictures that is used.
     pictures: &'a [Option<u8>],
+    /// The logic number of each of the game's rooms.
+    rooms: &'a [u8],
     /// Whether the code is a room's `on draw`, where assigning `picture`
     /// only chooses the picture the room will be shown with.
     drawing: bool,
@@ -324,6 +328,7 @@ impl<'a> Code<'a> {
             locals,
             shown: BTreeSet::new(),
             pictures: &[],
+            rooms: &[],
             drawing: false,
             out_of_storage: false,
             messages,
@@ -335,6 +340,18 @@ impl<'a> Code<'a> {
     pub fn with_pictures(mut self, pictures: &'a [Option<u8>]) -> Self {
         self.pictures = pictures;
         self
+    }
+
+    /// Gives the logic numbers of the game's rooms, for moving objects and
+    /// testing where they are.
+    pub fn with_rooms(mut self, rooms: &'a [u8]) -> Self {
+        self.rooms = rooms;
+        self
+    }
+
+    /// The room number the interpreter records for an item at `location`.
+    fn item_room(&self, location: Location) -> u8 {
+        item_room(location, self.rooms)
     }
 
     /// Generates a room's `on draw`, in which picture assignments only
@@ -452,6 +469,24 @@ impl<'a> Code<'a> {
     fn stmt(&mut self, stmt: &Stmt, out: &mut Vec<Instr>) {
         match stmt {
             Stmt::Print { text } => self.print(text, out),
+            Stmt::Move { object, to, span } => {
+                let item = item(*object);
+                match to {
+                    Location::Ego => out.push(Instr::Get(item)),
+                    Location::Nowhere => out.push(Instr::Drop(item)),
+                    Location::Room(_) => {
+                        let room = self.item_room(*to);
+                        self.statement(
+                            |code, out| {
+                                let temp = code.temp_var(*span)?;
+                                out.extend([Instr::AssignN(temp, room), Instr::Put(item, temp)]);
+                                Some(())
+                            },
+                            out,
+                        );
+                    }
+                }
+            }
             Stmt::Quit { .. } => out.push(Instr::Quit(1)),
             Stmt::Picture { picture, .. } => {
                 let number = self.pictures[*picture].expect("an assigned picture is used");
@@ -736,7 +771,7 @@ impl<'a> Code<'a> {
                             }
                         }
                     },
-                    Expr::Not { .. } | Expr::Binary { .. } => {
+                    Expr::Not { .. } | Expr::Binary { .. } | Expr::IsIn { .. } => {
                         unreachable!("an interpolation is a binding")
                     }
                 },
@@ -769,7 +804,8 @@ impl<'a> Code<'a> {
                 | Stmt::Assign { .. }
                 | Stmt::Declare { .. }
                 | Stmt::Show { .. }
-                | Stmt::Picture { .. } => {}
+                | Stmt::Picture { .. }
+                | Stmt::Move { .. } => {}
             }
         }
     }
@@ -779,6 +815,16 @@ impl<'a> Code<'a> {
     fn cond(&mut self, expr: &Expr, out: &mut Vec<Instr>) -> Option<Cond> {
         if let Some(cond) = self.test(expr) {
             return Some(cond);
+        }
+        if let Expr::IsIn {
+            object,
+            location,
+            span,
+        } = expr
+        {
+            let temp = self.temp_var(*span)?;
+            out.push(Instr::AssignN(temp, self.item_room(*location)));
+            return Some(Cond::ObjInRoom(item(*object), temp));
         }
         let temp = self.temp_flag(expr.span())?;
         self.flag(expr, temp, out)?;
@@ -827,6 +873,11 @@ impl<'a> Code<'a> {
             Expr::Binary { op, lhs, rhs, .. } if is_ordering(*op) => {
                 compare(*op, operand(lhs)?, operand(rhs)?)
             }
+            Expr::IsIn {
+                object,
+                location: Location::Ego,
+                ..
+            } => Some(Cond::Has(item(*object))),
             _ => None,
         }
     }
@@ -899,6 +950,20 @@ impl<'a> Code<'a> {
                 self.pools = pools;
                 out.extend([Instr::Reset(flag), Instr::If(cond, vec![Instr::Set(flag)])]);
             }
+            Expr::IsIn {
+                object,
+                location,
+                span,
+            } => {
+                let pools = self.pools;
+                let temp = self.temp_var(*span)?;
+                self.pools = pools;
+                out.extend([
+                    Instr::AssignN(temp, self.item_room(*location)),
+                    Instr::Reset(flag),
+                    Instr::If(Cond::ObjInRoom(item(*object), temp), vec![Instr::Set(flag)]),
+                ]);
+            }
             Expr::Var { .. } | Expr::Int { .. } => unreachable!("not a boolean expression"),
         }
         Some(())
@@ -908,7 +973,7 @@ impl<'a> Code<'a> {
     fn is_bool(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Int { .. } => false,
-            Expr::Bool { .. } | Expr::Not { .. } => true,
+            Expr::Bool { .. } | Expr::Not { .. } | Expr::IsIn { .. } => true,
             Expr::Var { var, .. } => matches!(self.slot(*var), Slot::Flag(_)),
             Expr::Binary { op, .. } => !matches!(
                 op,
@@ -947,7 +1012,9 @@ impl<'a> Code<'a> {
                 self.pools = pools;
                 Some(Operand::Temp(acc))
             }
-            Expr::Bool { .. } | Expr::Not { .. } => unreachable!("not an integer"),
+            Expr::Bool { .. } | Expr::Not { .. } | Expr::IsIn { .. } => {
+                unreachable!("not an integer")
+            }
         }
     }
 
@@ -1008,6 +1075,12 @@ impl<'a> Code<'a> {
         }
         flag
     }
+}
+
+/// The inventory item of the game's managed object `index`: they follow
+/// the placeholder item 0 in declaration order.
+fn item(index: usize) -> u8 {
+    u8::try_from(index + 1).expect("item count checked")
 }
 
 /// The AGI animated object showing the game's object `index`: `ego` is
@@ -1857,7 +1930,7 @@ mod tests {
                 Cond::IsSet(f) => flags[usize::from(*f)],
                 Cond::Not(cond) => !test(cond, vars, flags),
                 Cond::All(conds) => conds.iter().all(|c| test(c, vars, flags)),
-                Cond::Controller(_) => unreachable!(),
+                Cond::Controller(_) | Cond::Has(_) | Cond::ObjInRoom(..) => unreachable!(),
             }
         }
         fn go(

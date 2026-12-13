@@ -94,6 +94,13 @@ pub enum Instr {
     /// `set.key(ASCII, SCAN, cN)`: sets controller N when the key with
     /// these ASCII and scan codes is pressed.
     SetKey(u8, u8, u8),
+    /// `get(iN)`: moves inventory item N to room 255, carried.
+    Get(u8),
+    /// `drop(iN)`: moves inventory item N to room 0, nowhere.
+    Drop(u8),
+    /// `put(iN, vM)`: moves inventory item N to the room numbered by
+    /// variable M.
+    Put(u8, u8),
     /// `save.game()`: asks the player where and under what description to
     /// save the game, and saves it.
     SaveGame,
@@ -137,6 +144,11 @@ pub enum Cond {
     IsSet(u8),
     /// `controller(cN)`: whether controller N was set this cycle.
     Controller(u8),
+    /// `has(iN)`: whether inventory item N is in room 255, carried.
+    Has(u8),
+    /// `obj.in.room(iN, vM)`: whether inventory item N is in the room
+    /// numbered by variable M.
+    ObjInRoom(u8, u8),
     /// `!COND`: COND must be a single test, not [`Cond::All`] or another
     /// [`Cond::Not`]. How Sierra's interpreter treats consecutive `!`
     /// markers has not been established.
@@ -189,6 +201,9 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
             Instr::SetKey(ascii, scan, controller) => {
                 out.extend([0x79, *ascii, *scan, *controller]);
             }
+            Instr::Get(item) => out.extend([0x5C, *item]),
+            Instr::Drop(item) => out.extend([0x5E, *item]),
+            Instr::Put(item, var) => out.extend([0x5F, *item, *var]),
             Instr::SaveGame => out.push(0x7D),
             Instr::RestoreGame => out.push(0x7E),
             Instr::RestartGame => out.push(0x80),
@@ -219,6 +234,8 @@ fn encode_cond(cond: &Cond, out: &mut Vec<u8>) {
         Cond::GreaterV(var, other) => out.extend([0x06, *var, *other]),
         Cond::IsSet(flag) => out.extend([0x07, *flag]),
         Cond::Controller(controller) => out.extend([0x0C, *controller]),
+        Cond::Has(item) => out.extend([0x09, *item]),
+        Cond::ObjInRoom(item, var) => out.extend([0x0A, *item, *var]),
         Cond::Not(inner) => {
             assert!(
                 !matches!(**inner, Cond::All(_) | Cond::Not(_)),
@@ -354,6 +371,30 @@ mod tests {
                 0x27, 0, 201, 202, 0x04, 203, 201, //
                 0xFF, 0x02, 201, 203, 0x01, 6, 0, 0xFF, 5, 0, 0x46, 0, 0x2F, 0, 0, //
                 0x47, 0,
+            ]
+        );
+    }
+
+    #[test]
+    fn inventory_item_commands() {
+        let code = [
+            Instr::Get(1),
+            Instr::Drop(2),
+            Instr::AssignN(220, 7),
+            Instr::Put(255, 220),
+            Instr::If(
+                Cond::All(vec![
+                    Cond::Has(1),
+                    Cond::Not(Box::new(Cond::ObjInRoom(2, 220))),
+                ]),
+                vec![Instr::Return],
+            ),
+        ];
+        assert_eq!(
+            encode(&code).unwrap(),
+            [
+                0x5C, 1, 0x5E, 2, 0x03, 220, 7, 0x5F, 255, 220, //
+                0xFF, 0x09, 1, 0xFD, 0x0A, 2, 220, 0xFF, 1, 0, 0x00,
             ]
         );
     }
