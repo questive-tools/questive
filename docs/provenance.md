@@ -48,6 +48,7 @@ The tutorial's pictures and views are original works made for Questive and are M
 | `docs/tutorial/07-into-the-caves/art/beach.agp`, `ego.agv`, `crab.agv`, `gull.agv` | `art/beach.py`, `art/ego.py`, `art/crab.py` and `art/gull.py` in the same chapter, unchanged from chapter 6's | As in chapters 3 to 6 |
 | `docs/tutorial/07-into-the-caves/art/cove.agp` | `art/cove.py` in the same chapter, extending chapter 4's with the mouth of a cave | Written as AGI picture commands, without an editor |
 | `docs/tutorial/07-into-the-caves/art/cave_mouth.agp`, `dark_cave_mouth.agp`, `underground_pool.agp`, `dark_underground_pool.agp` | `art/cave_mouth.py` and `art/underground_pool.py` in the same chapter, each of which writes a lit picture and a dark one | Written as AGI picture commands, without an editor |
+| `docs/tutorial/08-charting-the-island/art/beach.agp`, `cove.agp`, `cave_mouth.agp`, `dark_cave_mouth.agp`, `underground_pool.agp`, `dark_underground_pool.agp`, `ego.agv`, `crab.agv`, `gull.agv` | `art/beach.py`, `art/cove.py`, `art/cave_mouth.py`, `art/underground_pool.py`, `art/ego.py`, `art/crab.py` and `art/gull.py` in the same chapter, unchanged from chapter 7's | As in chapters 3 to 7 |
 
 The compiled tutorial games in CI's `tutorial-games` artifact contain these assets.
 
