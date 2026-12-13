@@ -38,11 +38,27 @@ pub struct Ident {
     pub span: Span,
 }
 
-/// `object NAME { PROPERTY = VALUE; ... }`
+/// `[managed | unmanaged] object NAME { PROPERTY = VALUE; ... }`
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObjectDecl {
+    /// `managed` or `unmanaged`, if written.
+    pub modifier: Option<Modifier>,
     pub name: Ident,
     pub properties: Vec<Property>,
+}
+
+/// The `managed` or `unmanaged` before `object`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Modifier {
+    pub managed: bool,
+    pub span: Span,
+}
+
+impl Modifier {
+    /// The modifier as written.
+    pub fn word(self) -> &'static str {
+        if self.managed { "managed" } else { "unmanaged" }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

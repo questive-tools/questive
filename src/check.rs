@@ -63,15 +63,22 @@ impl Kind {
 
 type Names<'a> = HashMap<&'a str, (Kind, Span)>;
 
+/// Whether an object other than `ego` is managed or unmanaged.
+#[derive(Clone, Copy)]
+enum Class {
+    Managed,
+    /// An unmanaged object, with its index in [`Game::objects`], or `None`
+    /// if its declaration has an error, which has been reported.
+    Unmanaged(Option<usize>),
+}
+
 /// What statements need to know about the world's declarations, and about
 /// the handler they are in.
 #[derive(Clone, Copy)]
 struct World<'a> {
     names: &'a Names<'a>,
-    /// The objects other than `ego` by name: each one's index in
-    /// [`Game::objects`], or `None` for one whose declaration has an error,
-    /// which has been reported.
-    objects: &'a HashMap<&'a str, Option<usize>>,
+    /// The objects other than `ego` by name, and how each is classified.
+    objects: &'a HashMap<&'a str, Class>,
     /// The pictures by name: each one's index in [`Game::pictures`].
     pictures: &'a HashMap<&'a str, usize>,
     /// Whether each picture is assigned by a statement.
@@ -316,14 +323,24 @@ pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagn
     for fragments in &object_decls {
         let name = fragments[0].name.name.as_str();
         if name == "ego" {
+            for modifier in fragments.iter().filter_map(|fragment| fragment.modifier) {
+                diagnostics.push(
+                    Diagnostic::error(format!("`ego` cannot be declared `{}`", modifier.word()))
+                        .with_span(modifier.span)
+                        .with_note("`ego` is the player, and is neither managed nor unmanaged"),
+                );
+            }
             ego = Some(fragments.as_slice());
+        } else if classify(fragments, &mut diagnostics) {
+            check_managed(fragments, &names, &mut views, &mut diagnostics);
+            object_index.insert(name, Class::Managed);
         } else {
             let checked = check_object(fragments, &names, &mut views, &mut diagnostics);
             let index = checked.map(|checked| {
                 objects.push(checked);
                 objects.len() - 1
             });
-            object_index.insert(name, index);
+            object_index.insert(name, Class::Unmanaged(index));
         }
     }
     let picture_index = pictures.index.clone();
@@ -759,8 +776,79 @@ fn resolve<'a>(
     }
 }
 
-/// Checks an object other than `ego`, given its fragments, whose only
-/// property, for now, is its required `view`, which is marked as used.
+/// Works out whether an object other than `ego` is managed, given its
+/// fragments: its first declaration's modifier, or managed without one.
+/// Reports a later fragment with the other modifier.
+fn classify(fragments: &[&ObjectDecl], diagnostics: &mut Vec<Diagnostic>) -> bool {
+    let first = fragments[0];
+    let managed = first.modifier.is_none_or(|modifier| modifier.managed);
+    let class = if managed { "managed" } else { "unmanaged" };
+    for modifier in fragments[1..]
+        .iter()
+        .filter_map(|fragment| fragment.modifier)
+    {
+        if modifier.managed != managed {
+            let (at, how) = match first.modifier {
+                Some(first) => (
+                    first.span,
+                    format!("first declared `{}` here", first.word()),
+                ),
+                None => (
+                    first.name.span,
+                    "first declared here, without `unmanaged`".to_string(),
+                ),
+            };
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "object `{}` is {class}, so it cannot be declared `{}`",
+                    first.name.name,
+                    modifier.word()
+                ))
+                .with_span(modifier.span)
+                .with_note_at(at, how)
+                .with_note("an object's first declaration decides whether it is managed"),
+            );
+        }
+    }
+    managed
+}
+
+/// The properties only a managed object can have.
+const MANAGED_PROPERTIES: &[&str] = &["location", "name", "words", "x", "y"];
+
+/// Checks a managed object, given its fragments. Its properties are not
+/// supported yet. A view it names is marked as used, so that it is not also
+/// reported as unused.
+fn check_managed(
+    fragments: &[&ObjectDecl],
+    names: &Names,
+    views: &mut Resources,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let name = &fragments[0].name.name;
+    for property in fragments.iter().flat_map(|fragment| &fragment.properties) {
+        if property.name.name == "view"
+            && let Ok(view) = resolve(&property.value, "view", Kind::View, names)
+        {
+            views.use_name(view);
+        }
+        let mut diagnostic = Diagnostic::error(format!(
+            "property `{}` is not supported on managed objects yet",
+            property.name.name
+        ))
+        .with_span(property.name.span);
+        if property.name.name == "view" {
+            diagnostic = diagnostic.with_note(format!(
+                "objects are managed unless declared otherwise; a decorative object that \
+                 `show` displays is declared `unmanaged object {name}`"
+            ));
+        }
+        diagnostics.push(diagnostic);
+    }
+}
+
+/// Checks an unmanaged object, given its fragments, whose only property is
+/// its required `view`, which is marked as used.
 fn check_object(
     fragments: &[&ObjectDecl],
     names: &Names,
@@ -770,14 +858,32 @@ fn check_object(
     let object = fragments[0];
     let mut view: Option<&Property> = None;
     for property in fragments.iter().flat_map(|fragment| &fragment.properties) {
-        if property.name.name != "view" {
+        if MANAGED_PROPERTIES.contains(&property.name.name.as_str()) {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "unmanaged object `{}` cannot have `{}`",
+                    object.name.name, property.name.name
+                ))
+                .with_span(property.name.span)
+                .with_note_at(
+                    object
+                        .modifier
+                        .map_or(object.name.span, |modifier| modifier.span),
+                    "declared unmanaged here",
+                )
+                .with_note(
+                    "only managed objects have a location, a name, words and a position; \
+                     an unmanaged object is decoration that `show` displays",
+                ),
+            );
+        } else if property.name.name != "view" {
             diagnostics.push(
                 Diagnostic::error(format!(
                     "property `{}` is not supported yet",
                     property.name.name
                 ))
                 .with_span(property.name.span)
-                .with_note("only `view` is supported on objects other than `ego` so far"),
+                .with_note("an unmanaged object's only property is its `view`"),
             );
         } else if let Some(first) = view {
             diagnostics.push(repeated(property, first));
@@ -790,8 +896,8 @@ fn check_object(
             Diagnostic::error(format!("object `{}` has no `view`", object.name.name))
                 .with_span(object.name.span)
                 .with_note(
-                    "an object other than `ego` must have a `view` for now: the view its \
-                     `show` method displays",
+                    "an unmanaged object must have a `view`: the view its `show` method \
+                     displays",
                 ),
         );
         return None;
@@ -1267,8 +1373,8 @@ fn call_statement(
     }
 }
 
-/// Checks a method call. The only method so far is `show`, on objects
-/// other than `ego`.
+/// Checks a method call. The only method so far is `show`, on unmanaged
+/// objects.
 fn method_statement(
     call: &MethodCall,
     scope: &Scope,
@@ -1280,7 +1386,7 @@ fn method_statement(
         diagnostics.push(
             Diagnostic::error(format!("cannot find method `{method}`"))
                 .with_span(call.method.span)
-                .with_note("the only method so far is `show`, on objects other than `ego`"),
+                .with_note("the only method so far is `show`, on unmanaged objects"),
         );
         return None;
     }
@@ -1302,7 +1408,23 @@ fn method_statement(
             );
             return None;
         }
-        Some(&(Kind::Object, _)) => world.objects[receiver.name.as_str()],
+        Some(&(Kind::Object, declared)) => match world.objects[receiver.name.as_str()] {
+            Class::Unmanaged(index) => index,
+            Class::Managed => {
+                diagnostics.push(
+                    Diagnostic::error("`show` can only be called on an unmanaged object")
+                        .with_span(receiver.span)
+                        .with_label(format!("`{}` is a managed object", receiver.name))
+                        .with_note_at(declared, "declared here")
+                        .with_note(format!(
+                            "objects are managed unless declared otherwise; a decorative object \
+                             that `show` displays is declared `unmanaged object {}`",
+                            receiver.name
+                        )),
+                );
+                return None;
+            }
+        },
         Some(&(kind, declared)) => {
             diagnostics.push(
                 Diagnostic::error("a method can only be called on an object")
@@ -1888,7 +2010,7 @@ mod tests {
             ["`p` is declared more than once"]
         );
         assert_eq!(
-            messages("object ego { location = r; } object key {} room r {}"),
+            messages("object ego { location = r; } unmanaged object key {} room r {}"),
             ["object `key` has no `view`"]
         );
     }
@@ -3069,8 +3191,8 @@ mod tests {
     fn with_objects(items: &str, room: &str) -> String {
         game(
             &format!(
-                "view v {{ file = \"v.agv\"; }} object crab {{ view = v; }} \
-                 object gull {{ view = v; }} {items}"
+                "view v {{ file = \"v.agv\"; }} unmanaged object crab {{ view = v; }} \
+                 unmanaged object gull {{ view = v; }} {items}"
             ),
             room,
         )
@@ -3119,7 +3241,7 @@ mod tests {
         // names a view declared after it.
         let text = "object ego { location = r; }\n\
                     room r { on enter { crab.show(1, 2); } }\n\
-                    object crab { view = v; }\n\
+                    unmanaged object crab { view = v; }\n\
                     view v { file = \"v.agv\"; }";
         let checked = check_text(text).unwrap();
         assert_eq!(checked.objects[0].name, "crab");
@@ -3142,40 +3264,148 @@ mod tests {
             .map(|(message, at, notes)| (message, at.to_string(), notes))
             .collect::<Vec<_>>()
         };
+        let owned = |notes: &[&str]| notes.iter().map(|n| n.to_string()).collect::<Vec<_>>();
         let not_yet = |name: &str| {
             (
                 format!("property `{name}` is not supported yet"),
                 name.to_string(),
-                vec!["only `view` is supported on objects other than `ego` so far".to_string()],
+                owned(&["an unmanaged object's only property is its `view`"]),
+            )
+        };
+        let managed_only = |name: &str| {
+            (
+                format!("unmanaged object `crab` cannot have `{name}`"),
+                name.to_string(),
+                owned(&[
+                    "declared unmanaged here",
+                    "only managed objects have a location, a name, words and a position; \
+                     an unmanaged object is decoration that `show` displays",
+                ]),
             )
         };
         assert_eq!(
-            declared("object crab { }"),
+            declared("unmanaged object crab { }"),
             [(
                 "object `crab` has no `view`".to_string(),
                 "crab".to_string(),
-                vec![
-                    "an object other than `ego` must have a `view` for now: the view its \
-                     `show` method displays"
-                        .to_string()
-                ]
+                owned(&[
+                    "an unmanaged object must have a `view`: the view its `show` method \
+                         displays"
+                ])
             )]
         );
         assert_eq!(
-            declared("object crab { view = v; location = r; x = 1; }"),
-            [not_yet("location"), not_yet("x")]
+            declared(
+                "unmanaged object crab { view = v; location = r; name = \"c\"; words = \"c\"; \
+                 x = 1; y = 2; colour = 3; }"
+            ),
+            [
+                managed_only("location"),
+                managed_only("name"),
+                managed_only("words"),
+                managed_only("x"),
+                managed_only("y"),
+                not_yet("colour"),
+            ]
         );
         assert_eq!(
-            declared("object crab { view = v; view = v; }"),
+            declared("unmanaged object crab { view = v; view = v; }"),
             [(
                 "`view` is set more than once".to_string(),
                 "view".to_string(),
-                vec!["first set here".to_string()]
+                owned(&["first set here"])
             )]
         );
         assert_eq!(
-            declared("object crab { view = r; }")[0].0,
+            declared("unmanaged object crab { view = r; }")[0].0,
             "`view` must name a view"
+        );
+    }
+
+    #[test]
+    fn objects_are_managed_unless_declared_unmanaged() {
+        let text =
+            |objects: &str| format!("{EGO}room r {{}} view v {{ file = \"v.agv\"; }} {objects}");
+        // Managed objects, with or without the modifier, need no view, and
+        // are not shown, so they are not in `Game::objects`.
+        let game = check_text(&text(
+            "object key {} managed object coin {} managed object coin {} \
+             unmanaged object crab { view = v; } object crab {} unmanaged object crab {}",
+        ))
+        .unwrap();
+        assert_eq!(game.objects.len(), 1);
+        assert_eq!(game.objects[0].name, "crab");
+        // `managed` and `unmanaged` are keywords only before `object`.
+        let game = check_text(&text(
+            "unmanaged object managed { view = v; } unmanaged object unmanaged { view = v; }",
+        ))
+        .unwrap();
+        assert_eq!(game.objects.len(), 2);
+        assert_eq!(game.objects[1].name, "unmanaged");
+    }
+
+    #[test]
+    fn object_classification_errors() {
+        let explained = |objects: &str| {
+            explain(&format!(
+                "{EGO}room r {{}} view v {{ file = \"v.agv\"; }} {objects}"
+            ))
+            .into_iter()
+            .map(|(message, at, notes)| (message, at.to_string(), notes))
+            .collect::<Vec<_>>()
+        };
+        let owned = |notes: &[&str]| notes.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let decides = "an object's first declaration decides whether it is managed";
+        assert_eq!(
+            explained("object crab {} unmanaged object crab {}"),
+            [(
+                "object `crab` is managed, so it cannot be declared `unmanaged`".to_string(),
+                "unmanaged".to_string(),
+                owned(&["first declared here, without `unmanaged`", decides])
+            )]
+        );
+        assert_eq!(
+            explained("unmanaged object crab { view = v; } object crab {} managed object crab {}"),
+            [(
+                "object `crab` is unmanaged, so it cannot be declared `managed`".to_string(),
+                "managed".to_string(),
+                owned(&["first declared `unmanaged` here", decides])
+            )]
+        );
+        assert_eq!(
+            explained("managed object ego {} unmanaged object ego {}"),
+            [
+                (
+                    "`ego` cannot be declared `managed`".to_string(),
+                    "managed".to_string(),
+                    owned(&["`ego` is the player, and is neither managed nor unmanaged"])
+                ),
+                (
+                    "`ego` cannot be declared `unmanaged`".to_string(),
+                    "unmanaged".to_string(),
+                    owned(&["`ego` is the player, and is neither managed nor unmanaged"])
+                ),
+            ]
+        );
+        // A managed object's properties come later. Its view is used, so
+        // that it is not also reported as unused.
+        assert_eq!(
+            explained("object crab { view = v; location = r; }"),
+            [
+                (
+                    "property `view` is not supported on managed objects yet".to_string(),
+                    "view".to_string(),
+                    owned(&[
+                        "objects are managed unless declared otherwise; a decorative \
+                             object that `show` displays is declared `unmanaged object crab`"
+                    ])
+                ),
+                (
+                    "property `location` is not supported on managed objects yet".to_string(),
+                    "location".to_string(),
+                    vec![]
+                ),
+            ]
         );
     }
 
@@ -3309,6 +3539,24 @@ mod tests {
             explained("on enter { nobody.show(1, 2); }"),
             one("cannot find object `nobody`", "nobody")
         );
+        // Only unmanaged objects are shown, and the error suggests one.
+        let text = game(
+            "view v { file = \"v.agv\"; } object key {}",
+            "on enter { key.show(1, 2); }",
+        );
+        assert_eq!(
+            explain(&text),
+            [(
+                "`show` can only be called on an unmanaged object".to_string(),
+                "key",
+                vec![
+                    "declared here".to_string(),
+                    "objects are managed unless declared otherwise; a decorative object that \
+                     `show` displays is declared `unmanaged object key`"
+                        .to_string()
+                ]
+            )]
+        );
         assert_eq!(
             explained("on enter { crab.show(1); }"),
             one("`show` takes 2 arguments but 1 was given", "crab.show(1)")
@@ -3329,7 +3577,7 @@ mod tests {
         // An object whose declaration has an error is not reported again
         // where it is shown.
         let text = game(
-            "view v { file = \"v.agv\"; } object crab { }",
+            "view v { file = \"v.agv\"; } unmanaged object crab { }",
             "on enter { crab.show(1, 2); }",
         );
         assert_eq!(messages(&text), ["object `crab` has no `view`"]);
@@ -3553,7 +3801,7 @@ mod tests {
         // required ones are checked on the merged object.
         let game = check_text(
             "object ego { location = r; view = v; x = 10; } room r {} \
-             object crab {} object ego { y = 120; } object crab { view = v; } \
+             unmanaged object crab {} object ego { y = 120; } object crab { view = v; } \
              view v { file = \"v.agv\"; }",
         )
         .unwrap();
@@ -3693,7 +3941,7 @@ mod tests {
     #[test]
     fn collects_multiple_errors() {
         assert_eq!(
-            messages("object key {} room r { on exit { f(); } on enter { g(); } }"),
+            messages("unmanaged object key {} room r { on exit { f(); } on enter { g(); } }"),
             [
                 "object `key` has no `view`",
                 "no `ego` object is declared",

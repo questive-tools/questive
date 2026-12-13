@@ -1133,7 +1133,7 @@ var $tide = 1;
 view dot { file = \"dot.agv\"; }
 picture beach_picture { file = \"beach.agp\"; }
 object ego { location = beach; view = dot; x = 70; y = 100; }
-object crab { view = dot; }
+unmanaged object crab { view = dot; }
 area shore {
     var $waves = 0;
     on enter { $waves += 1; }
@@ -1163,7 +1163,7 @@ var $tide = 1;
 view dot { file = \"dot.agv\"; }
 picture beach_picture { file = \"beach.agp\"; }
 object ego { location = beach; }
-object crab {}
+unmanaged object crab {}
 area shore {
     var $waves = 0;
     room beach { picture = beach_picture; }
@@ -1195,7 +1195,7 @@ const SHORE_MAIN: &str = "\
 var $tide = 1;
 view dot { file = \"dot.agv\"; }
 object ego { location = beach; }
-object crab {}
+unmanaged object crab {}
 use world::shore;
 room inn {
     east = beach;

@@ -25,7 +25,7 @@ view crab_view {
 }
 
 // The crab in the rock pool. It is only shown when it is found.
-object crab {
+unmanaged object crab {
     view = crab_view;
 }
 
