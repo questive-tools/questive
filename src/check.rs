@@ -1036,6 +1036,8 @@ fn check_managed(
 fn object_words(property: &Property, diagnostics: &mut Vec<Diagnostic>) -> Result<Vec<Word>, ()> {
     let errors = diagnostics.len();
     let mut words: Vec<Word> = Vec::new();
+    // Where each word was first given, for finding repeats.
+    let mut given: HashMap<String, Span> = HashMap::new();
     for value in std::iter::once(&property.value).chain(&property.more) {
         let word = match word(value) {
             Ok(word) => word,
@@ -1044,11 +1046,11 @@ fn object_words(property: &Property, diagnostics: &mut Vec<Diagnostic>) -> Resul
                 continue;
             }
         };
-        if let Some(first) = words.iter().find(|first| first.text == word.text) {
+        if let Some(&first) = given.get(&word.text) {
             diagnostics.push(
                 Diagnostic::error(format!("word `{}` is repeated", word.text))
                     .with_span(word.span)
-                    .with_note_at(first.span, "first given here")
+                    .with_note_at(first, "first given here")
                     .with_note("words are matched without regard to case"),
             );
         } else if command_words().any(|command| command == word.text) {
@@ -1073,6 +1075,7 @@ fn object_words(property: &Property, diagnostics: &mut Vec<Diagnostic>) -> Resul
                 )),
             );
         } else {
+            given.insert(word.text.clone(), word.span);
             words.push(word);
         }
     }
