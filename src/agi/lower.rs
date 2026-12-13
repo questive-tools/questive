@@ -2880,9 +2880,10 @@ mod tests {
     #[test]
     fn tutorial_chapter_9_carries_a_light() {
         // Chapter 9 adds a seashell and a stub of candle to chapter 8's game.
-        // The caves are lit only while the player carries the candle, which
-        // burns away at the third visit to the pool; then another washes up
-        // in the cove. This plays the route its README describes.
+        // The caves are lit only if the player carries the candle into them,
+        // and it burns away at the third lit visit to the pool; then another
+        // washes up in the cove. This plays the route its README describes,
+        // checking what is drawn as well as what is said.
         use super::super::sim::{Event, Machine};
         let main = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("docs/tutorial/09-a-light-to-carry/island.qv");
@@ -2906,15 +2907,52 @@ mod tests {
         let resources = lowered(&game).unwrap();
         let mut game =
             Machine::with_items(resources.logics, &resources.items).with_words(&resources.words);
-        game.settle();
         const RIGHT: u8 = 2;
         const LEFT: u8 = 4;
+        const CARRIED: u8 = 255;
+        // The pictures, numbered in declaration order.
+        const BEACH: u8 = 0;
+        const COVE: u8 = 1;
+        const MOUTH: u8 = 2;
+        const DARK_MOUTH: u8 = 3;
+        const POOL: u8 = 4;
+        const DARK_POOL: u8 = 5;
+        // The pictures shown, in order, and the messages printed.
+        let seen = |events: Vec<Event>| {
+            let (mut shown, mut printed, mut drawn) = (Vec::new(), Vec::new(), None);
+            for event in events {
+                match event {
+                    Event::Picture(number) => drawn = Some(number),
+                    Event::ShowPic => shown.extend(drawn.take()),
+                    Event::Print(text) => printed.push(text),
+                    Event::Draw(_) | Event::Inventory(_) => {}
+                }
+            }
+            (shown, printed)
+        };
+        let walk = |game: &mut Machine, edge: u8| {
+            game.walk(edge);
+            seen(game.take())
+        };
         let says = |game: &mut Machine, line: &str| {
             assert!(!game.type_line(line), "{line}");
-            game.printed()
+            seen(game.take()).1
         };
-        assert_eq!(game.printed().len(), 3);
-        // The shell's `on take` runs the default, then says more.
+        // The animated object drawn at an object's declared position.
+        let at = |game: &Machine, x: u8, y: u8| {
+            game.objects
+                .iter()
+                .position(|o| o.drawn && (o.x, o.y) == (x, y))
+                .unwrap_or_else(|| panic!("nothing drawn at ({x}, {y})"))
+        };
+
+        game.settle();
+        let (shown, printed) = seen(game.take());
+        assert_eq!(shown, [BEACH]);
+        assert_eq!(printed.len(), 3);
+        let shell_drawn = at(&game, 40, 150);
+        // The shell's `on take` runs the default, which takes it off the
+        // screen, then says more.
         assert_eq!(
             says(&mut game, "take the shell"),
             [
@@ -2922,70 +2960,106 @@ mod tests {
                 "You turn the shell over in your hand, and wonder what lived inside it."
             ]
         );
+        assert!(!game.objects[shell_drawn].drawn);
         assert!(!game.type_line("i"));
         assert_eq!(game.take(), [Event::Inventory(vec![shell as u8])]);
         assert_eq!(says(&mut game, "drop seashell"), ["Dropped."]);
+        assert!(game.objects[shell_drawn].drawn);
+        assert_eq!(game.items[shell], game.room());
         assert_eq!(says(&mut game, "get shell").len(), 2);
+        assert!(!game.objects[shell_drawn].drawn);
 
         // Without the candle, the caves are dark, and nothing is charted.
-        game.walk(RIGHT);
-        game.printed();
-        game.walk(RIGHT);
+        let (shown, _) = walk(&mut game, RIGHT);
+        assert_eq!(shown, [COVE]);
+        let candle_drawn = at(&game, 128, 152);
         assert_eq!(
-            game.printed(),
-            [
-                "You step into the dark, with nothing to light your way.",
-                "Without a light, only the daylight from the cove shows you the way out."
-            ]
+            walk(&mut game, RIGHT),
+            (
+                vec![DARK_MOUTH],
+                vec![
+                    "You step into the dark, with nothing to light your way.".to_string(),
+                    "Without a light, only the daylight from the cove shows you the way out."
+                        .to_string()
+                ]
+            )
         );
-        game.walk(RIGHT);
         assert_eq!(
-            game.printed(),
-            ["It is pitch dark. Somewhere in front of you, water laps against the rock."]
+            walk(&mut game, RIGHT),
+            (
+                vec![DARK_POOL],
+                vec![
+                    "It is pitch dark. Somewhere in front of you, water laps against the rock."
+                        .to_string()
+                ]
+            )
         );
-        game.walk(LEFT);
-        game.printed();
-        game.walk(LEFT);
-        assert_eq!(
-            game.printed()[0],
-            "You stumble out into the daylight, blinking."
-        );
+        assert_eq!(walk(&mut game, LEFT).0, [DARK_MOUTH]);
+        let (shown, printed) = walk(&mut game, LEFT);
+        assert_eq!(shown, [COVE]);
+        assert_eq!(printed[0], "You stumble out into the daylight, blinking.");
+        assert!(game.objects[candle_drawn].drawn);
 
-        // With it, they are lit, and charted.
+        // Take the candle, and drop it and take it again at the cove's west
+        // edge, where `ego` came in, which moves it from where it was
+        // declared.
         assert_eq!(says(&mut game, "take candle"), ["Taken."]);
-        game.walk(RIGHT);
-        let mouth = game.printed();
+        assert!(!game.objects[candle_drawn].drawn);
+        assert_eq!(says(&mut game, "drop candle"), ["Dropped."]);
+        let dropped = game.objects[candle_drawn];
+        assert!(dropped.drawn);
+        assert_ne!((dropped.x, dropped.y), (128, 152));
+        assert_eq!(says(&mut game, "take candle"), ["Taken."]);
+
+        // With it, the caves are lit, and charted.
+        let (shown, printed) = walk(&mut game, RIGHT);
+        assert_eq!(shown, [MOUTH]);
         assert_eq!(
-            mouth[0],
+            printed[0],
             "You light your candle for trip 2 into the caves, and step into the dark again."
         );
-        assert_eq!(mouth.len(), 3);
-        game.walk(RIGHT);
-        assert_eq!(game.printed().len(), 2);
-        game.walk(LEFT);
-        game.printed();
-        game.walk(RIGHT);
-        assert_eq!(game.printed()[1], "Your candle is burning low.");
-        game.walk(LEFT);
-        game.printed();
-        // At the third visit, the candle burns away: `remove()` takes it out
-        // of the inventory.
-        game.walk(RIGHT);
+        assert_eq!(printed.len(), 3);
+        let (shown, printed) = walk(&mut game, RIGHT);
+        assert_eq!(shown, [POOL]);
+        assert_eq!(printed.len(), 2);
+        assert_eq!(walk(&mut game, LEFT).0, [MOUTH]);
+        let (shown, printed) = walk(&mut game, RIGHT);
+        assert_eq!(shown, [POOL]);
+        assert_eq!(printed[1], "Your candle is burning low.");
+
+        // Saving now, with the candle burning low, and restoring after a
+        // restart, keeps both the candle and how long it has left.
+        let saved = game.save();
+        game.restart();
+        game.take();
+        assert_ne!(game.items[candle], CARRIED);
+        game.restore(&saved);
+        assert_eq!(seen(game.take()).0, [POOL]);
+        assert_eq!(game.items[candle], CARRIED);
+        assert_eq!(walk(&mut game, LEFT).0, [MOUTH]);
+
+        // At the third lit visit, the candle burns away: `remove()` takes it
+        // out of the inventory, and the pool goes dark in front of you.
         assert_eq!(
-            game.printed(),
-            [
-                "Your candle gutters and goes out, and nothing is left of it but a puddle of \
-                 wax. In the dark, you hear water lapping."
-            ]
+            walk(&mut game, RIGHT),
+            (
+                vec![POOL, DARK_POOL],
+                vec![
+                    "Your candle gutters and goes out, and nothing is left of it but a puddle \
+                     of wax. In the dark, you hear water lapping."
+                        .to_string()
+                ]
+            )
         );
         assert_eq!(game.items[candle], 0);
         assert!(!game.type_line("inventory"));
         assert_eq!(game.take(), [Event::Inventory(vec![shell as u8])]);
-        game.walk(LEFT);
-        game.printed();
-        // Back in the cove, a new candle washes up.
-        game.walk(LEFT);
-        let cove = game.printed();
+        assert_eq!(walk(&mut game, LEFT).0, [DARK_MOUTH]);
+
+        // Back in the cove, a new candle washes up, beside the rock pool
+        // again, not where the last one was dropped.
+        let (shown, cove) = walk(&mut game, LEFT);
+        assert_eq!(shown, [COVE]);
         assert_eq!(
             cove[..2],
             [
@@ -2998,13 +3072,10 @@ mod tests {
             cove.last().unwrap(),
             "A fresh stub of candle has washed up beside the rock pool."
         );
-        assert_ne!(game.items[candle], 0);
+        assert_eq!(game.items[candle], game.room());
+        assert_eq!(at(&game, 128, 152), candle_drawn);
         assert_eq!(says(&mut game, "take stub"), ["Taken."]);
-        let saved = game.save();
-        game.restart();
-        assert_ne!(game.items[candle], 255);
-        game.restore(&saved);
-        assert_eq!(game.items[candle], 255);
+        assert!(!game.objects[candle_drawn].drawn);
     }
 
     #[test]
