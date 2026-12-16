@@ -560,7 +560,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         .and_then(|index| views[index])
         .map(|view| view.first_cel);
     let position = game.ego_position.as_ref().and_then(|position| {
-        ego_position(position, first_cel)
+        start_position(game, views, position, first_cel)
             .map_err(|errors| diagnostics.extend(errors))
             .ok()
     });
@@ -1300,31 +1300,9 @@ fn live_handlers<'a>(game: &'a Game, folded: &'a fold::Folded) -> impl Iterator<
 
 /// Adds the views every `ego.set_view` in `stmts` gives `ego` to `found`.
 fn given_views(stmts: &[Stmt], found: &mut BTreeSet<usize>) {
-    for stmt in stmts {
-        match stmt {
-            Stmt::SetView { view, .. } => {
-                found.insert(*view);
-            }
-            Stmt::If {
-                branches,
-                otherwise,
-            } => {
-                for branch in branches {
-                    given_views(&branch.body, found);
-                }
-                given_views(otherwise, found);
-            }
-            Stmt::Block { body } => given_views(body, found),
-            Stmt::Print { .. }
-            | Stmt::Quit { .. }
-            | Stmt::Picture { .. }
-            | Stmt::Assign { .. }
-            | Stmt::Declare { .. }
-            | Stmt::Show { .. }
-            | Stmt::Default { .. }
-            | Stmt::Move { .. } => {}
-        }
-    }
+    let mut calls = Vec::new();
+    set_view_calls(stmts, &mut calls);
+    found.extend(calls.into_iter().map(|(view, _)| view));
 }
 
 /// Calls `found` with the object and room of every move to a room in
@@ -1695,14 +1673,15 @@ fn order(room_numbers: &[u8]) -> Vec<usize> {
 }
 
 /// Checks `ego`'s starting position, returning the coordinates. They must
-/// be on the screen. If `ego` has a valid view whose first cel is
-/// `first_cel`, as width and height, the cel must be on the screen too, and
-/// below the horizon: the interpreter would move `ego` from any other
-/// position when drawing it (see `FindPosn` and `GoodPos` in Sierra's
-/// `FINDPOSN.C`).
+/// be on the screen. If `ego` is first drawn with a valid view, `whose`,
+/// whose first cel is `first_cel`, as width and height, the cel must be on
+/// the screen too, and below the horizon: the interpreter would move `ego`
+/// from any other position when drawing it (see `FindPosn` and `GoodPos` in
+/// Sierra's `FINDPOSN.C`).
 fn ego_position(
     position: &Position,
     first_cel: Option<(u8, u8)>,
+    whose: &str,
 ) -> Result<(u8, u8), Vec<Diagnostic>> {
     let (width, height) = first_cel.map_or((1, 1), |(w, h)| (u64::from(w), u64::from(h)));
     let max_x = SCREEN.0 - width;
@@ -1724,7 +1703,7 @@ fn ego_position(
                 SCREEN.0
             ));
         if first_cel.is_some() {
-            error = error.with_note(cel_note(width, height));
+            error = error.with_note(cel_note(width, height, whose));
         }
         errors.push(error);
     }
@@ -1738,7 +1717,7 @@ fn ego_position(
                 SCREEN.1
             ));
         if first_cel.is_some() {
-            error = error.with_note(cel_note(width, height));
+            error = error.with_note(cel_note(width, height, whose));
             if y.is_some_and(|y| y <= HORIZON) {
                 error = error.with_note(format!(
                     "the interpreter moves `ego` below the horizon, which is at row {HORIZON} \
@@ -1754,6 +1733,94 @@ fn ego_position(
             u8::try_from(y).expect("y checked"),
         )),
         _ => Err(errors),
+    }
+}
+
+/// Checks `ego`'s starting position, returning the coordinates, against
+/// every view `ego` can first be drawn with: its own, whose first cel is
+/// `first_cel`, and each view a `set_view` in the starting room's `on draw`
+/// gives it, which runs before `ego` is placed, including those that can
+/// never run. Each coordinate is reported once, for the first view it does
+/// not suit. Views that are invalid, which has been reported, are skipped.
+fn start_position(
+    game: &Game,
+    views: &[Option<view::Checked>],
+    position: &Position,
+    first_cel: Option<(u8, u8)>,
+) -> Result<(u8, u8), Vec<Diagnostic>> {
+    let declared = ego_position(position, first_cel, "its view");
+    let mut given = Vec::new();
+    set_view_calls(&game.rooms[game.start_room].on_draw, &mut given);
+    let (mut x_error, mut y_error) = (None, None);
+    let mut file = |errors: Vec<Diagnostic>, call: Option<(&str, Span)>| {
+        for mut error in errors {
+            if let Some((name, span)) = call {
+                error = error.with_note_at(
+                    span,
+                    format!("the starting room's `on draw` can give `ego` view `{name}` here"),
+                );
+            }
+            let slot = if error.message.starts_with("`x`") {
+                &mut x_error
+            } else {
+                &mut y_error
+            };
+            slot.get_or_insert(error);
+        }
+    };
+    let result = match declared {
+        Ok(at) => Some(at),
+        Err(errors) => {
+            file(errors, None);
+            None
+        }
+    };
+    let mut checked = vec![game.ego_view];
+    for (view, span) in given {
+        if checked.contains(&Some(view)) {
+            continue;
+        }
+        checked.push(Some(view));
+        let Some(cel) = views[view].map(|view| view.first_cel) else {
+            continue;
+        };
+        let name = &game.views[view].name;
+        if let Err(errors) = ego_position(position, Some(cel), &format!("view `{name}`")) {
+            file(errors, Some((name, span)));
+        }
+    }
+    let errors: Vec<Diagnostic> = [x_error, y_error].into_iter().flatten().collect();
+    match result {
+        Some(at) if errors.is_empty() => Ok(at),
+        _ => Err(errors),
+    }
+}
+
+/// Adds each `ego.set_view` in `stmts` to `found`, as its view and the
+/// call, in order, including those in branches that can never run.
+fn set_view_calls(stmts: &[Stmt], found: &mut Vec<(usize, Span)>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::SetView { view, span } => found.push((*view, *span)),
+            Stmt::If {
+                branches,
+                otherwise,
+            } => {
+                for branch in branches {
+                    set_view_calls(&branch.body, found);
+                }
+                set_view_calls(otherwise, found);
+            }
+            Stmt::Block { body } => set_view_calls(body, found),
+            Stmt::Print { .. }
+            | Stmt::Quit { .. }
+            | Stmt::Picture { .. }
+            | Stmt::Assign { .. }
+            | Stmt::Declare { .. }
+            | Stmt::Show { .. }
+            | Stmt::Default { .. }
+            | Stmt::Move { .. } => {}
+        }
     }
 }
 
@@ -1924,9 +1991,9 @@ fn object_position(
     errors
 }
 
-fn cel_note(width: u64, height: u64) -> String {
+fn cel_note(width: u64, height: u64, whose: &str) -> String {
     format!(
-        "`ego` is first drawn with cel 0 of loop 0 of its view, which is {width} by {height} \
+        "`ego` is first drawn with cel 0 of loop 0 of {whose}, which is {width} by {height} \
          pixels"
     )
 }
@@ -4085,6 +4152,105 @@ mod tests {
         };
         assert!(uses_v206(""));
         assert!(!uses_v206("ego.set_view(v);"));
+    }
+
+    #[test]
+    fn starting_positions_suit_the_views_on_draw_gives_ego() {
+        // `ego`'s own view is one pixel, `wide` is 10 pixels wide, and
+        // `tall` 60 pixels high. `ego` starts at column 155, row 50.
+        let game = |start: &str, other: &str| {
+            format!(
+                "object ego {{ location = r; view = dot; x = 155; y = 50; }}\n\
+                 view dot {{ file = \"dot.agv\"; }} view wide {{ file = \"wide.agv\"; }}\n\
+                 view tall {{ file = \"tall.agv\"; }}\n\
+                 room r {{ east = s; {start} }}\nroom s {{ west = r; {other} }}"
+            )
+        };
+        let files = [
+            ("dot.agv", DOT.to_vec()),
+            ("wide.agv", cel_view(10, 4)),
+            ("tall.agv", cel_view(2, 60)),
+        ];
+        let errors = |text: &str| -> Vec<(String, Option<String>, Vec<String>)> {
+            match compile(text, &files) {
+                Ok(_) => Vec::new(),
+                Err(errors) => errors
+                    .into_iter()
+                    .map(|e| {
+                        let notes = e
+                            .notes
+                            .iter()
+                            .map(|n| match n.span {
+                                Some(span) => {
+                                    format!("{} at {}", n.message, &text[span.start..span.end])
+                                }
+                                None => n.message.clone(),
+                            })
+                            .collect();
+                        (e.message, e.label, notes)
+                    })
+                    .collect(),
+            }
+        };
+        // Views given anywhere but the starting room's `on draw` are not
+        // checked against the starting position.
+        let fine = "on enter { ego.set_view(wide); ego.set_view(tall); }";
+        assert!(errors(&game(fine, "")).is_empty());
+        assert!(
+            errors(&game(
+                "",
+                &format!("on draw {{ ego.set_view(wide); }} {fine}")
+            ))
+            .is_empty()
+        );
+        // In the starting room's `on draw`, even where it can never run,
+        // `wide` does not fit at column 155, and `tall` not at row 50.
+        let text = game(
+            "on draw { if false { ego.set_view(wide); } else { ego.set_view(tall); } }",
+            "",
+        );
+        assert_eq!(
+            errors(&text),
+            [
+                (
+                    "`x` is out of range for AGI".to_string(),
+                    Some("must be from 0 to 150".to_string()),
+                    vec![
+                        "on AGI, `x` is the column of `ego`'s left edge, and the screen is 160 \
+                         pixels wide"
+                            .to_string(),
+                        "`ego` is first drawn with cel 0 of loop 0 of view `wide`, which is 10 \
+                         by 4 pixels"
+                            .to_string(),
+                        "the starting room's `on draw` can give `ego` view `wide` here at \
+                         ego.set_view(wide)"
+                            .to_string(),
+                    ]
+                ),
+                (
+                    "`y` is out of range for AGI".to_string(),
+                    Some("must be from 59 to 167".to_string()),
+                    vec![
+                        "on AGI, `y` is the row of `ego`'s bottom edge, and the screen is 168 \
+                         pixels high"
+                            .to_string(),
+                        "`ego` is first drawn with cel 0 of loop 0 of view `tall`, which is 2 \
+                         by 60 pixels"
+                            .to_string(),
+                        "the starting room's `on draw` can give `ego` view `tall` here at \
+                         ego.set_view(tall)"
+                            .to_string(),
+                    ]
+                ),
+            ]
+        );
+        // A coordinate that does not suit `ego`'s own view either is
+        // reported once, for its own view.
+        let text = game("on draw { ego.set_view(wide); }", "").replace("x = 155", "x = 160");
+        let found = errors(&text);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].1.as_deref(), Some("must be from 0 to 159"));
+        assert_eq!(found[0].2.len(), 2);
     }
 
     #[test]
