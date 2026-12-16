@@ -7,11 +7,16 @@
 //! description, and no mirrored or shared cels. Each loop's cel table is
 //! followed by its cels, in order.
 //!
-//! Cels are added one at a time, in loop and cel order, so that a caller
-//! reading frames from files need hold only one decoded frame at a time.
-//! The view's length and every offset are checked as the view is built, and
-//! the view is rejected as soon as it would exceed [`MAX_RESOURCE_LEN`],
-//! before any offset is narrowed to 16 bits.
+//! Each cel is checked and encoded on its own by [`encode_cel`], then
+//! placed in the view by an [`Encoder`], one at a time in loop and cel
+//! order, so that a caller reading frames from files need hold only one
+//! decoded frame at a time, and can go on checking frames whatever has
+//! happened to the view. A frame that could not be read or encoded is
+//! [skipped](Encoder::skip), keeping the later cels in their places. The
+//! view's length is checked as each cel table and cel is placed, and the
+//! view is rejected as soon as it would exceed [`MAX_RESOURCE_LEN`], so no
+//! offset is narrowed to 16 bits unless it fits. [`Encoder::finish`] gives
+//! the view only if every cel was placed.
 
 use super::{CEL_HEADER_LEN, HEADER_LEN, MAX_HEIGHT, MAX_WIDTH};
 use crate::agi::MAX_RESOURCE_LEN;
@@ -30,30 +35,56 @@ pub struct Cel {
     pub pixels: Vec<Option<u8>>,
 }
 
-/// Why a cel cannot be added to a view.
+/// A cel's opaque pixels use all 16 colours, leaving none for its
+/// transparent colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Error {
+pub struct NoTransparentColour;
+
+/// The view would be longer than [`MAX_RESOURCE_LEN`] bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TooLarge;
+
+/// Why [`Encoder::finish`] gives no view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unfinished {
     /// The view would be longer than [`MAX_RESOURCE_LEN`] bytes.
     TooLarge,
-    /// The cel's opaque pixels use all 16 colours, leaving none for its
-    /// transparent colour.
-    NoTransparentColour,
+    /// A cel was skipped.
+    Skipped,
+    /// Not every cel was added or skipped.
+    Missing,
+}
+
+/// A cel encoded on its own, ready to be placed in a view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EncodedCel(Vec<u8>);
+
+/// What has happened to a view being built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum State {
+    /// Every cel so far has been placed.
+    Building,
+    /// A cel was skipped, so the view will not be used, and its data is no
+    /// longer kept; its length is still tracked.
+    Skipped,
+    /// The view is too large, and nothing more is tracked.
+    TooLarge,
 }
 
 /// A view being built, cel by cel.
 #[derive(Debug)]
 pub struct Encoder {
+    /// The view so far, while it is [`State::Building`].
     data: Vec<u8>,
+    /// The length of the view so far, not counting skipped cels.
+    len: usize,
     /// The number of cels in each loop.
     shape: Vec<u8>,
-    /// The loop and cel of the next cel to add.
+    /// The loop and cel of the next cel.
     next: (usize, usize),
     /// Where the current loop's cel table starts.
     loop_start: usize,
-    /// Whether the view has already been found too large.
-    failed: bool,
-    /// Whether a cel could not be encoded, so the view must not be used.
-    incomplete: bool,
+    state: State,
 }
 
 impl Encoder {
@@ -65,7 +96,7 @@ impl Encoder {
     /// # Panics
     ///
     /// If there are no loops, more than 255, or a loop has no cels.
-    pub fn new(shape: &[u8]) -> Result<Encoder, Error> {
+    pub fn new(shape: &[u8]) -> Result<Encoder, TooLarge> {
         assert!(
             (1..=255).contains(&shape.len()),
             "a view has 1 to 255 loops"
@@ -74,104 +105,133 @@ impl Encoder {
         let header_len = HEADER_LEN + 2 * shape.len();
         let tables: usize = shape.iter().map(|&cels| 1 + 2 * usize::from(cels)).sum();
         if header_len + tables > MAX_RESOURCE_LEN {
-            return Err(Error::TooLarge);
+            return Err(TooLarge);
         }
         let mut data = vec![1, 1, shape.len() as u8, 0, 0];
         data.resize(header_len, 0);
         Ok(Encoder {
             data,
+            len: header_len,
             shape: shape.to_vec(),
             next: (0, 0),
             loop_start: 0,
-            failed: false,
-            incomplete: false,
+            state: State::Building,
         })
     }
 
-    /// Adds the next cel, in loop and cel order.
+    /// Places the next cel, in loop and cel order.
     ///
-    /// After [`Error::TooLarge`], nothing more can be added. After
-    /// [`Error::NoTransparentColour`], the same cel cannot be added, but the
-    /// view goes on with the next, so that the caller can go on checking
-    /// the other cels; such a view must not be used.
+    /// [`TooLarge`] is given once, for the cel, or the start of the loop's
+    /// cel table, that would take the view past the limit. Cels after it
+    /// are accepted and ignored, so the caller can go on checking frames.
     ///
     /// # Panics
     ///
-    /// If every cel has been added, the view has already been found too
-    /// large, or the cel's size or pixels are invalid.
-    pub fn push(&mut self, cel: &Cel) -> Result<(), Error> {
-        assert!(!self.failed, "the view is already too large");
+    /// If every cel has already been added or skipped.
+    pub fn push(&mut self, cel: EncodedCel) -> Result<(), TooLarge> {
+        self.place(Some(&cel.0))
+    }
+
+    /// Skips the next cel, for a frame that could not be read or encoded,
+    /// so that the cels after it keep their places. The view will not be
+    /// finished, but the cels after it are still counted, so that a view
+    /// that would be too large is still reported, as by [`push`](Self::push).
+    ///
+    /// # Panics
+    ///
+    /// If every cel has already been added or skipped.
+    pub fn skip(&mut self) -> Result<(), TooLarge> {
+        self.place(None)
+    }
+
+    /// The finished view, if every cel was placed and it fits.
+    pub fn finish(self) -> Result<Vec<u8>, Unfinished> {
+        match self.state {
+            State::TooLarge => Err(Unfinished::TooLarge),
+            State::Skipped => Err(Unfinished::Skipped),
+            State::Building if self.next.0 < self.shape.len() => Err(Unfinished::Missing),
+            State::Building => Ok(self.data),
+        }
+    }
+
+    fn place(&mut self, cel: Option<&[u8]>) -> Result<(), TooLarge> {
         let (lp, index) = self.next;
         assert!(lp < self.shape.len(), "every cel has been added");
-        assert!((1..=MAX_WIDTH).contains(&cel.width), "cel width");
-        assert!((1..=MAX_HEIGHT).contains(&cel.height), "cel height");
-        assert_eq!(
-            cel.pixels.len(),
-            usize::from(cel.width) * usize::from(cel.height)
-        );
         let cels = usize::from(self.shape[lp]);
         self.next = if index + 1 == cels {
             (lp + 1, 0)
         } else {
             (lp, index + 1)
         };
+        if self.state == State::TooLarge {
+            return Ok(());
+        }
         if index == 0 {
             // Start the loop's cel table.
-            let start = self.data.len();
-            let offset = self.offset(start)?;
+            let start = self.len;
             self.grow(1 + 2 * cels)?;
             self.loop_start = start;
-            self.data[HEADER_LEN + 2 * lp..][..2].copy_from_slice(&offset.to_le_bytes());
-            self.data.push(cels as u8);
-            self.data.resize(start + 1 + 2 * cels, 0);
+            if self.state == State::Building {
+                let offset = narrow(start);
+                self.data[HEADER_LEN + 2 * lp..][..2].copy_from_slice(&offset.to_le_bytes());
+                self.data.push(cels as u8);
+                self.data.resize(start + 1 + 2 * cels, 0);
+            }
         }
-        let encoded = encode(cel).inspect_err(|_| self.incomplete = true)?;
-        let start = self.data.len();
-        self.grow(encoded.len())?;
-        let offset = self.offset(start - self.loop_start)?;
-        self.data[self.loop_start + 1 + 2 * index..][..2].copy_from_slice(&offset.to_le_bytes());
-        self.data.extend_from_slice(&encoded);
+        let start = self.len;
+        let Some(cel) = cel else {
+            self.state = State::Skipped;
+            self.data = Vec::new();
+            return Ok(());
+        };
+        self.grow(cel.len())?;
+        if self.state == State::Building {
+            let offset = narrow(start - self.loop_start);
+            self.data[self.loop_start + 1 + 2 * index..][..2]
+                .copy_from_slice(&offset.to_le_bytes());
+            self.data.extend_from_slice(cel);
+            debug_assert_eq!(self.data.len(), self.len);
+        }
         Ok(())
     }
 
-    /// The finished view.
-    ///
-    /// # Panics
-    ///
-    /// If any cel has not been added or could not be encoded, or the view
-    /// was found too large.
-    pub fn finish(self) -> Vec<u8> {
-        assert!(!self.failed, "the view is too large");
-        assert!(!self.incomplete, "a cel could not be encoded");
-        assert_eq!(self.next.0, self.shape.len(), "every cel must be added");
-        self.data
-    }
-
-    /// Checks that the view can grow by `len` bytes and still fit.
-    fn grow(&mut self, len: usize) -> Result<(), Error> {
-        match self.data.len().checked_add(len) {
-            Some(end) if end <= MAX_RESOURCE_LEN => Ok(()),
+    /// Counts `len` more bytes, or finds the view too large.
+    fn grow(&mut self, len: usize) -> Result<(), TooLarge> {
+        match self.len.checked_add(len) {
+            Some(end) if end <= MAX_RESOURCE_LEN => {
+                self.len = end;
+                Ok(())
+            }
             _ => {
-                self.failed = true;
-                Err(Error::TooLarge)
+                self.state = State::TooLarge;
+                self.data = Vec::new();
+                Err(TooLarge)
             }
         }
     }
+}
 
-    /// An offset as a 16-bit value, or [`Error::TooLarge`] if it does not
-    /// fit in a view.
-    fn offset(&mut self, offset: usize) -> Result<u16, Error> {
-        u16::try_from(offset).map_err(|_| {
-            self.failed = true;
-            Error::TooLarge
-        })
-    }
+/// An offset within a view, which [`Encoder::grow`] has kept within
+/// [`MAX_RESOURCE_LEN`], as a 16-bit value.
+fn narrow(offset: usize) -> u16 {
+    u16::try_from(offset).expect("offsets are within the view's length limit")
 }
 
 /// Encodes a cel: its header and its rows. The transparent colour is the
 /// lowest colour none of its opaque pixels use, whether or not it has
 /// transparent pixels, so that no visible colour is made transparent.
-fn encode(cel: &Cel) -> Result<Vec<u8>, Error> {
+///
+/// # Panics
+///
+/// If the cel's size is out of range, or its pixels do not match its size
+/// or are not colours from 0 to 15.
+pub fn encode_cel(cel: &Cel) -> Result<EncodedCel, NoTransparentColour> {
+    assert!((1..=MAX_WIDTH).contains(&cel.width), "cel width");
+    assert!((1..=MAX_HEIGHT).contains(&cel.height), "cel height");
+    assert_eq!(
+        cel.pixels.len(),
+        usize::from(cel.width) * usize::from(cel.height)
+    );
     let mut used = [false; COLOURS];
     for colour in cel.pixels.iter().flatten() {
         used[usize::from(*colour)] = true;
@@ -179,7 +239,7 @@ fn encode(cel: &Cel) -> Result<Vec<u8>, Error> {
     let transparent = used
         .iter()
         .position(|used| !used)
-        .ok_or(Error::NoTransparentColour)? as u8;
+        .ok_or(NoTransparentColour)? as u8;
     let mut out = vec![cel.width, cel.height, transparent];
     debug_assert_eq!(out.len(), CEL_HEADER_LEN);
     for row in cel.pixels.chunks(usize::from(cel.width)) {
@@ -205,7 +265,7 @@ fn encode(cel: &Cel) -> Result<Vec<u8>, Error> {
         }
         out.push(0);
     }
-    Ok(out)
+    Ok(EncodedCel(out))
 }
 
 #[cfg(test)]
@@ -231,10 +291,31 @@ mod tests {
         let shape: Vec<u8> = loops.iter().map(|cels| cels.len() as u8).collect();
         let mut encoder = Encoder::new(&shape).unwrap();
         for cel in loops.iter().flat_map(|cels| cels.iter()) {
-            encoder.push(cel).unwrap();
+            encoder.push(encode_cel(cel).unwrap()).unwrap();
         }
-        encoder.finish()
+        encoder.finish().unwrap()
     }
+
+    /// A cel whose encoding is `len` bytes: 168 rows of single-pixel runs
+    /// of colours 0 and 1, from 0 to 160 runs each.
+    fn cel_of_len(len: usize) -> EncodedCel {
+        let runs = len - CEL_HEADER_LEN - 168;
+        assert!(runs <= 168 * 160);
+        let rows: Vec<String> = (0..168)
+            .map(|row| {
+                let n = runs / 168 + usize::from(row < runs % 168);
+                let pixels: String = (0..n).map(|i| if i % 2 == 0 { '0' } else { '1' }).collect();
+                format!("{pixels:.<160}")
+            })
+            .collect();
+        let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+        let encoded = encode_cel(&cel(&rows)).unwrap();
+        assert_eq!(encoded.0.len(), len);
+        encoded
+    }
+
+    /// The largest cel: 168 rows of 160 single-pixel runs.
+    const FULL: usize = CEL_HEADER_LEN + 168 * 161;
 
     /// Decodes a view written by the encoder back into cels.
     fn decode(data: &[u8]) -> Vec<Vec<Cel>> {
@@ -312,13 +393,11 @@ mod tests {
         // Even with no transparent pixels.
         let data = view(&[&[cel(&["0123456789abcde"])]]);
         assert_eq!(data[12], 15);
-        let mut encoder = Encoder::new(&[2]).unwrap();
+        // A cel is checked on its own, without a view.
         assert_eq!(
-            encoder.push(&cel(&["0123456789abcdef"])),
-            Err(Error::NoTransparentColour)
+            encode_cel(&cel(&["0123456789abcdef"])),
+            Err(NoTransparentColour)
         );
-        // The next cel can still be checked.
-        assert_eq!(encoder.push(&cel(&["1"])), Ok(()));
     }
 
     #[test]
@@ -338,21 +417,22 @@ mod tests {
     #[test]
     fn oversized_views_are_rejected_before_narrowing() {
         // 100 loops of 100 cels, as two-digit frame names allow, each cel
-        // one tall row of different colours: far more than a view holds.
-        let mut wide = cel(&[&"0123456789abcde".repeat(10)]);
-        wide.width = 150;
+        // one row of different colours: far more than a view holds.
+        let wide = cel(&[&"0123456789abcde".repeat(10)]);
         let mut encoder = Encoder::new(&[100; 100]).unwrap();
         let mut added = 0;
-        let error = loop {
-            match encoder.push(&wide) {
-                Ok(()) => added += 1,
-                Err(error) => break error,
-            }
+        while encoder.push(encode_cel(&wide).unwrap()).is_ok() {
+            added += 1;
             assert!(encoder.data.len() <= MAX_RESOURCE_LEN);
-        };
-        assert_eq!(error, Error::TooLarge);
+        }
         assert!(added > 0 && added < 10_000);
-        assert!(encoder.data.len() <= MAX_RESOURCE_LEN);
+        // The rest are accepted and ignored, so that their frames can
+        // still be checked, and the view is not given.
+        for _ in added + 1..10_000 {
+            assert_eq!(encoder.push(encode_cel(&wide).unwrap()), Ok(()));
+        }
+        assert!(encoder.data.is_empty());
+        assert_eq!(encoder.finish(), Err(Unfinished::TooLarge));
         // As many cels in fewer loops, with smaller cel tables, fit, and
         // make a valid view.
         let shape: Vec<u8> = vec![100; added / 100]
@@ -361,45 +441,73 @@ mod tests {
             .collect();
         let mut encoder = Encoder::new(&shape).unwrap();
         for _ in 0..added {
-            encoder.push(&wide).unwrap();
+            encoder.push(encode_cel(&wide).unwrap()).unwrap();
         }
-        let data = encoder.finish();
-        assert!(data.len() <= MAX_RESOURCE_LEN);
+        let data = encoder.finish().unwrap();
         assert_eq!(validate(&data), Ok(()));
     }
 
     #[test]
     fn a_cel_table_that_would_not_fit_is_rejected() {
-        // Rows of 160 single-pixel runs take 161 bytes each.
-        let row = "01".repeat(80);
-        let full = cel(&vec![row.as_str(); 168]);
-        let part = cel(&vec![row.as_str(); 70]);
         let mut encoder = Encoder::new(&[3, 100]).unwrap();
-        for cel in [&full, &full, &part] {
-            encoder.push(cel).unwrap();
-        }
+        encoder.push(cel_of_len(FULL)).unwrap();
+        encoder.push(cel_of_len(FULL)).unwrap();
+        encoder.push(cel_of_len(11_317)).unwrap();
         // The header, loop 0's cel table and its three cels.
-        let len = 9 + 7 + 2 * (3 + 168 * 161) + (3 + 70 * 161);
+        let len = 9 + 7 + 2 * FULL + 11_317;
         assert_eq!(encoder.data.len(), len);
         // Loop 1's cel table, 201 bytes, would not fit, even before its
         // first cel.
         assert!(len + 201 > MAX_RESOURCE_LEN);
-        assert_eq!(encoder.push(&cel(&["1"])), Err(Error::TooLarge));
-        assert_eq!(encoder.data.len(), len);
+        assert_eq!(encoder.push(cel_of_len(200)), Err(TooLarge));
+        assert_eq!(encoder.finish(), Err(Unfinished::TooLarge));
     }
 
     #[test]
     fn oversized_cel_tables_are_rejected_at_once() {
-        assert_eq!(Encoder::new(&[255; 255]).unwrap_err(), Error::TooLarge);
+        assert_eq!(Encoder::new(&[255; 255]).unwrap_err(), TooLarge);
         assert!(Encoder::new(&[100; 100]).is_ok());
     }
 
     #[test]
-    #[should_panic(expected = "already too large")]
-    fn nothing_is_added_after_too_large() {
-        let mut encoder = Encoder::new(&[255; 2]).unwrap();
-        let big = cel(&["0123456789abcde"; 168]);
-        while encoder.push(&big).is_ok() {}
-        let _ = encoder.push(&big);
+    fn unfinished_views_are_not_given() {
+        let one = || encode_cel(&cel(&["1"])).unwrap();
+        // Not every cel added.
+        let mut encoder = Encoder::new(&[2, 1]).unwrap();
+        assert_eq!(encoder.push(one()), Ok(()));
+        assert_eq!(encoder.push(one()), Ok(()));
+        assert_eq!(encoder.finish(), Err(Unfinished::Missing));
+        // A cel skipped, as after `NoTransparentColour`, and the rest added.
+        let mut encoder = Encoder::new(&[2, 1]).unwrap();
+        assert_eq!(encoder.push(one()), Ok(()));
+        assert_eq!(encoder.skip(), Ok(()));
+        assert_eq!(encoder.push(one()), Ok(()));
+        assert_eq!(encoder.finish(), Err(Unfinished::Skipped));
+        // The first cel skipped.
+        let mut encoder = Encoder::new(&[1]).unwrap();
+        assert_eq!(encoder.skip(), Ok(()));
+        assert_eq!(encoder.finish(), Err(Unfinished::Skipped));
+    }
+
+    #[test]
+    fn a_view_with_skipped_cels_is_still_found_too_large() {
+        // The skipped cel counts for nothing, but the cels after it are
+        // still counted in their places: here the third full cel, in loop
+        // 1, crosses the limit.
+        let mut encoder = Encoder::new(&[2, 3]).unwrap();
+        assert_eq!(encoder.push(cel_of_len(FULL)), Ok(()));
+        assert_eq!(encoder.skip(), Ok(()));
+        assert_eq!(encoder.push(cel_of_len(FULL)), Ok(()));
+        assert_eq!(encoder.push(cel_of_len(FULL)), Err(TooLarge));
+        assert_eq!(encoder.skip(), Ok(()));
+        assert_eq!(encoder.finish(), Err(Unfinished::TooLarge));
+    }
+
+    #[test]
+    #[should_panic(expected = "every cel has been added")]
+    fn no_more_cels_than_the_shape() {
+        let mut encoder = Encoder::new(&[1]).unwrap();
+        let _ = encoder.skip();
+        let _ = encoder.skip();
     }
 }
