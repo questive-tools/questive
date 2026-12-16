@@ -441,6 +441,8 @@ object ego {
     y = 140;
 }
 
+var $diving = false;
+
 room shore {
     on enter {
         if $diving {
@@ -454,31 +456,49 @@ room shore {
 
 **The statement.**
 
-- `ego.set_view(NAME);` is a built-in method and a statement, allowed wherever statements are: in the handlers of rooms, areas and objects. It follows the rule that operations on an object are methods (see [Built-in functions](#built-in-functions)), so it adds no new statement form.
+- `ego.set_view(NAME);` is a built-in method and a statement, allowed wherever statements are: in the handlers of rooms, areas and objects, including `on draw` (see [below](#changing-the-view-in-on-draw)). It follows the rule that operations on an object are methods (see [Built-in functions](#built-in-functions)), so it adds no new statement form.
 - `ego` is the only receiver. `set_view` on any other object is a source-located error at the method name, for now: other objects' positions are checked when the game is compiled, against their declared views, and changing their views needs rules of its own.
 - `NAME` names a view declaration, which may come later in the source. Anything else, or the wrong number of arguments, is a source-located error. There are no view-valued expressions, so a view is chosen with `if` and `else`, as a picture is.
 - `ego` must declare a `view`. Calling `set_view` when it does not is a source-located error at the call, as `ego` would otherwise appear in the middle of the game with no declared starting position.
-- Every view named by `set_view` is part of the game, as `ego`'s declared view is: it is packaged and numbered, and is not reported as unreferenced. Every check and warning `qvc` makes about `ego`'s view applies to each view `ego` may have, located at the `set_view` argument for a view `ego` does not declare; for example, a view whose walking cels differ in width is warned about there.
+
+**Checks when compiling.** The views `ego` can have are its declared view and every view named by a `set_view`. Each is part of the game, as `ego`'s declared view is: it is packaged and numbered, and is not reported as unreferenced.
+
+- Checks that concern a view itself apply to every view `ego` can have. A walking loop whose cels differ in width, for example, is warned about for each, located at the `set_view` argument for a view `ego` does not declare.
+- `ego`'s starting position is checked only against the views `ego` can be placed with: its declared view, and each view named by a `set_view` in the starting room's `on draw`, which runs before `ego` is placed (see [below](#changing-the-view-in-on-draw)). The check is conservative: every such `set_view` counts, whatever conditions it is under. A view named only elsewhere is not checked against the starting position, as `ego` is somewhere else by the time it is given that view.
+- Where `ego` stands when the view changes is only known as the game runs, so it is never checked when compiling.
 
 **What changes.**
 
-- The new view takes effect at once. Nothing else about `ego` changes: its room, the player's inventory, whether the player controls it, whether it is walking or standing and in which direction, and its position. The room is not entered again and its picture is not redrawn.
+- Outside `on draw`, the new view takes effect at once. Nothing else about `ego` changes: its room, the player's inventory, whether the player controls it, whether it is walking or standing and in which direction, and its position. The room is not entered again and its picture is not redrawn.
 - `ego`'s position is anchored as always: `x` is the column of its left edge and `y` the row of its bottom edge. A wider view grows to the right, and a taller one upward.
-- `ego` keeps the loop it is shown with if the new view has that loop, and otherwise shows loop 0. It keeps its cel if that loop has it, and otherwise shows cel 0. A walking `ego` goes on cycling through the cels of its loop, and a standing one shows cel 0 when it next stops, by the convention that [cel 0 is the standing pose](#views-from-directories-of-png-frames). No other frames are made up: a view of one loop of one cel is valid, and `ego` then shows that cel whichever way it walks.
+- `ego` keeps the loop it is shown with if the new view has that loop, and otherwise shows loop 0.
+- A walking `ego` keeps its cel if its loop in the new view has it, and otherwise shows cel 0; it goes on cycling through the cels of that loop. A standing `ego` shows cel 0 of its loop in the new view at once, the standing pose, by the convention that [cel 0 is the standing pose](#views-from-directories-of-png-frames), and goes on standing until the player moves it.
+- No other frames are made up. A view of one loop of one cel is valid, and `ego` then shows that cel whichever way it walks, and when it stands.
 - Which loop `ego` faces as it walks depends on the new view's number of loops, by the target's rules: on AGI, four loops face right, left, down and up, loops 0 and 1 of a view with two or three face right and left, and any other number never changes as `ego` walks.
-- Setting the view `ego` already has is harmless: it shows the same view, loop and cel.
-- `ego` has no hitbox of its own: as always, the target tests `ego`'s current cel against the screen's edges, the room's obstacles and other objects. A larger cel may not fit where `ego` stands. The target then moves `ego` to a place where it fits, as it does when `ego` arrives in a room (see [Moving between rooms](#moving-between-rooms)), which need not be the nearest. `qvc` cannot check this when compiling, as the position is only known as the game runs: an author changes views where there is room for the largest.
+- **Facing is the loop shown.** `ego`'s facing is not remembered apart from its loop. Switching to a view without that loop shows loop 0, and the earlier facing is lost: `ego` standing facing left, given a view of one loop and then its first view again, stands facing right, in loop 0, until the player moves it. This is an accepted limitation. Giving the views a character switches between the same number of loops avoids it.
+- Setting the view `ego` already has is harmless: it shows the same view and loop, and the same cel, or cel 0 if `ego` is standing.
 
-**How long it lasts.** The view `ego` is given lasts until the next `set_view`, across every room transition, and is drawn on entering each room. It is saved with the game and restored with it. Starting or restarting the game gives `ego` its declared view again.
+**When the new view does not fit.** `ego` has no hitbox of its own: as always, the target tests `ego`'s current cel against the screen's edges, the room's obstacles and other objects. A larger cel may not fit where `ego` stands. The target then moves `ego` to a place where it fits, whether `ego` is walking or standing, as it does when `ego` arrives in a room (see [Moving between rooms](#moving-between-rooms)); the place need not be the nearest, and `ego` may be seen to jump. This is only guaranteed if such a place exists. An author must make sure that every view `ego` can have fits somewhere in each room where it can be given that view or arrive with it; if none fits anywhere, the target's behaviour is not defined, and on AGI the interpreter searches for a place without end, and the game stops responding. The same is already true of a view that fits nowhere in a room `ego` enters.
 
-**On AGI 2.** `ego` is animated object 0, and `set_view` loads the view (`load.view`) and sets it (`set.view`). The backend keeps the number of `ego`'s current view in a variable of its own, which every room's entry uses to load and set the view, and which is saved, restored and reset on restart like the backend's other bookkeeping (see [Storage and saved games](#storage-and-saved-games)). The rest is the interpreter's own behaviour, from `VIEW.C`, `MOVEOBJS.C` and `FINDPOSN.C` in Sierra's source:
+<a id="changing-the-view-in-on-draw"></a>**In `on draw`.** `on draw` prepares a room before it is shown, while the room being left may still be on the screen. There, `set_view` only chooses the view `ego` enters the room with, and is not applied to the scene being left: like a `picture` assignment in `on draw`, only the view chosen when the last `on draw` handler ends is used. Once every `on draw` handler has run, `ego` is set up for the room with that view, then placed, at its starting position on the first entry, at the opposite edge on later ones, and drawn. This holds on every entry to the room: the first, when the game starts or restarts, later ones and self-transitions.
 
-- `set.view` keeps the object's loop and cel when the new view has them, and otherwise uses 0, as described above. Its position is kept, except that a cel that would cross the screen's right or top edge moves `ego` back inside at once.
-- `set.view` does not check the room's control lines or other objects. The interpreter tests the bottom row of `ego`'s cel against them, so a wider cel may reach a barrier, or an object `ego` may not overlap, that the narrower one did not. On the next cycle, the interpreter finds `ego` cannot be where it is and moves it, searching outward from its position in a spiral, the same search it uses when an object is drawn.
-- `load.view` adds an entry to the script buffer, which records the resources the room has loaded so that restoring a game can reload them, only when the view is not already loaded. Switching repeatedly between views the room has loaded adds nothing, so each room visit adds at most one entry for each distinct view `ego` is given. Entering a room clears the buffer.
+**How long it lasts.** The view `ego` is given lasts until the next `set_view`, across every room transition, and is drawn on entering each room. It is saved with the game and restored with it. Starting or restarting the game gives `ego` its declared view again, before the starting room's `on draw` runs.
+
+**On AGI 2.** `ego` is animated object 0. The backend keeps the number of `ego`'s current view in a variable of its own, which every room's entry uses to load and set the view, and which is saved, restored and reset on restart like the backend's other bookkeeping (see [Storage and saved games](#storage-and-saved-games)). Outside `on draw`, `set_view` sets that variable, loads the view (`load.view`) and sets it (`set.view`); in `on draw` it only sets the variable. The rest is the interpreter's own behaviour, from `VIEW.C`, `MOVEOBJS.C`, `FINDPOSN.C` and `CMOBJSBR.ASM` in Sierra's source:
+
+- `set.view` keeps the object's loop and cel when the new view has them, and otherwise uses 0, as described above. Its position is kept, except that a cel that would cross the screen's right or top edge moves `ego` back inside at once. A standing `ego` already shows cel 0, which the code that keeps it standing sets every cycle it does not move, and every loop has a cel 0, so it shows cel 0 of its loop in the new view at once.
+- `set.view` does not check the room's control lines or other objects. The interpreter tests the bottom row of `ego`'s cel against them, so a wider cel may reach a barrier, or an object `ego` may not overlap, that the narrower one did not. `MoveObjs` tests every animated, drawn object that is being updated, which `ego` always is, at each of its move steps, whether or not it moves. On the next step, it finds `ego` cannot be where it is, and `FindPosn` moves it, searching outward from its position in a spiral, the same search the interpreter uses when an object is drawn. The search has no limit, so it does not end if no place fits.
+- `load.view` adds an entry to the script buffer, which records the resources the room has loaded so that restoring a game can reload them, only when the view is not already loaded. Entering a room clears the buffer.
 - A loaded view stays in memory until the room changes. Switching among many large views in one room keeps them all loaded; `qvc` does not discard any, because AGI's `discard.view` also frees every resource loaded after the view.
 
-The stock 2.936 interpreter and ScummVM are both tested: repeated switches while walking and standing, views of different sizes including one loop of one cel, switching near the screen's edges and the room's obstacles, room transitions, saving, restoring and restarting.
+**Script buffer accounting.** `qvc` already works out the most script buffer entries a visit to each room can record, and rejects a room that may record more than 50, counting 1 for each view the room loads (see [the AGI backend](agi-backend.md)). The views `ego` can be given extend that count, each distinct view counted once per visit, together with the room's other views, so that a view `ego` shares with another object, or is given more than once, is counted once:
+
+- each view named by a `set_view` that can run during a visit to the room: in its `on draw` and its other handlers, the handlers of its areas, the `on exit` handlers that run before it is left, and the handlers of objects, which can run in any room;
+- the view `ego` has when it enters, which may be any view `ego` can have; it counts as one more entry, unless every view `ego` can have is already counted for the room.
+
+Switching any number of times between views the room has loaded adds no entries, so unlike a picture change, `set_view` may run in a handler that runs any number of times in a visit. A game whose rooms can give `ego` many different views can still use up the buffer, and the room is then a source-located error, as it is for too many picture changes. When this is implemented, [the AGI backend](agi-backend.md) describes it with the rest of the accounting.
+
+**Testing.** The implementation is to be tested on the stock 2.936 interpreter and on ScummVM, with a small test game: switching repeatedly while walking and while standing, among views of different sizes, including one of one loop of one cel, and between views of two and four loops; switching while standing, to a view of one loop and back, without moving, which shows the facing limitation above; switching near the screen's edges, the room's control lines and other objects, while standing and while walking; switching in `on draw`, on the first entry and later ones; room transitions; saving, restoring and restarting; and rooms at the limit of the script buffer, with views shared between `ego` and other objects.
 
 **Status.** Designed; not yet implemented.
 
@@ -656,6 +676,7 @@ Objects are moved and tested with built-in methods, which follow `show` (see [De
 | `OBJECT.is_in(ego)` | expression | Whether the player carries the object. |
 | `OBJECT.is_nowhere()` | expression | Whether the object is nowhere. |
 | `ego.has(OBJECT)` | expression | The same as `OBJECT.is_in(ego)`. |
+| `ego.set_view(VIEW);` | statement | Changes the view `ego` is drawn with (see [Changing ego's view](#changing-egos-view)). |
 
 - Methods that change state are statements, and return nothing. Methods that return a value are boolean expressions without side effects, usable wherever a boolean expression is, including conditions, initializers and `on draw`. This extends M5.5, where every method call was a statement. A query is never [compile-time known](#values-and-expressions).
 - The receiver and arguments are names, checked when the game is compiled: `OBJECT` names an object other than `ego`, and `ROOM` a room. `ego.has` and `ego.set_view` (see [Changing ego's view](#changing-egos-view)) are the only methods whose receiver is `ego`. A wrong kind of name, the wrong number of arguments, or a location method on an unmanaged object is a source-located error.
