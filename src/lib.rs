@@ -337,10 +337,18 @@ mod tests {
     /// Compiles a game, in `dir/game.qv`, whose `ego` has a view built from
     /// the frames in `dir/art/`.
     fn compile_frames(dir: &Path) -> (Option<Vec<agi::OutputFile>>, Report) {
-        let source = "object ego { location = r; view = v; x = 0; y = 50; }\n\
-                      room r {}\n\
-                      view v { directory = \"art/\"; }\n";
-        std::fs::write(dir.join("game.qv"), source).unwrap();
+        compile_frames_with(dir, "")
+    }
+
+    /// Compiles a game as [`compile_frames`] does, with more properties in
+    /// the view's declaration.
+    fn compile_frames_with(dir: &Path, more: &str) -> (Option<Vec<agi::OutputFile>>, Report) {
+        let source = format!(
+            "object ego {{ location = r; view = v; x = 0; y = 50; }}\n\
+             room r {{}}\n\
+             view v {{ directory = \"art/\"; {more} }}\n"
+        );
+        std::fs::write(dir.join("game.qv"), &source).unwrap();
         let (mut host, identity) = FsHost::new(&dir.join("game.qv")).unwrap();
         let main = load::Main {
             name: "game.qv",
@@ -348,6 +356,28 @@ mod tests {
             bytes: source.as_bytes(),
         };
         compile_program(main, &mut host, &mut read_bounded(1 << 20))
+    }
+
+    #[test]
+    fn normalized_views_are_built_with_a_warning() {
+        let dir = test_dir("normalized");
+        std::fs::create_dir(dir.join("art")).unwrap();
+        const NEAR_WHITE: [u8; 4] = [250, 255, 250, 255];
+        std::fs::write(dir.join("art/00-00.png"), png_row(&[NEAR_WHITE; 2])).unwrap();
+        let (files, report) = compile_frames(&dir);
+        assert!(files.is_none());
+        let (files, report2) = compile_frames_with(&dir, "palette = normalize;");
+        assert!(report.has_errors());
+        assert!(!report2.has_errors(), "{}", report2.render());
+        assert_eq!(report2.diagnostics.len(), 1);
+        let view = [1, 1, 1, 0, 0, 7, 0, 1, 3, 0, 1, 1, 0, 0xF1, 0];
+        let volume = &files
+            .unwrap()
+            .into_iter()
+            .find(|f| f.name == "VOL.0")
+            .unwrap()
+            .data;
+        assert!(volume.windows(view.len()).any(|w| w == view));
     }
 
     #[cfg(unix)]
