@@ -866,7 +866,8 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
     for (resource, assigned) in pictures.list.iter_mut().zip(&assigned) {
         resource.used |= assigned.get();
     }
-    let ego_views = ego_views.into_inner();
+    let mut ego_views = ego_views.into_inner();
+    ego_views.sort_by_key(|(_, span)| span.start);
     for &(view, _) in &ego_views {
         views.list[view].used = true;
     }
@@ -2560,10 +2561,16 @@ fn set_view_statement(
         }
         return None;
     }
+    // Handlers are checked area by area, room by room and object by
+    // object, not in source order, so the earliest argument naming each
+    // view is kept, and they are sorted once all are found.
     let view = world.views[name];
+    let span = call.args[0].span();
     let mut ego_views = world.ego_views.borrow_mut();
-    if !ego_views.iter().any(|&(given, _)| given == view) {
-        ego_views.push((view, call.args[0].span()));
+    match ego_views.iter_mut().find(|(given, _)| *given == view) {
+        Some((_, first)) if span.start < first.start => *first = span,
+        Some(_) => {}
+        None => ego_views.push((view, span)),
     }
     Some(Stmt::SetView {
         view,
@@ -5388,7 +5395,8 @@ mod tests {
         // `ego` is given `w` twice and `x` once, and its own view, `v`,
         // again, in a room's handlers and an object's: each view is
         // recorded once, where it is first named, and is used, so no view
-        // is warned about.
+        // is warned about. They are in source order, though the object's
+        // handlers are checked after the room's.
         let text = "object ego { location = r; view = v; x = 10; y = 50; }\n\
                     view v { file = \"v.agv\"; } view w { file = \"v.agv\"; }\n\
                     view x { file = \"v.agv\"; }\n\
@@ -5404,7 +5412,7 @@ mod tests {
             .iter()
             .map(|&(view, span)| (view, &text[span.start..span.end]))
             .collect();
-        assert_eq!(named, [(2, "x"), (1, "w"), (0, "v")]);
+        assert_eq!(named, [(0, "v"), (2, "x"), (1, "w")]);
         assert!(game.views.iter().all(|view| view.used));
         let call = |view| Stmt::SetView {
             view,
