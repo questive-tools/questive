@@ -12,7 +12,7 @@
 mod scope;
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 
 use crate::ast::{
@@ -21,8 +21,8 @@ use crate::ast::{
 };
 use crate::diagnostic::Diagnostic;
 use crate::game::{
-    self, Area, Branch, Coordinate, Direction, Exit, Game, Location, Managed, Object, Position,
-    Resource, Room, Segment, Stmt, Text, Type, Word,
+    self, Area, Branch, Coordinate, Direction, Exit, Frames, Game, Location, Managed, Object,
+    Position, Resource, Room, Segment, Stmt, Text, Type, Word,
 };
 use crate::source::Span;
 use scope::Scope;
@@ -115,11 +115,66 @@ struct World<'a> {
     commanding: bool,
 }
 
-/// Reads a resource file, given the span of its path's string literal, which
-/// says which source file declares it, and its path as written there. The
-/// caller resolves the path, which has already been checked to be a plain
-/// relative path using `/` separators.
-pub type ReadFile<'a> = dyn FnMut(Span, &str) -> io::Result<Vec<u8>> + 'a;
+/// Reads resource files and lists directories of frames, given the span of
+/// the path's string literal, which says which source file declares it, and
+/// a path relative to that file's directory. The caller resolves the path,
+/// which has already been checked to be a plain relative path using `/`
+/// separators.
+///
+/// A closure that reads files is a `Files` that cannot list directories.
+pub trait Files {
+    /// Reads a file of the given kind, which says how much of it to read.
+    fn read(&mut self, at: Span, path: &str, kind: FileKind) -> io::Result<Vec<u8>>;
+
+    /// Lists a directory's own entries, in any order.
+    fn list(&mut self, _at: Span, _path: &str) -> io::Result<Vec<Entry>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "directories cannot be listed here",
+        ))
+    }
+}
+
+impl<F: FnMut(Span, &str) -> io::Result<Vec<u8>>> Files for F {
+    fn read(&mut self, at: Span, path: &str, _: FileKind) -> io::Result<Vec<u8>> {
+        self(at, path)
+    }
+}
+
+/// What a file is read for. A host may read each kind only up to a limit,
+/// past which the target rejects the file anyway.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    /// A resource in the target's own format, named by `file`.
+    Resource,
+    /// An image, one frame of a view declared with `directory`.
+    Frame,
+}
+
+/// An entry in a directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// The entry's name. A name that is not valid Unicode is converted
+    /// lossily, which is enough to tell that it is not a frame's.
+    pub name: String,
+    pub kind: EntryKind,
+}
+
+/// What a directory entry is, following symbolic links.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    /// A regular file, or a link to one.
+    File,
+    /// A directory, or a link to one.
+    Directory,
+    /// A symbolic link to nothing.
+    BrokenLink,
+    /// Anything else, such as a FIFO or a device.
+    Special,
+    /// What it is could not be found, for the reason given. This is an
+    /// error only if the entry is named like a frame.
+    Unknown(String),
+}
 
 /// The fragments of an open declaration, in declaration order, and the
 /// index in [`Tree::areas`] of the innermost area its first fragment is in.
@@ -340,7 +395,7 @@ const START_NOTE: &str = "the game starts in the room named by `ego`'s `location
 
 /// Checks a parsed program, reading resource files with `read`. The game is
 /// `None` if any diagnostic is an error; warnings do not prevent it.
-pub fn check(program: &Program, read: &mut ReadFile) -> (Option<Game>, Vec<Diagnostic>) {
+pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diagnostic>) {
     let mut diagnostics = Vec::new();
     let tree = Tree::new(program, &mut diagnostics);
     let names = declare(program, &tree, &mut diagnostics);
@@ -950,7 +1005,7 @@ impl<'a> Resources<'a> {
         &mut self,
         decl: &'a ResourceDecl,
         kind: Kind,
-        read: &mut ReadFile,
+        read: &mut dyn Files,
         diagnostics: &mut Vec<Diagnostic>,
     ) {
         self.index
@@ -1557,34 +1612,44 @@ fn check_ego<'a>(
     result
 }
 
-/// Checks a resource declaration of kind `kind` and reads its file. The
-/// resource's data is empty if the file could not be read; that is reported
-/// as an error.
+/// Checks a resource declaration of kind `kind` and reads its file, or
+/// lists its directory of frames. The resource's data is empty if the file
+/// could not be read, and it has no frames if the directory could not be
+/// listed; either is reported as an error.
 fn resource(
     decl: &ResourceDecl,
     kind: Kind,
-    read: &mut ReadFile,
+    files: &mut dyn Files,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Resource {
     let noun = kind.noun();
-    let file_note = || {
-        format!(
+    let properties_note = || match kind {
+        Kind::View => "a view's properties are `file`, the path of its file, or instead \
+                       `directory`, the path of a directory of frames, with `palette`"
+            .to_string(),
+        _ => format!(
             "{} {noun}'s only property is `file`, the path of its file",
             kind.article()
-        )
+        ),
     };
-    let mut file: Option<&Property> = None;
+    let (mut file, mut directory, mut palette): (Option<&Property>, _, _) = (None, None, None);
     for property in &decl.properties {
-        if property.name.name != "file" {
-            diagnostics.push(
-                Diagnostic::error(format!("unknown {noun} property `{}`", property.name.name))
-                    .with_span(property.name.span)
-                    .with_note(file_note()),
-            );
-        } else if let Some(first) = file {
-            diagnostics.push(repeated(property, first));
-        } else {
-            file = Some(property);
+        let slot = match property.name.name.as_str() {
+            "file" => &mut file,
+            "directory" if kind == Kind::View => &mut directory,
+            "palette" if kind == Kind::View => &mut palette,
+            _ => {
+                diagnostics.push(
+                    Diagnostic::error(format!("unknown {noun} property `{}`", property.name.name))
+                        .with_span(property.name.span)
+                        .with_note(properties_note()),
+                );
+                continue;
+            }
+        };
+        match slot {
+            Some(first) => diagnostics.push(repeated(property, first)),
+            None => *slot = Some(property),
         }
     }
 
@@ -1593,20 +1658,52 @@ fn resource(
         path: String::new(),
         path_span: decl.name.span,
         data: Vec::new(),
+        frames: None,
         used: false,
     };
-    let Some(file) = file else {
+    if let (Some(palette), None) = (palette, directory) {
         diagnostics.push(
-            Diagnostic::error(format!("{noun} `{}` has no `file`", decl.name.name))
-                .with_span(decl.name.span)
-                .with_note(file_note()),
+            Diagnostic::error("`palette` is only allowed with `directory`")
+                .with_span(palette.name.span)
+                .with_note("it says how the colours of a directory's frames are checked"),
         );
-        return resource;
+    }
+    if let Some(palette) = palette {
+        palette_mode(palette, diagnostics);
+    }
+    let (property, listing) = match (file, directory) {
+        (Some(file), Some(directory)) => {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "view `{}` has both `file` and `directory`",
+                    decl.name.name
+                ))
+                .with_span(directory.name.span)
+                .with_note_at(file.name.span, "`file` is set here")
+                .with_note(properties_note()),
+            );
+            return resource;
+        }
+        (Some(file), None) => (file, false),
+        (None, Some(directory)) => (directory, true),
+        (None, None) => {
+            let wanted = match kind {
+                Kind::View => "`file` or `directory`",
+                _ => "`file`",
+            };
+            diagnostics.push(
+                Diagnostic::error(format!("{noun} `{}` has no {wanted}", decl.name.name))
+                    .with_span(decl.name.span)
+                    .with_note(properties_note()),
+            );
+            return resource;
+        }
     };
-    let Expr::Str { parts, span } = &file.value else {
+    let name = &property.name.name;
+    let Expr::Str { parts, span } = &property.value else {
         diagnostics.push(
-            Diagnostic::error("`file` must be a string literal")
-                .with_span(file.value.span())
+            Diagnostic::error(format!("`{name}` must be a string literal"))
+                .with_span(property.value.span())
                 .with_note("the path is relative to the directory of this source file"),
         );
         return resource;
@@ -1625,7 +1722,19 @@ fn resource(
         diagnostics.push(diagnostic.with_span(*span));
         return resource;
     }
-    match read(*span, value) {
+    if listing {
+        match files.list(*span, value) {
+            Ok(entries) => resource.frames = frames(value, *span, entries, diagnostics),
+            Err(error) => diagnostics.push(
+                Diagnostic::error(format!("cannot read the directory `{value}`"))
+                    .with_span(*span)
+                    .with_label(error.to_string())
+                    .with_note("the path is relative to the directory of this source file"),
+            ),
+        }
+        return resource;
+    }
+    match files.read(*span, value, FileKind::Resource) {
         Ok(data) => resource.data = data,
         Err(error) => diagnostics.push(
             Diagnostic::error(format!("cannot read `{value}`"))
@@ -1635,6 +1744,154 @@ fn resource(
         ),
     }
     resource
+}
+
+/// Checks a view's `palette` mode. Only `strict` is supported so far.
+fn palette_mode(palette: &Property, diagnostics: &mut Vec<Diagnostic>) {
+    let error = match &palette.value {
+        Expr::Name(name) if name.name == "strict" => return,
+        Expr::Name(name) if name.name == "normalize" => {
+            Diagnostic::error("`palette = normalize` is not supported yet")
+                .with_span(name.span)
+                .with_note("use `palette = strict`, the default, and only the target's colours")
+        }
+        value => {
+            Diagnostic::error("`palette` must be `strict` or `normalize`").with_span(value.span())
+        }
+    };
+    diagnostics.push(error);
+}
+
+const FRAME_NAMES_NOTE: &str = "frames are named `LL-CC.png`, with a two-digit loop and a \
+                                two-digit cel, numbered from 0, such as `00-00.png` and `01-02.png`";
+
+/// Finds the frames in the entries of the directory `dir`, whose string
+/// literal is at `span`, and checks their names, types and numbering. The
+/// frames are `None` if there is a problem, which has been reported.
+fn frames(
+    dir: &str,
+    span: Span,
+    mut entries: Vec<Entry>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Frames> {
+    // Sort by name, so that problems are reported in the same order on
+    // every host.
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    let errors = diagnostics.len();
+    let mut found: BTreeMap<(usize, usize), &str> = BTreeMap::new();
+    for entry in &entries {
+        let name = entry.name.as_str();
+        let Some(stem) = name
+            .len()
+            .checked_sub(4)
+            .filter(|&at| name.is_char_boundary(at) && name[at..].eq_ignore_ascii_case(".png"))
+            .map(|at| &name[..at])
+        else {
+            continue;
+        };
+        let path = Frames::path(dir, name);
+        let kind = match &entry.kind {
+            EntryKind::File => None,
+            EntryKind::Directory => Some("it is a directory"),
+            EntryKind::BrokenLink => Some("it is a symbolic link to nothing"),
+            EntryKind::Special => Some("it is a special file, such as a FIFO or a device"),
+            EntryKind::Unknown(reason) => {
+                diagnostics.push(
+                    Diagnostic::error(format!("cannot read frame `{path}`"))
+                        .with_span(span)
+                        .with_label(reason.clone()),
+                );
+                continue;
+            }
+        };
+        if let Some(kind) = kind {
+            diagnostics.push(
+                Diagnostic::error(format!("frame `{path}` is not a regular file"))
+                    .with_span(span)
+                    .with_label(kind)
+                    .with_note("a file whose name ends in `.png` is a frame, and must be a regular file or a link to one"),
+            );
+            continue;
+        }
+        let digits = |text: &str| {
+            (text.len() == 2 && text.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| text.parse::<usize>().unwrap())
+        };
+        let index = match stem.split_once('-') {
+            Some((lp, cel)) => digits(lp).zip(digits(cel)),
+            None => None,
+        };
+        let Some(index) = index else {
+            diagnostics.push(
+                Diagnostic::error(format!("`{path}` is not named like a frame"))
+                    .with_span(span)
+                    .with_note(FRAME_NAMES_NOTE)
+                    .with_note("other files in the directory are ignored only if their names do not end in `.png`"),
+            );
+            continue;
+        };
+        if let Some(first) = found.insert(index, name) {
+            found.insert(index, first);
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "`{}` and `{path}` are the same frame",
+                    Frames::path(dir, first)
+                ))
+                .with_span(span)
+                .with_note(format!("both are loop {}, cel {}", index.0, index.1)),
+            );
+        }
+    }
+    let Some(&(last_loop, _)) = found.keys().next_back() else {
+        if diagnostics.len() == errors {
+            diagnostics.push(
+                Diagnostic::error(format!("the directory `{dir}` has no frames"))
+                    .with_span(span)
+                    .with_note(FRAME_NAMES_NOTE),
+            );
+        }
+        return None;
+    };
+    let missing = |lp: usize, cel: usize| {
+        Diagnostic::error(format!(
+            "frame `{}` is missing",
+            Frames::path(dir, &format!("{lp:02}-{cel:02}.png"))
+        ))
+        .with_span(span)
+    };
+    let mut loops: Vec<Vec<String>> = vec![Vec::new(); last_loop + 1];
+    for (&(lp, _), name) in &found {
+        loops[lp].push(name.to_string());
+    }
+    let mut lp = 0;
+    while lp < loops.len() {
+        if loops[lp].is_empty() {
+            // Report a run of loops with no frames once.
+            let end = (lp..loops.len()).find(|&l| !loops[l].is_empty()).unwrap();
+            let which = match end - lp {
+                1 => format!("loop {lp} has no frames"),
+                _ => format!("loops {lp} to {} have no frames", end - 1),
+            };
+            diagnostics.push(missing(lp, 0).with_note(format!(
+                "{which}, but loop {end} has; loops are numbered from 0 with no gaps"
+            )));
+            lp = end;
+            continue;
+        }
+        let cels: Vec<usize> = found
+            .range((lp, 0)..=(lp, 99))
+            .map(|(&(_, cel), _)| cel)
+            .collect();
+        if let Some(gap) = (0..cels.len()).find(|&i| cels[i] != i) {
+            diagnostics.push(missing(lp, gap).with_note(format!(
+                "loop {lp} has a frame for cel {}; each loop's cels are numbered from 0 \
+                 with no gaps",
+                cels[gap]
+            )));
+        }
+        lp += 1;
+    }
+    (diagnostics.len() == errors).then_some(Frames { loops })
 }
 
 /// The text of a resource path, which is fixed when the game is compiled,
@@ -2736,12 +2993,16 @@ mod tests {
                 "object ego {{ location = r; view = v; x = 0; y = 50; }} room r {{}} view v {{ {body} }}"
             )
         };
-        assert_eq!(messages(&view("")), ["view `v` has no `file`"]);
+        assert_eq!(
+            messages(&view("")),
+            ["view `v` has no `file` or `directory`"]
+        );
         let errors = check_text(&view("file = \"v.agv\"; loops = many;")).unwrap_err();
         assert_eq!(errors[0].message, "unknown view property `loops`");
         assert_eq!(
             errors[0].notes[0].message,
-            "a view's only property is `file`, the path of its file"
+            "a view's properties are `file`, the path of its file, or instead `directory`, \
+             the path of a directory of frames, with `palette`"
         );
         assert_eq!(
             messages(&view("file = \"/v.agv\";")),
@@ -2751,6 +3012,312 @@ mod tests {
             messages(&view("file = \"missing.agv\";")),
             ["cannot read `missing.agv`"]
         );
+    }
+
+    /// Resource files, and one directory, `art/`, with `entries`.
+    struct Dir<'a> {
+        entries: &'a [(&'a str, EntryKind)],
+    }
+
+    impl Files for Dir<'_> {
+        fn read(&mut self, _: Span, path: &str, _: FileKind) -> io::Result<Vec<u8>> {
+            match path {
+                "v.agv" => Ok(b"view data".to_vec()),
+                _ => Err(io::Error::new(io::ErrorKind::NotFound, "not found")),
+            }
+        }
+
+        fn list(&mut self, _: Span, path: &str) -> io::Result<Vec<Entry>> {
+            match path {
+                "art" | "art/" => Ok(self
+                    .entries
+                    .iter()
+                    .map(|(name, kind)| Entry {
+                        name: name.to_string(),
+                        kind: kind.clone(),
+                    })
+                    .collect()),
+                _ => Err(io::Error::new(io::ErrorKind::NotFound, "not found")),
+            }
+        }
+    }
+
+    /// Checks a game whose `ego` has the view `v`, declared with `body`,
+    /// with the directory `art/` holding `entries`.
+    fn check_dir(body: &str, entries: &[(&str, EntryKind)]) -> (Option<Game>, Vec<Diagnostic>) {
+        let text = format!(
+            "object ego {{ location = r; view = v; x = 0; y = 50; }} room r {{}}\n\
+             view v {{ {body} }}"
+        );
+        let file = SourceFile::new("t.qv", &text);
+        check(&parse_source(file).unwrap(), &mut Dir { entries })
+    }
+
+    /// The frames found in `art/`, or the errors.
+    fn frames_in(entries: &[&str]) -> Result<Vec<Vec<String>>, Vec<String>> {
+        let entries: Vec<_> = entries
+            .iter()
+            .map(|&name| (name, EntryKind::File))
+            .collect();
+        match check_dir(r#"directory = "art/";"#, &entries) {
+            (Some(game), _) => Ok(game.views[0].frames.clone().unwrap().loops),
+            (None, diagnostics) => Err(diagnostics.into_iter().map(|d| d.message).collect()),
+        }
+    }
+
+    #[test]
+    fn directory_view_declarations() {
+        let errors = |body: &str| -> Vec<String> {
+            let (game, diagnostics) = check_dir(body, &[("00-00.png", EntryKind::File)]);
+            assert!(game.is_none());
+            diagnostics.into_iter().map(|d| d.message).collect()
+        };
+        for body in [
+            r#"directory = "art/";"#,
+            r#"directory = "art";"#,
+            r#"directory = "art/"; palette = strict;"#,
+            r#"palette = strict; directory = "art";"#,
+        ] {
+            let (game, diagnostics) = check_dir(body, &[("00-00.png", EntryKind::File)]);
+            assert!(diagnostics.is_empty(), "{body}: {diagnostics:?}");
+            let view = &game.unwrap().views[0];
+            assert!(view.data.is_empty());
+            assert!(view.path.starts_with("art"));
+            assert_eq!(view.frames.as_ref().unwrap().loops, [["00-00.png"]]);
+        }
+        assert_eq!(
+            errors(r#"file = "v.agv"; directory = "art/";"#),
+            ["view `v` has both `file` and `directory`"]
+        );
+        assert_eq!(
+            errors(r#"file = "v.agv"; palette = strict;"#),
+            ["`palette` is only allowed with `directory`"]
+        );
+        assert_eq!(
+            errors("palette = strict;"),
+            [
+                "`palette` is only allowed with `directory`",
+                "view `v` has no `file` or `directory`"
+            ]
+        );
+        assert_eq!(
+            errors(r#"directory = "art/"; palette = normalize;"#),
+            ["`palette = normalize` is not supported yet"]
+        );
+        for value in ["exact", r#""strict""#, "1"] {
+            assert_eq!(
+                errors(&format!(r#"directory = "art/"; palette = {value};"#)),
+                ["`palette` must be `strict` or `normalize`"]
+            );
+        }
+        assert_eq!(
+            errors(r#"directory = "art/"; directory = "art/";"#),
+            ["`directory` is set more than once"]
+        );
+        assert_eq!(
+            errors(r#"directory = "art/"; palette = strict; palette = strict;"#),
+            ["`palette` is set more than once"]
+        );
+        assert_eq!(
+            errors("directory = art;"),
+            ["`directory` must be a string literal"]
+        );
+        assert_eq!(
+            errors(r#"directory = "/art/";"#),
+            ["resource path must be relative"]
+        );
+        assert_eq!(
+            errors(r#"directory = "C:art/";"#),
+            ["resource path must be relative"]
+        );
+        assert_eq!(
+            errors(r#"directory = "art\\x";"#),
+            ["a resource path cannot contain a backslash"]
+        );
+        assert_eq!(
+            errors(r#"directory = "missing/";"#),
+            ["cannot read the directory `missing/`"]
+        );
+        // Pictures take neither property.
+        let text = "object ego { location = r; } room r { picture = p; }\n\
+                    picture p { file = \"p.agp\"; directory = \"art/\"; palette = strict; }";
+        assert_eq!(
+            messages(text),
+            [
+                "unknown picture property `directory`",
+                "unknown picture property `palette`"
+            ]
+        );
+    }
+
+    #[test]
+    fn directories_cannot_be_listed_without_a_host_that_lists() {
+        let (game, diagnostics) = check_files(
+            "object ego { location = r; view = v; x = 0; y = 50; } room r {}\n\
+             view v { directory = \"art/\"; }",
+            &[],
+        );
+        assert!(game.is_none());
+        assert_eq!(diagnostics[0].message, "cannot read the directory `art/`");
+    }
+
+    #[test]
+    fn frames_are_ordered_by_loop_and_cel() {
+        let mut names: Vec<String> = (0..=10).rev().map(|c| format!("00-{c:02}.png")).collect();
+        names.extend(["01-00.png", "02-01.Png", "02-00.PNG"].map(String::from));
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        assert_eq!(
+            frames_in(&names),
+            Ok(vec![
+                (0..=10).map(|c| format!("00-{c:02}.png")).collect(),
+                vec!["01-00.png".to_string()],
+                vec!["02-00.PNG".to_string(), "02-01.Png".to_string()],
+            ])
+        );
+        // Other files are ignored.
+        assert_eq!(
+            frames_in(&[
+                "00-00.png",
+                "notes.txt",
+                "00-01.png.bak",
+                "README",
+                ".png.txt",
+                "png"
+            ]),
+            Ok(vec![vec!["00-00.png".to_string()]])
+        );
+    }
+
+    #[test]
+    fn frame_names_are_checked() {
+        for name in [
+            "0-1.png",
+            "00_01.png",
+            "00-01-old.png",
+            "000-01.png",
+            "aa-00.png",
+            "00-+1.png",
+            ".png",
+            "-.png",
+            "00-0\u{e9}.png",
+            "\u{661}\u{660}-00.png",
+        ] {
+            assert_eq!(
+                frames_in(&["00-00.png", name]),
+                Err(vec![format!("`art/{name}` is not named like a frame")]),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            frames_in(&["00-00.png", "00-00.PNG", "00-01.png"]),
+            Err(vec![
+                "`art/00-00.PNG` and `art/00-00.png` are the same frame".to_string()
+            ])
+        );
+        assert_eq!(
+            frames_in(&[]),
+            Err(vec!["the directory `art/` has no frames".to_string()])
+        );
+        assert_eq!(
+            frames_in(&["notes.txt"]),
+            Err(vec!["the directory `art/` has no frames".to_string()])
+        );
+    }
+
+    #[test]
+    fn frames_are_numbered_without_gaps() {
+        assert_eq!(
+            frames_in(&["00-01.png"]),
+            Err(vec!["frame `art/00-00.png` is missing".to_string()])
+        );
+        assert_eq!(
+            frames_in(&[
+                "00-00.png",
+                "00-01.png",
+                "00-03.png",
+                "00-05.png",
+                "01-00.png"
+            ]),
+            Err(vec!["frame `art/00-02.png` is missing".to_string()])
+        );
+        assert_eq!(
+            frames_in(&["00-00.png", "02-00.png"]),
+            Err(vec!["frame `art/01-00.png` is missing".to_string()])
+        );
+        let (_, diagnostics) = check_dir(
+            r#"directory = "art";"#,
+            &[
+                ("00-00.png", EntryKind::File),
+                ("04-00.png", EntryKind::File),
+                ("05-01.png", EntryKind::File),
+            ],
+        );
+        let found: Vec<_> = diagnostics
+            .iter()
+            .map(|d| (d.message.as_str(), d.notes[0].message.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "frame `art/01-00.png` is missing",
+                    "loops 1 to 3 have no frames, but loop 4 has; loops are numbered from 0 \
+                     with no gaps"
+                ),
+                (
+                    "frame `art/05-00.png` is missing",
+                    "loop 5 has a frame for cel 1; each loop's cels are numbered from 0 with \
+                     no gaps"
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn frames_must_be_regular_files() {
+        let unknown = EntryKind::Unknown("permission denied".to_string());
+        for (kind, message, label) in [
+            (
+                EntryKind::Directory,
+                "frame `art/00-01.png` is not a regular file",
+                "it is a directory",
+            ),
+            (
+                EntryKind::BrokenLink,
+                "frame `art/00-01.png` is not a regular file",
+                "it is a symbolic link to nothing",
+            ),
+            (
+                EntryKind::Special,
+                "frame `art/00-01.png` is not a regular file",
+                "it is a special file, such as a FIFO or a device",
+            ),
+            (
+                unknown,
+                "cannot read frame `art/00-01.png`",
+                "permission denied",
+            ),
+        ] {
+            let (game, diagnostics) = check_dir(
+                r#"directory = "art/";"#,
+                &[("00-00.png", EntryKind::File), ("00-01.png", kind.clone())],
+            );
+            assert!(game.is_none());
+            assert_eq!(diagnostics.len(), 1);
+            assert_eq!(diagnostics[0].message, message);
+            assert_eq!(diagnostics[0].label.as_deref(), Some(label));
+            // Entries not named like frames are ignored whatever they are.
+            let (game, diagnostics) = check_dir(
+                r#"directory = "art/";"#,
+                &[
+                    ("00-00.png", EntryKind::File),
+                    ("old", kind.clone()),
+                    ("00-01.txt", kind),
+                ],
+            );
+            assert!(diagnostics.is_empty());
+            assert!(game.is_some());
+        }
     }
 
     #[test]

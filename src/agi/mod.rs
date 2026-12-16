@@ -16,6 +16,7 @@ mod sim;
 pub mod v2;
 pub mod view;
 
+use crate::check::Files;
 use crate::diagnostic::Diagnostic;
 use crate::game::{Game, Resource};
 
@@ -97,23 +98,54 @@ impl OutputFile {
     }
 }
 
-/// Compiles a game to AGI 2 files. The files are `None` if any diagnostic
-/// is an error; warnings do not prevent them.
-pub fn compile_v2(game: &Game) -> (Option<Vec<OutputFile>>, Vec<Diagnostic>) {
+/// Compiles a game to AGI 2 files, reading the frames of views declared
+/// with `directory` with `files`. The files are `None` if any diagnostic is
+/// an error; warnings do not prevent them.
+pub fn compile_v2(
+    game: &Game,
+    files: &mut dyn Files,
+) -> (Option<Vec<OutputFile>>, Vec<Diagnostic>) {
     // Unused resources are validated too, though they are not packaged.
     let mut diagnostics: Vec<Diagnostic> = game
         .pictures
         .iter()
         .filter_map(|picture| picture::check(picture).err())
         .collect();
+    // Views built from frames are encoded into a copy of the game, then
+    // checked like any other.
+    let built = game
+        .views
+        .iter()
+        .any(|view| view.frames.is_some())
+        .then(|| {
+            let mut game = game.clone();
+            for view in &mut game.views {
+                let Some(frames) = view.frames.take() else {
+                    continue;
+                };
+                match view::frames::build(view, &frames, files) {
+                    Ok(data) => view.data = data,
+                    Err(errors) => diagnostics.extend(errors),
+                }
+                view.frames = Some(frames);
+            }
+            game
+        });
+    let game = built.as_ref().unwrap_or(game);
     let views: Vec<Option<view::Checked>> = game
         .views
         .iter()
-        .map(|view| match view::check(view) {
-            Ok(checked) => Some(checked),
-            Err(diagnostic) => {
-                diagnostics.push(diagnostic);
-                None
+        .map(|view| {
+            if view.frames.is_some() && view.data.is_empty() {
+                // Its frames have been reported.
+                return None;
+            }
+            match view::check(view) {
+                Ok(checked) => Some(checked),
+                Err(diagnostic) => {
+                    diagnostics.push(diagnostic);
+                    None
+                }
             }
         })
         .collect();

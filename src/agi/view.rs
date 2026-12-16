@@ -38,6 +38,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 pub mod encode;
+pub mod frames;
 
 use super::{Invalid, vol_header};
 use crate::diagnostic::Diagnostic;
@@ -1215,6 +1216,7 @@ mod tests {
             path: "v.agv".to_string(),
             path_span: Span::new(10, 17),
             data: data.to_vec(),
+            frames: None,
             used: true,
         }
     }

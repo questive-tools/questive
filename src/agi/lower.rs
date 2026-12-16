@@ -3246,7 +3246,7 @@ mod tests {
                     area outer { area inner { room f {} } room g {} }";
         let file = crate::source::SourceFile::new("t.qv", text);
         let program = crate::parser::parse_source(file).unwrap();
-        let (game, diagnostics) = crate::check::check(&program, &mut |_, _| unreachable!());
+        let (game, diagnostics) = crate::check::check(&program, &mut |_, _: &str| unreachable!());
         let game = game.unwrap_or_else(|| panic!("{diagnostics:?}"));
         // The game's rooms are in the order of their first declarations.
         let names: Vec<&str> = game.rooms.iter().map(|room| room.name.as_str()).collect();
@@ -4608,6 +4608,7 @@ mod tests {
             path: format!("{name}.agp"),
             path_span: Span::new(0, 0),
             data: vec![0xF0, name.len() as u8, 0xFF],
+            frames: None,
             used,
         }
     }
