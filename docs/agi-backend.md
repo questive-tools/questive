@@ -153,6 +153,35 @@ The simulation tracks only the encoding, although the [import contract](research
 
 An error points at the `file` string and gives the byte offset of the problem. A file that still has a 5-byte `VOL` header with a matching length, followed by a valid view, is identified, as is an AGI256 view (starting `0F F0`), which needs a modified interpreter.
 
+## Views from PNG frames
+
+A view declared with `directory` (see [Views from directories of PNG frames](DESIGN.md#views-from-directories-of-png-frames)) is built from its frames into a raw AGI view, which is then validated, numbered and packaged exactly as a view read from a file, so every rule in [Views](#views) applies to it too, and so does the warning about loop 0 cels of different widths (see [Moving between rooms](#moving-between-rooms)).
+
+**Reading the images.** A frame must be a valid PNG file of at most 1 MiB, with an 8-bit or lower bit depth: palette, greyscale or RGB, with or without an alpha channel or a `tRNS` chunk. A 16-bit image is an error that asks for it to be saved with 8 bits per channel, because its colours cannot be compared exactly with the palette. PNG compresses losslessly, so the colours read are exactly the colours drawn. Each pixel is decoded to its colour and alpha; the image's own palette indices, if it has any, mean nothing to the target. The size is checked from the PNG header before the image is decoded: it is 2 to 320 pixels wide and 1 to 168 pixels high.
+
+**Transparency.** A pixel with alpha 0 is transparent and one with alpha 255 is opaque. Any other alpha is an error, in either palette mode, so that soft edges are not silently made hard. The colour stored in a transparent pixel is ignored.
+
+**Double width.** AGI pixels are twice as wide as they are high, and artists draw them as two identical pixels side by side. The image's width must be even, and each pair of pixels, columns 0 and 1, 2 and 3, and so on, must be identical: both transparent, or both opaque with the same colour, as read from the file. A cel is half as wide as its image, so a 32 × 32 image gives a 16 × 32 cel, which may be 1 to 160 pixels wide and 1 to 168 high. A pair that differs is an error giving its coordinates. Nothing is resampled, so an image drawn at the wrong scale is reported rather than squashed.
+
+**The palette.** Opaque colours are compared with the 16 colours of the EGA palette, whose index is the AGI colour:
+
+| Index | Colour | Index | Colour |
+|---|---|---|---|
+| 0 | `#000000` black | 8 | `#555555` dark grey |
+| 1 | `#0000AA` blue | 9 | `#5555FF` light blue |
+| 2 | `#00AA00` green | 10 | `#55FF55` light green |
+| 3 | `#00AAAA` cyan | 11 | `#55FFFF` light cyan |
+| 4 | `#AA0000` red | 12 | `#FF5555` light red |
+| 5 | `#AA00AA` magenta | 13 | `#FF55FF` light magenta |
+| 6 | `#AA5500` brown | 14 | `#FFFF55` yellow |
+| 7 | `#AAAAAA` light grey | 15 | `#FFFFFF` white |
+
+With `palette = strict`, any other opaque colour is an error giving the colour and the coordinates of its first pixel. With `palette = normalize`, it is mapped to the palette colour at the smallest squared distance in 8-bit RGB, `(r₁ − r₂)² + (g₁ − g₂)² + (b₁ − b₂)²`, choosing the lower index if two are equally near. Each frame with mapped colours gets one warning, listing each colour and what it became, for example `#010100` to `#000000` (black). The pairs are checked before mapping, so two different colours that happen to map to the same index still make an error.
+
+**The transparent colour.** An AGI cel names one colour as transparent, and pixels of that colour are not drawn. Each cel uses the lowest colour index that none of its opaque pixels use, whether or not the cel has transparent pixels, so a visible colour is never made transparent. A cel whose opaque pixels use all 16 colours therefore cannot be stored, even if it has no transparent pixels, and is an error.
+
+**Encoding.** The view has the two header bytes `01 01` that the tutorial's views use, one loop table entry per loop in order, no description, and no mirrored or shared cels. Each loop's cel table lists its cels in order, and each cel follows its loop's table. Each row is encoded as runs of at most 15 pixels, the colour in the high nibble and the count in the low one, with adjacent pixels of one colour in one run, transparent pixels at the end of a row left out, and `00` at the end of the row. The view is then validated as any other. Its limits, at most 255 loops and 255 cels in a loop, 160 × 168 pixels in a cel and 65,535 bytes in all, are checked there; the two-digit frame names already keep the loops and cels below 100.
+
 ## Ego
 
 `ego` is animated object 0. If it has a view, every room logic adds it to the animated objects and draws it when the room is entered, because `new.room` removes every object from the screen. The interpreter then does the rest natively: the arrow keys move `ego` (pressing one again stops it), it is animated with the loop for its direction while it moves, and it is drawn in front of or behind parts of the picture according to the picture's priority screen. It cannot walk onto the picture's control lines that block movement (priority 0) or past the horizon. A view meant for walking has a loop for each direction, in the interpreter's order: right, left, down, up.
