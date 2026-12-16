@@ -131,7 +131,7 @@ These are format checks for the AGI 2 target. Like the existing `%` check, they 
 - **Reading resources from a game's `VOL` files**, such as a WinAGI project or an original game. That needs AGI 3 decompression and a way to name resources inside another game, and authors can export what they need with WinAGI or AGI Studio. It could be added later without changing the contract.
 - **Unpacking AGI 3 pictures or converting Agikit JSON.** Both are mechanical, but no M2 need has appeared for either; a diagnostic is enough for now.
 - **Stripping AGDS headers automatically.** A matching header and length are useful diagnostic evidence after native validation fails, but a view could match such a signature by coincidence. AGDS is rare, and a diagnostic rather than automatic stripping keeps the input format single.
-- **Importing images**, such as PNG backgrounds or cel bitmaps. Qt AGI Studio can already convert images into pictures and cels.
+- **Importing images**, such as PNG backgrounds or cel bitmaps. Qt AGI Studio can already convert images into pictures and cels. #121 later accepted building views from directories of PNG frames, one per cel (see [Views from directories of PNG frames](../DESIGN.md#views-from-directories-of-png-frames)); native files remain the only input for pictures.
 
 ## Risks and open questions
 

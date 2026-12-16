@@ -726,7 +726,7 @@ object ego {
 **Declarations.**
 
 - `picture NAME { ... }` and `view NAME { ... }` are top-level declarations, like `room` and `object`. Declaring them inside other declarations, or in areas, is not supported yet.
-- The block takes exactly one property, `file`, whose value is a string literal. A missing `file`, a repeated property or any other property is a source-located error.
+- A picture block takes exactly one property, `file`, whose value is a string literal. A missing `file`, a repeated property or any other property is a source-located error. A view block takes `file` in the same way, or instead `directory` and optionally `palette`, to build the view from PNG frames (see [Views from directories of PNG frames](#views-from-directories-of-png-frames)); any other property is an error.
 - Each declaration is one resource. Declaring the same file under two names gives two resources.
 - Resource names follow the naming conventions (`snake_case`) and share one namespace with the other named world declarations: areas, rooms, objects and classes. Using one name for two different kinds of declaration is an error, so `room beach` and `picture beach` cannot both exist, and neither can `picture beach` and `view beach`.
 - Pictures and views are not open declarations. Declaring the same picture or view name twice is an error. Repeating the name of a room, object, area or class is governed by the [open declaration rules](#open-named-declarations).
@@ -749,7 +749,41 @@ object ego {
 
 The backend allocates resource numbers. Numbers, and the order in which resources are packaged, are not part of the language, but are deterministic for a given program.
 
-Still open: how one game provides resource files for several targets, and properties beyond `file`.
+Still open: how one game provides resource files for several targets.
+
+### Views from directories of PNG frames
+
+Accepted for #121, as a single exception to the [feature freeze](#tutorial-driven-development-and-feature-freeze) and not a wider lifting of it. Artists can deliver a view as individual pixel-art frames, one PNG file per cel, and `qvc` builds the view from them directly, without a conversion script or a checked-in native file:
+
+```text
+view graham_view {
+    directory = "art/graham/";
+    palette = strict;
+}
+```
+
+**Declarations.**
+
+- A view declaration has exactly one of `file`, as in [Picture and view resources](#picture-and-view-resources), and `directory`. Having neither or both is a source-located error. Views with `file` are unchanged.
+- `directory` is a string literal naming a directory of frames, resolved like `file`: relative to the directory of the declaring source file, with `/` as the separator, under the same path rules. A trailing `/` is optional. A directory that is missing or cannot be read is an error at the string.
+- `palette` is `strict`, the default, or `normalize`. It is only allowed with `directory`; on a view with `file`, or on a picture, it is an error, as is any other value. Pictures do not take `directory`.
+- Everything else about views is unchanged: the namespace, references, and the warning for a view nothing references, which is still read and validated in full.
+
+**Frames.**
+
+- Each frame is a file in the directory itself named `LL-CC.png`: a zero-based loop index and cel index, each exactly two decimal digits. `00-00.png` is loop 0, cel 0, and `01-02.png` is loop 1, cel 2.
+- Only the directory's own entries are considered; subdirectories, and the files in them, are ignored. An entry whose name does not end in `.png`, compared without regard to case, is ignored whatever it is, so notes, editor project files, folders of old drafts and the like can live beside the frames.
+- An entry whose name ends in `.png` is a frame and must be a regular file. Symbolic links are followed, as they are for `file`, so a link to a regular file is a frame. Anything else named like a frame is an error naming it, without trying to read it: a directory or a link to one, a broken link, or a special file such as a FIFO or a device, which could block or never end if it were read. The entries' types are checked when the directory is listed, before any frame is read.
+- A file whose name ends in `.png` (in any case) but whose stem is not exactly `LL-CC` is an error, such as `0-1.png`, `00_01.png` or `00-01-old.png`. So is the same loop and cel named twice, for example as `00-00.png` and `00-00.PNG` on a host whose file names are case-sensitive.
+- Frames are ordered numerically by loop and then cel, never by the order in which the host lists the directory. The loops must be numbered from 0 with no gaps, and each loop's cels from 0 with no gaps. A missing frame is an error naming it. An empty directory, with no frames, is an error.
+- A view needs only one loop of one cel. Nothing requires four loops or any number of walking frames, so a partial animation can be built while it is drawn. By convention, cel 0 of a loop is the standing pose, which is what `ego` shows when it stops (see the [AGI backend](agi-backend.md#ego)), but the language does not require it.
+- Each loop is stored as drawn. `qvc` never infers that one loop mirrors another, so an asymmetric detail such as a bag carried in one hand is kept as drawn. Declaring mirrored loops explicitly is a possible later addition.
+
+**Images.** Each file holds one still image, one cel. An animated PNG (APNG, a PNG with an `acTL` chunk) is an error rather than being read as its first or default image, as a loop's frames are separate files. Colours are compared as the sample values stored in the file: embedded colour profiles (`iCCP`), `sRGB`, `gAMA` and `cHRM` chunks are ignored, and no gamma or colour-space conversion is applied, so a pixel stored as `#AA5500` is EGA brown whatever profile a paint program attached. The target decides which images are valid and how they are encoded. For AGI 2 this is in [Views from PNG frames](agi-backend.md#views-from-png-frames). The source PNG files are read and never changed, and no intermediate file is written. The result for a given set of frames is deterministic, whatever the host, the order of directory entries, or the files' timestamps.
+
+**Palette modes.** With `strict`, every opaque colour must be exactly one of the target's colours. With `normalize`, an opaque colour that is not is mapped to the nearest one deterministically, with a warning for each file affected that lists the colours it mapped, so that slightly-off colours from a paint program, such as `#010100` for black, do not have to be fixed by hand. Normalizing only changes colours: it never relaxes the checks on an image's size, pixel pairs or transparency.
+
+**Diagnostics.** An error or warning about a frame is located at the `directory` string, or at `palette` where it concerns the mode, and names the frame's file. A problem with particular pixels gives the coordinates of the first such pixel in the PNG file and how many others the file has. `qvc --check` reads and validates every frame, as a build does.
 
 ### Decorative animated objects
 
