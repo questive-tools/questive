@@ -16,6 +16,8 @@ Chapter 1 is a standalone Hello World. From chapter 2 on, the chapters build one
 | [8. Charting the Island](08-charting-the-island/README.md) | Splitting a game into files with `use`, import order, resource paths relative to their file, reopening areas and rooms, adding handlers to them | AGI 2 |
 | [9. A Light to Carry](09-a-light-to-carry/README.md) | Managed and unmanaged objects, `location`, `name` and `words`, placed objects, typing `take`, `drop` and `inventory`, Tab, `on take` and `default()`, `ego.has`, `is_nowhere`, `move_to` and `remove` | AGI 2 |
 
+Standalone examples, outside the chapters, show other workflows. [The lighthouse keeper](../examples/lighthouse-keeper/README.md) builds its characters' views from PNG frames drawn in a paint program.
+
 ## Before you start
 
 You need the `qvc` compiler. With [Rust](https://www.rust-lang.org/tools/install) installed, install it from the root of this repository:
