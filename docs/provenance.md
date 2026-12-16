@@ -64,6 +64,8 @@ The examples' pictures and frames are original works made for Questive and are M
 | `docs/examples/lighthouse-keeper/art/beach.agp` | `art/beach.py` in the same example, unchanged from tutorial chapter 4's | Written as AGI picture commands, without an editor |
 | `docs/examples/lighthouse-keeper/art/keeper/*.png`, `art/gull/*.png` | `art/frames.py` in the same example | Drawn as rows of letters and written as PNG frames, without an editor |
 
+The gull's feather example has no art of its own: it uses the lighthouse keeper's frames and beach picture, and tutorial chapter 4's cove picture, where they are.
+
 The compiled examples are in the `examples` directory of CI's `tutorial-games` artifact.
 
 ## Not distributed

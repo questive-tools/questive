@@ -500,7 +500,7 @@ Switching any number of times between views the room has loaded adds no entries,
 
 **Testing.** The implementation is to be tested on the stock 2.936 interpreter and on ScummVM, with a small test game: switching repeatedly while walking and while standing, among views of different sizes, including one of one loop of one cel, and between views of two and four loops; switching while standing, to a view of one loop and back, without moving, which shows the facing limitation above; switching near the screen's edges, the room's control lines and other objects, while standing and while walking; switching in `on draw`, on the first entry and later ones; room transitions; saving, restoring and restarting; and rooms at the limit of the script buffer, with views shared between `ego` and other objects.
 
-**Status.** Implemented for AGI 2, and not yet verified on the stock interpreters.
+**Status.** Implemented for AGI 2, and tested with Sierra's interpreter 2.936 and with ScummVM. [The gull's feather](examples/the-gulls-feather/README.md) is an example.
 
 ## Future game-wide initialization
 

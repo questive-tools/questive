@@ -1,0 +1,93 @@
+// The gull's feather: the lighthouse keeper finds a feather on the shore,
+// and while he carries it he is a gull. It uses the lighthouse keeper's
+// frames and chapter 4's pictures.
+
+object ego {
+    location = shore;
+    view = keeper_view;
+    x = 80;
+    y = 140;
+}
+
+picture shore_picture {
+    file = "../lighthouse-keeper/art/beach.agp";
+}
+
+picture cove_picture {
+    file = "../../tutorial/04-a-world-to-explore/art/cove.agp";
+}
+
+// Four loops: right, left, down and up.
+view keeper_view {
+    directory = "../lighthouse-keeper/art/keeper/";
+}
+
+// One loop, which the gull shows whichever way it goes.
+view gull_view {
+    directory = "../lighthouse-keeper/art/gull/";
+}
+
+object feather {
+    name = "a gull's feather";
+    words = "feather";
+    location = shore;
+
+    // On the shore, the feather is given to ego here, rather than with
+    // default(), which would also print "Taken.". The new view is drawn
+    // once the message is dismissed. Its magic does not reach the cove,
+    // where it is taken as usual.
+    on take {
+        if feather.is_in(shore) {
+            feather.move_to(ego);
+            print("As you pick up the feather, your arms become wings.");
+            ego.set_view(gull_view);
+        } else {
+            default();
+        }
+    }
+
+    // Dropped as usual, with "Dropped.", in whichever room ego is in.
+    on drop {
+        default();
+        ego.set_view(keeper_view);
+    }
+}
+
+room shore {
+    picture = shore_picture;
+    east = cove;
+
+    // on draw runs before the keeper is drawn, so he arrives as he will
+    // be: a gull if he carries the feather.
+    on draw {
+        if ego.has(feather) {
+            ego.set_view(gull_view);
+        }
+    }
+
+    on enter {
+        if feather.is_in(shore) {
+            print("A feather lies on the sand. Type take feather, or drop feather.");
+        } else if ego.has(feather) {
+            print("You glide over the shore on the evening wind.");
+        } else {
+            print("The sand is bare. You left the feather in the cove.");
+        }
+    }
+}
+
+room cove {
+    picture = cove_picture;
+    west = shore;
+
+    // The feather's magic does not reach the cove.
+    on draw {
+        ego.set_view(keeper_view);
+    }
+
+    on enter {
+        if ego.has(feather) {
+            print("In the shadow of the headland, the feather is only a feather.");
+        }
+    }
+}
