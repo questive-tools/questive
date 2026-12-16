@@ -84,10 +84,11 @@ pub struct Checked {
     /// The width and height of cel 0 of loop 0: the cel an object is first
     /// drawn with.
     pub first_cel: (u8, u8),
-    /// The narrowest and widest cels of loop 0, which the interpreter shows
-    /// whenever an object walks right, since only loop 0 is ever selected
-    /// for that.
-    pub loop_0_widths: (u8, u8),
+    /// The narrowest and widest cels of each walking loop, the loops the
+    /// interpreter chooses from an object's direction as it walks (see
+    /// [`walking_loops`]), or `None` past the last. Loop 0 is always one,
+    /// and is the only one ever shown as an object walks right.
+    pub walking_widths: [Option<(u8, u8)>; 4],
     /// The width of the widest cel of loop 0, and the height of the
     /// tallest, which an object cycling through loop 0 may show.
     pub loop_0_size: (u8, u8),
@@ -101,7 +102,7 @@ pub fn check(view: &Resource) -> Result<Checked, Diagnostic> {
     super::check_import(view, "view", validate, other_format)?;
     Ok(Checked {
         first_cel: first_cel_size(&view.data),
-        loop_0_widths: loop_0_widths(&view.data),
+        walking_widths: walking_widths(&view.data),
         loop_0_size: loop_0_size(&view.data),
         loop_0_cels: loop_0_cels(&view.data),
     })
@@ -183,14 +184,31 @@ fn first_cel_size(data: &[u8]) -> (u8, u8) {
     (data[cel], data[cel + 1])
 }
 
-/// The narrowest and widest cels of loop 0 of a valid view.
-fn loop_0_widths(data: &[u8]) -> (u8, u8) {
+/// The number of walking loops in a view of `loops` loops: those the
+/// interpreter chooses from an object's direction as it walks. It does so
+/// only for a view of two, three or four loops (`twoLoop` and `fourLoop` in
+/// Sierra's `ANIMATE.C`), using loops 0 and 1 of two or three, and all four
+/// of four. Otherwise it never changes the loop, and an object walks with
+/// loop 0.
+pub fn walking_loops(loops: u8) -> usize {
+    match loops {
+        2 | 3 => 2,
+        4 => 4,
+        _ => 1,
+    }
+}
+
+/// The narrowest and widest cels of each walking loop of a valid view.
+fn walking_widths(data: &[u8]) -> [Option<(u8, u8)>; 4] {
     let word = |at: usize| usize::from(u16::from_le_bytes([data[at], data[at + 1]]));
-    let first_loop = word(HEADER_LEN);
-    let widths = (0..usize::from(data[first_loop]))
-        .map(|cel| data[first_loop + word(first_loop + 1 + 2 * cel)]);
-    let narrowest = widths.clone().min().expect("a valid loop has cels");
-    (narrowest, widths.max().expect("a valid loop has cels"))
+    let mut found = [None; 4];
+    for (lp, widths) in found.iter_mut().enumerate().take(walking_loops(data[2])) {
+        let start = word(HEADER_LEN + 2 * lp);
+        let cels = (0..usize::from(data[start])).map(|cel| data[start + word(start + 1 + 2 * cel)]);
+        let narrowest = cels.clone().min().expect("a valid loop has cels");
+        *widths = Some((narrowest, cels.max().expect("a valid loop has cels")));
+    }
+    found
 }
 
 /// The width of the widest cel of loop 0 of a valid view, and the height
@@ -1234,7 +1252,7 @@ mod tests {
             check(&resource(&MINIMAL)),
             Ok(Checked {
                 first_cel: (1, 1),
-                loop_0_widths: (1, 1),
+                walking_widths: [Some((1, 1)), None, None, None],
                 loop_0_size: (1, 1),
                 loop_0_cels: 1,
             })
@@ -1253,7 +1271,11 @@ mod tests {
         );
         let checked = check(&resource(&data)).unwrap();
         assert_eq!(checked.first_cel, (2, 1));
-        assert_eq!(checked.loop_0_widths, (1, 5));
+        // Loops 0 and 1 of two are both walking loops.
+        assert_eq!(
+            checked.walking_widths,
+            [Some((1, 5)), Some((9, 9)), None, None]
+        );
         // The widest and the tallest cels of loop 0, which need not be the
         // same cel, and not loop 1's wider one.
         assert_eq!(checked.loop_0_size, (5, 2));

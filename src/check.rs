@@ -914,6 +914,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
             views: views.list,
             start_room,
             ego_view: ego.view,
+            ego_view_span: ego.view_span,
             ego_position: ego.position,
             globals,
             objects,
@@ -1510,6 +1511,8 @@ struct Ego<'a> {
     start: Option<&'a str>,
     /// The index of its view, which is marked as used.
     view: Option<usize>,
+    /// The value of its `view` property.
+    view_span: Option<Span>,
     position: Option<Position>,
 }
 
@@ -1556,7 +1559,10 @@ fn check_ego<'a>(
     let mut result = Ego::default();
     if let Some(view) = view {
         match resolve(&view.value, "view", Kind::View, names) {
-            Ok(name) => result.view = Some(views.use_name(name)),
+            Ok(name) => {
+                result.view = Some(views.use_name(name));
+                result.view_span = Some(view.value.span());
+            }
             Err(diagnostic) => diagnostics.push(diagnostic),
         }
     }
