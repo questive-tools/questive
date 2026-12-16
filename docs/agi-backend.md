@@ -245,6 +245,8 @@ The interpreter does the rest (`SetView` and `SetCel` in Sierra's `VIEW.C`). It 
 
 `load.view` adds a script buffer entry only for a view the room has not loaded yet, so `ego` can be given views any number of times. Each room counts the views `ego` may be given while the player is in it, each once with the room's other views: those named by `set_view` in its `on draw` and `on enter`, in the `on enter` and `on exit` of the areas it is in, and in every object's `on take` and `on drop`, which run in any room. The view `ego` enters with may be any view it can have, so it is one more entry, unless every view `ego` can have is already counted. A room that may record more than 50 entries, without changing its picture, is reported as loading too many views.
 
+[The gull's feather](examples/the-gulls-feather/README.md) is a runnable example.
+
 ## Objects
 
 An unmanaged object (see [Decorative animated objects](DESIGN.md#decorative-animated-objects)) is an animated object of its own, and so is a managed object with a `view` (see [Placed objects](#placed-objects)). They are numbered together from 1, after `ego`, in the order of their first declarations. The generated `OBJECT` file gives the interpreter 16 animated objects, so a 16th such object is an error. A managed object without a view takes no number, and a game without managed views numbers its unmanaged objects as before M8. Each view used by `ego` or another object is numbered from 0 in declaration order.
