@@ -19,6 +19,8 @@
 //! Every frame is checked, even once the view is known to be unusable, so
 //! that every bad frame is reported at once.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::io::Cursor;
 
 use super::encode::{self, Cel, Encoder, Unfinished};
@@ -194,7 +196,10 @@ fn cel(path: &str, data: &[u8], at: impl Fn(String) -> Diagnostic) -> Result<Cel
         );
     }
 
+    // Colours outside the palette, in the order they are first found, and
+    // each one's index in that list.
     let mut unknown: Vec<([u8; 3], Pixels)> = Vec::new();
+    let mut index: HashMap<[u8; 3], usize> = HashMap::new();
     for y in 0..image.height {
         for x in 0..image.width {
             let [r, g, b, _] = pixel(x, y);
@@ -202,9 +207,12 @@ fn cel(path: &str, data: &[u8], at: impl Fn(String) -> Diagnostic) -> Result<Cel
             if !opaque(x, y) || EGA.contains(&rgb) {
                 continue;
             }
-            match unknown.iter_mut().find(|(colour, _)| *colour == rgb) {
-                Some((_, pixels)) => pixels.count += 1,
-                None => unknown.push((rgb, Pixels { x, y, count: 1 })),
+            match index.entry(rgb) {
+                Entry::Occupied(at) => unknown[*at.get()].1.count += 1,
+                Entry::Vacant(at) => {
+                    at.insert(unknown.len());
+                    unknown.push((rgb, Pixels { x, y, count: 1 }));
+                }
             }
         }
     }
@@ -275,6 +283,9 @@ fn decode(path: &str, data: &[u8], at: impl Fn(String) -> Diagnostic) -> Result<
     // Expand palettes and low bit depths to 8 bits, and `tRNS` to alpha.
     // No other transformation, such as gamma, is applied.
     decoder.set_transformations(png::Transformations::EXPAND);
+    // Colour profiles and text are never used, so they are not decompressed.
+    decoder.set_ignore_iccp_chunk(true);
+    decoder.set_ignore_text_chunk(true);
     let header = decoder.read_header_info().map_err(invalid)?;
     if header.bit_depth == png::BitDepth::Sixteen {
         return Err(at(format!("`{path}` has 16 bits per channel"))
@@ -310,6 +321,9 @@ fn decode(path: &str, data: &[u8], at: impl Fn(String) -> Diagnostic) -> Result<
             .expect("small images fit in memory")
     ];
     let output = reader.next_frame(&mut buffer).map_err(invalid)?;
+    // Read the rest of the file, up to `IEND`, so that a file cut short or
+    // with malformed chunks after the image is rejected.
+    reader.finish().map_err(invalid)?;
     debug_assert_eq!(output.bit_depth, png::BitDepth::Eight);
     let samples = &buffer[..output.buffer_size()];
     let rgba = match output.color_type {
@@ -383,7 +397,6 @@ fn hex([r, g, b]: [u8; 3]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
     use std::io;
 
     use super::*;
@@ -889,5 +902,107 @@ mod tests {
             found[0].notes[1].message,
             "`art/00-02.png` takes it past the limit"
         );
+    }
+
+    /// Splits a PNG into its signature and chunks, each with its type.
+    fn chunks(png: &[u8]) -> Vec<(&[u8], &[u8])> {
+        let mut out = vec![(&b"sig"[..], &png[..8])];
+        let mut at = 8;
+        while at < png.len() {
+            let len = u32::from_be_bytes(png[at..at + 4].try_into().unwrap()) as usize;
+            out.push((&png[at + 4..at + 8], &png[at..at + 12 + len]));
+            at += 12 + len;
+        }
+        out
+    }
+
+    /// A PNG chunk of type `kind` holding `data`.
+    fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = (data.len() as u32).to_be_bytes().to_vec();
+        out.extend(kind);
+        out.extend(data);
+        out.extend(crc(&out[4..]).to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn a_frame_must_end_with_iend() {
+        let whole = frame();
+        let kinds: Vec<_> = chunks(&whole)
+            .iter()
+            .map(|(kind, _)| kind.to_vec())
+            .collect();
+        assert_eq!(kinds.last().unwrap(), b"IEND");
+        // The image data is all there; only `IEND` is missing.
+        let cut: Vec<u8> = chunks(&whole)
+            .into_iter()
+            .filter(|(kind, _)| *kind != b"IEND")
+            .flat_map(|(_, bytes)| bytes.to_vec())
+            .collect();
+        assert_eq!(cut.len(), whole.len() - 12);
+        assert_eq!(messages(cut), ["`art/00-00.png` is not a valid PNG file"]);
+        // So is a damaged `IEND`.
+        let mut bad = whole.clone();
+        let last = bad.len() - 1;
+        bad[last] ^= 0xFF;
+        assert_eq!(messages(bad), ["`art/00-00.png` is not a valid PNG file"]);
+    }
+
+    #[test]
+    fn unused_metadata_is_not_decompressed() {
+        // Compressed metadata that inflates to far more than the decoder's
+        // allocation limit.
+        let bomb = {
+            use std::io::Write;
+            let mut encoder =
+                flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+            encoder.write_all(&vec![0; 4 * DECODER_LIMIT]).unwrap();
+            encoder.finish().unwrap()
+        };
+        let mut iccp = b"profile\0\0".to_vec();
+        iccp.extend(&bomb);
+        let mut ztxt = b"Comment\0\0".to_vec();
+        ztxt.extend(&bomb);
+        let mut itxt = b"Comment\0\x01\0\0\0".to_vec();
+        itxt.extend(&bomb);
+        let brown = Cel {
+            width: 1,
+            height: 1,
+            pixels: vec![Some(6)],
+        };
+        let expected = Ok(encoded(&[&[brown]]));
+        let plain = rgba(&[&[BROWN, BROWN]]);
+        for (kind, data) in [(b"iCCP", &iccp), (b"zTXt", &ztxt), (b"iTXt", &itxt)] {
+            let mut png = plain.clone();
+            // After `IHDR`, before the image data.
+            png.splice(33..33, chunk(kind, data));
+            assert_eq!(
+                build_view(&[&[png]]),
+                expected,
+                "{}",
+                String::from_utf8_lossy(kind)
+            );
+        }
+    }
+
+    #[test]
+    fn many_colours_are_counted_quickly() {
+        // Every pixel pair a different colour outside the palette.
+        let rows: Vec<Vec<[u8; 4]>> = (0..168u32)
+            .map(|y| {
+                (0..160u32)
+                    .flat_map(|x| {
+                        let v = y * 160 + x + 1;
+                        [[1, (v >> 8) as u8, v as u8, 255]; 2]
+                    })
+                    .collect()
+            })
+            .collect();
+        let rows: Vec<&[[u8; 4]]> = rows.iter().map(Vec::as_slice).collect();
+        let found = errors(rgba(&rows));
+        let notes = &found[0].1;
+        assert_eq!(notes[0], "#010001 in 2 pixels, the first at x = 0, y = 0");
+        assert_eq!(notes[3], "#010004 in 2 pixels, the first at x = 6, y = 0");
+        assert_eq!(notes[4], format!("and {} other colours", 160 * 168 - 4));
     }
 }

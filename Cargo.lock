@@ -210,6 +210,7 @@ name = "questive"
 version = "0.2.0"
 dependencies = [
  "clap",
+ "flate2",
  "png",
  "unicode-width",
 ]
