@@ -785,6 +785,8 @@ view graham_view {
 
 **Diagnostics.** An error or warning about a frame is located at the `directory` string, or at `palette` where it concerns the mode, and names the frame's file. A problem with particular pixels gives the coordinates of the first such pixel in the PNG file and how many others the file has. `qvc --check` reads and validates every frame, as a build does.
 
+**Status.** `directory` and `palette = strict` are implemented. `palette = normalize` is reported as not supported yet until it is implemented.
+
 ### Decorative animated objects
 
 Accepted for M5.5 (#61), a small detour before M6 that brings forward part of M8: named objects other than `ego` can be shown, animated, at fixed places in a room. The tutorial uses them for the crab and the gulls of Gull Island. The animation supports what a chapter teaches; it is not the lesson.
