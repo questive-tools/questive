@@ -58,11 +58,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Build qvc
         run: cargo build --release --locked
-      - name: Compile the tutorial games
+      - name: Compile the tutorial games and examples
         run: |
           set -euo pipefail
-          for chapter in docs/tutorial/*/; do
+          # Chapters go in the artifact's root, and the standalone examples
+          # in its examples directory.
+          for chapter in docs/tutorial/*/ docs/examples/*/; do
             name=$(basename "$chapter")
+            case "$chapter" in
+              docs/examples/*) name="examples/$name" ;;
+            esac
             sources=("$chapter"*.qv)
             for src in "${sources[@]}"; do
               # One game per chapter goes in the chapter's directory; several

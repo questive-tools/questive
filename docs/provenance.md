@@ -64,6 +64,8 @@ The examples' pictures and frames are original works made for Questive and are M
 | `docs/examples/lighthouse-keeper/art/beach.agp` | `art/beach.py` in the same example, unchanged from tutorial chapter 4's | Written as AGI picture commands, without an editor |
 | `docs/examples/lighthouse-keeper/art/keeper/*.png`, `art/gull/*.png` | `art/frames.py` in the same example | Drawn as rows of letters and written as PNG frames, without an editor |
 
+The compiled examples are in the `examples` directory of CI's `tutorial-games` artifact.
+
 ## Not distributed
 
 The Sierra interpreters and games used to test AGI output (for example the GOG release of *Space Quest II* and the Steam release of *Gold Rush!*) are not part of Questive. They, and files copied from them, must not be committed or redistributed; see [the AGI backend research](research/agi-backend.md).
