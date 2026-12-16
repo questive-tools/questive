@@ -61,9 +61,9 @@ use super::logic::{Cond, Instr};
 use super::lower::{FORMAT_STRINGS, Messages, Piece, check_text, encode, escape, item_room};
 
 /// The variables Questive may use: all but v0 to v26, which the
-/// interpreter uses, a margin above them, and v200 to v205, which the
+/// interpreter uses, a margin above them, and v200 to v206, which the
 /// backend uses.
-const VARS: &[RangeInclusive<u8>] = &[32..=199, 206..=255];
+const VARS: &[RangeInclusive<u8>] = &[32..=199, 207..=255];
 
 /// The flags Questive may use: all but f0 to f16, which the interpreter
 /// uses, a margin above them, and f200 to f202, which the backend uses.
@@ -73,6 +73,15 @@ const FLAGS: &[RangeInclusive<u8>] = &[32..=199, 203..=255];
 /// is being prepared, and then the one on the screen. It is saved with the
 /// game, like every variable.
 pub const PICTURE_VAR: u8 = 200;
+
+/// The number of the view `ego` has, in a game that changes it with
+/// `ego.set_view`: set to `ego`'s declared view when a game starts or
+/// restarts, and used to load and set it on entering each room. It is
+/// saved with the game, like every variable.
+pub const EGO_VIEW_VAR: u8 = 206;
+
+/// The animated object showing `ego`.
+pub const EGO: u8 = 0;
 
 /// The message shown when a program divides by zero.
 pub const DIVISION_BY_ZERO: &str = "Questive runtime error: division by zero.";
@@ -404,6 +413,8 @@ pub struct Code<'a> {
     shown: BTreeSet<usize>,
     /// The number of each of the game's pictures that is used.
     pictures: &'a [Option<u8>],
+    /// The number of each of the game's views that is used.
+    views: &'a [Option<u8>],
     /// The logic number of each of the game's rooms.
     rooms: &'a [u8],
     /// The animated objects showing the game's objects.
@@ -447,6 +458,7 @@ impl<'a> Code<'a> {
             locals,
             shown: BTreeSet::new(),
             pictures: &[],
+            views: &[],
             rooms: &[],
             animated: &NO_ANIMATED,
             drawing: false,
@@ -460,6 +472,12 @@ impl<'a> Code<'a> {
     /// Gives the numbers of the game's pictures, for picture assignments.
     pub fn with_pictures(mut self, pictures: &'a [Option<u8>]) -> Self {
         self.pictures = pictures;
+        self
+    }
+
+    /// Gives the numbers of the game's views, for `ego.set_view`.
+    pub fn with_views(mut self, views: &'a [Option<u8>]) -> Self {
+        self.views = views;
         self
     }
 
@@ -714,8 +732,16 @@ impl<'a> Code<'a> {
             } => self.statement(|code, out| code.if_chain(branches, otherwise, out), out),
             Stmt::Block { body } => self.stmts(body, out),
             Stmt::Declare { local, value } => self.declare(*local, value, out),
-            // Reported by `lower`, which does not generate code for it yet.
-            Stmt::SetView { .. } => {}
+            // `ego` is given the view from now on. Outside `on draw` it is
+            // shown at once; `on draw` runs before `ego` is set up for the
+            // room, which then uses the view chosen.
+            Stmt::SetView { view, .. } => {
+                let number = self.views[*view].expect("a view `ego` is given is used");
+                out.push(Instr::AssignN(EGO_VIEW_VAR, number));
+                if !self.drawing {
+                    out.extend([Instr::LoadView(number), Instr::SetView(EGO, number)]);
+                }
+            }
             Stmt::Show { object, x, y, .. } => {
                 // `position` needs the object not to be drawn, and `erase`
                 // and `draw` leave its cel alone, so it keeps its phase.
@@ -1907,8 +1933,8 @@ mod tests {
             ranges.iter().flat_map(|r| r.clone()).collect()
         };
         let vars = all(VARS);
-        assert!(vars.iter().all(|&v| v > 26 && !(200..=205).contains(&v)));
-        assert_eq!(vars.len(), 218);
+        assert!(vars.iter().all(|&v| v > 26 && !(200..=206).contains(&v)));
+        assert_eq!(vars.len(), 217);
         let flags = all(FLAGS);
         assert!(flags.iter().all(|&f| f > 16 && !(200..=202).contains(&f)));
         assert_eq!(flags.len(), 221);
@@ -1916,7 +1942,7 @@ mod tests {
 
     #[test]
     fn out_of_storage() {
-        let vars: String = (0..219)
+        let vars: String = (0..218)
             .map(|i| format!("var $v{i} = {};", i % 256))
             .collect();
         let errors = lower(&vars, "").unwrap_err();
@@ -1927,7 +1953,7 @@ mod tests {
         );
         assert_eq!(
             errors[0].notes[0].message,
-            "Questive can use 218 of AGI's 256 variables, for the global bindings, the \
+            "Questive can use 217 of AGI's 256 variables, for the global bindings, the \
              bindings of every area, the bindings of one room, the live bindings of a \
              handler and the values an expression works out on the way"
         );
@@ -1936,7 +1962,7 @@ mod tests {
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].message, "not enough AGI flags for this boolean");
         // The room's bindings count too.
-        let globals: String = (0..218).map(|i| format!("var $v{i} = 1;")).collect();
+        let globals: String = (0..217).map(|i| format!("var $v{i} = 1;")).collect();
         let errors = lower(&globals, "var $r = 1;").unwrap_err();
         assert_eq!(
             errors[0].message,

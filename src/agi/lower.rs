@@ -114,7 +114,7 @@ use crate::game::{
 };
 use crate::source::Span;
 
-use super::code::{self, Code, PICTURE_VAR};
+use super::code::{self, Code, EGO, EGO_VIEW_VAR, PICTURE_VAR};
 use super::logic::{self, Cond, Instr};
 use super::{v2, view};
 
@@ -158,8 +158,6 @@ const LAST_DIR_VAR: u8 = 205;
 const STILL_FLAG: u8 = 202;
 /// The cel of each loop that shows `ego` standing.
 const STANDING_CEL: u8 = 0;
-/// The animated object showing `ego`.
-const EGO: u8 = 0;
 /// The keys of the interpreter's standard interfaces, as Sierra's games
 /// bind them, each with the controller it sets and the command run when
 /// it is set. Each key has no ASCII code, and is given by its scan code.
@@ -454,7 +452,7 @@ const LIMITS: fold::Limits = fold::Limits {
 /// each of `game.views`, or `None` for an invalid one, whose error has been
 /// reported. Checks that depend on an invalid view are skipped.
 pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, Vec<Diagnostic>> {
-    let mut diagnostics = unsupported(game);
+    let mut diagnostics = Vec::new();
     let used_views: Vec<&crate::game::Resource> =
         game.views.iter().filter(|view| view.used).collect();
     if let Some(extra) = used_views.get(MAX_VIEWS) {
@@ -604,6 +602,12 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     if game.ego_view.is_some() {
         new_game.push(Instr::Set(PLACE_EGO_FLAG));
     }
+    // A game that changes `ego`'s view keeps it in a variable, which starts
+    // as the declared view, as restarting does.
+    let ego_given = ego.is_some() && !game.ego_views.is_empty();
+    if let (true, Some((view, _, _))) = (ego_given, ego) {
+        new_game.push(Instr::AssignN(EGO_VIEW_VAR, view));
+    }
     // Every object's declared position, which restarting also restores.
     for (object, placed) in game.managed.iter().zip(&animated.placed) {
         // A position out of range has been reported.
@@ -658,6 +662,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         let mut code = Code::new(&storage, None, &mut main_messages, &mut diagnostics)
             .for_commands()
             .with_rooms(&room_numbers)
+            .with_views(&view_numbers)
             .with_animated(&animated);
         main.push(command_block(
             game,
@@ -794,6 +799,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         let shown = {
             let mut code = Code::new(&storage, Some(index), &mut messages, &mut diagnostics)
                 .with_pictures(&numbers)
+                .with_views(&view_numbers)
                 .with_rooms(&room_numbers)
                 .with_animated(&animated);
             // Each area the room is in is newly entered unless the previous
@@ -878,10 +884,20 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             ]);
         }
         if let Some((view, x, y)) = ego {
+            // The view `ego` has, which may have been changed, or chosen by
+            // `on draw`.
+            let (load, set) = if ego_given {
+                (
+                    Instr::LoadViewV(EGO_VIEW_VAR),
+                    Instr::SetViewV(EGO, EGO_VIEW_VAR),
+                )
+            } else {
+                (Instr::LoadView(view), Instr::SetView(EGO, view))
+            };
             on_enter.extend([
                 Instr::AnimateObj(EGO),
-                Instr::LoadView(view),
-                Instr::SetView(EGO, view),
+                load,
+                set,
                 Instr::If(
                     Cond::IsSet(PLACE_EGO_FLAG),
                     vec![Instr::Reset(PLACE_EGO_FLAG), Instr::Position(EGO, x, y)],
@@ -935,7 +951,35 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         // the room's logic, its first picture, the views it loads, every
         // picture change its entry code can make, and those of the exit
         // handlers that run before the `new.room` that leaves it.
-        let mut view_set: BTreeSet<u8> = ego.iter().map(|&(view, _, _)| view).collect();
+        // In a game that changes `ego`'s view, the views `ego` may be given
+        // during the visit: by the room's handlers, its areas', which
+        // include the `on exit` handlers that run before it is left, and
+        // the objects', which run in any room.
+        let mut view_set: BTreeSet<u8> = BTreeSet::new();
+        let mut entry_view = 0;
+        if ego_given {
+            let mut given = BTreeSet::new();
+            let handlers = [&folded_room.on_draw, &folded_room.on_enter]
+                .into_iter()
+                .map(Vec::as_slice)
+                .chain(chain.iter().flat_map(|&area| {
+                    [
+                        folded.areas[area].on_enter.as_slice(),
+                        folded.areas[area].on_exit.as_slice(),
+                    ]
+                }))
+                .chain(live_handlers(game, &folded));
+            for stmts in handlers {
+                given_views(stmts, &mut given);
+            }
+            view_set.extend(
+                given
+                    .iter()
+                    .map(|&view| view_numbers[view].expect("a view `ego` is given is used")),
+            );
+        } else {
+            view_set.extend(ego.iter().map(|&(view, _, _)| view));
+        }
         view_set.extend(shown.iter().map(|&object| {
             view_numbers[game.objects[object].view].expect("an object's view is used")
         }));
@@ -967,31 +1011,61 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             })
             .max()
             .unwrap_or(0);
-        let entries =
-            1 + if picture.is_some() {
+        // The view `ego` enters with may be any it can have: it is one more
+        // entry, unless they are all counted already.
+        if ego_given {
+            let all_counted = ego
+                .iter()
+                .map(|&(view, _, _)| view)
+                .all(|view| view_set.contains(&view))
+                && game.ego_views.iter().all(|&(view, _)| {
+                    view_set.contains(&view_numbers[view].expect("a view `ego` is given is used"))
+                });
+            if !all_counted {
+                entry_view = 1;
+            }
+        }
+        let entries = entry_view
+            + 1
+            + if picture.is_some() {
                 PICTURE_ENTRIES
             } else {
                 0
-            } + view_set.len()
-                + PICTURE_ENTRIES * (entering + leaving);
+            }
+            + view_set.len()
+            + PICTURE_ENTRIES * (entering + leaving);
         if entries > SCRIPT_SIZE {
-            diagnostics.push(
-                Diagnostic::error(format!(
+            let changes = entering + leaving;
+            let message = if changes > 0 {
+                format!(
                     "room `{}` may change its picture too many times for AGI",
                     room.name
-                ))
-                .with_span(room.span)
-                .with_note(format!(
-                    "the interpreter records every logic, view and picture a room loads, and \
-                     every picture it draws or discards, in a buffer of {SCRIPT_SIZE} entries, \
-                     and stops the game when it is full"
-                ))
-                .with_note(format!(
-                    "a visit to this room may record {entries}: {PICTURE_ENTRIES} for each of \
-                     the {} picture changes its handlers and its areas' handlers can make, \
-                     and the rest for its logic, its first picture and its views",
-                    entering + leaving
-                )),
+                )
+            } else {
+                format!("room `{}` may load too many views for AGI", room.name)
+            };
+            let views = if ego_given {
+                format!(
+                    "{} for the views it may load, including those `ego` may be given",
+                    view_set.len() + entry_view
+                )
+            } else {
+                format!("{} for its views", view_set.len())
+            };
+            diagnostics.push(
+                Diagnostic::error(message)
+                    .with_span(room.span)
+                    .with_note(format!(
+                        "the interpreter records every logic, view and picture a room loads, and \
+                         every picture it draws or discards, in a buffer of {SCRIPT_SIZE} \
+                         entries, and stops the game when it is full"
+                    ))
+                    .with_note(format!(
+                        "a visit to this room may record {entries}: {PICTURE_ENTRIES} for each of \
+                         the {changes} picture changes its handlers and its areas' handlers can \
+                         make, and the rest for its logic, its first picture and its views: \
+                         {views}"
+                    )),
             );
         }
 
@@ -1224,67 +1298,33 @@ fn live_handlers<'a>(game: &'a Game, folded: &'a fold::Folded) -> impl Iterator<
         .map(Vec::as_slice)
 }
 
-/// Reports each `ego.set_view` in the game once, in source order, as not
-/// supported yet, including those in branches that can never run and in
-/// area handlers that several rooms run.
-fn unsupported(game: &Game) -> Vec<Diagnostic> {
-    fn calls(stmts: &[Stmt], found: &mut Vec<Span>) {
-        for stmt in stmts {
-            match stmt {
-                Stmt::SetView { span, .. } => found.push(*span),
-                Stmt::If {
-                    branches,
-                    otherwise,
-                } => {
-                    for branch in branches {
-                        calls(&branch.body, found);
-                    }
-                    calls(otherwise, found);
-                }
-                Stmt::Block { body } => calls(body, found),
-                Stmt::Print { .. }
-                | Stmt::Quit { .. }
-                | Stmt::Picture { .. }
-                | Stmt::Assign { .. }
-                | Stmt::Declare { .. }
-                | Stmt::Show { .. }
-                | Stmt::Default { .. }
-                | Stmt::Move { .. } => {}
+/// Adds the views every `ego.set_view` in `stmts` gives `ego` to `found`.
+fn given_views(stmts: &[Stmt], found: &mut BTreeSet<usize>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::SetView { view, .. } => {
+                found.insert(*view);
             }
+            Stmt::If {
+                branches,
+                otherwise,
+            } => {
+                for branch in branches {
+                    given_views(&branch.body, found);
+                }
+                given_views(otherwise, found);
+            }
+            Stmt::Block { body } => given_views(body, found),
+            Stmt::Print { .. }
+            | Stmt::Quit { .. }
+            | Stmt::Picture { .. }
+            | Stmt::Assign { .. }
+            | Stmt::Declare { .. }
+            | Stmt::Show { .. }
+            | Stmt::Default { .. }
+            | Stmt::Move { .. } => {}
         }
     }
-    let handlers = game
-        .rooms
-        .iter()
-        .flat_map(|room| [&room.on_draw, &room.on_enter])
-        .chain(
-            game.areas
-                .iter()
-                .flat_map(|area| [&area.on_enter, &area.on_exit]),
-        )
-        .chain(
-            game.managed
-                .iter()
-                .flat_map(|object| [&object.on_take, &object.on_drop])
-                .flatten(),
-        );
-    let mut found = Vec::new();
-    for stmts in handlers {
-        calls(stmts, &mut found);
-    }
-    found.sort_by_key(|span| span.start);
-    found.dedup();
-    found
-        .into_iter()
-        .map(|span| {
-            Diagnostic::error("`ego.set_view` is not supported on AGI yet")
-                .with_span(span)
-                .with_note(
-                    "the statement is checked, but the AGI backend cannot change `ego`'s view as \
-                     the game runs yet",
-                )
-        })
-        .collect()
 }
 
 /// Calls `found` with the object and room of every move to a room in
@@ -3614,7 +3654,7 @@ mod tests {
         // one that only organizes rooms or holds known `let` bindings,
         // needs no test of the previous room, and so no temporary: the room
         // can use every variable.
-        let vars: String = (0..218).map(|i| format!("var $v{i} = {i};")).collect();
+        let vars: String = (0..217).map(|i| format!("var $v{i} = {i};")).collect();
         let text = format!(
             "object ego {{ location = r; }}\n\
              area org {{ let $k = 5; on exit {{}} \
@@ -3771,23 +3811,6 @@ mod tests {
              interpreter shows as `ego` walks right, are from 3 to 4 pixels wide"
         );
         assert_eq!(at(found[1].notes[1].span), Some("wide"));
-
-        // Generating the game reports that the AGI backend cannot change
-        // `ego`'s view yet, at each call.
-        let errors = lowered(&game).unwrap_err();
-        let messages: Vec<_> = errors
-            .iter()
-            .map(|e| (e.message.as_str(), at(e.span)))
-            .collect();
-        let error = "`ego.set_view` is not supported on AGI yet";
-        assert_eq!(
-            messages,
-            [
-                (error, Some("ego.set_view(wide)")),
-                (error, Some("ego.set_view(e)")),
-                (error, Some("ego.set_view(wide)")),
-            ]
-        );
     }
 
     /// Checks `text`, whose views are all `DOT` but for those in `files`,
@@ -3809,28 +3832,6 @@ mod tests {
     }
 
     #[test]
-    fn set_view_is_reported_once_wherever_it_is() {
-        // In a branch that can never run, and in an area's handler, which
-        // both of the area's rooms run.
-        let text = "object ego { location = a; view = e; x = 80; y = 140; }\n\
-                    view e { file = \"e.agv\"; } view w { file = \"w.agv\"; }\n\
-                    area land { on enter { ego.set_view(w); } room a { east = b; } \
-                    room b { west = a; } }\n\
-                    room c { on enter { if false { ego.set_view(e); } } }";
-        let (game, views) = checked_game(text, &[]);
-        let errors = lower(&game, &views).unwrap_err();
-        let at: Vec<_> = errors
-            .iter()
-            .map(|e| {
-                let span = e.span.unwrap();
-                (e.message.as_str(), &text[span.start..span.end])
-            })
-            .collect();
-        let error = "`ego.set_view` is not supported on AGI yet";
-        assert_eq!(at, [(error, "ego.set_view(w)"), (error, "ego.set_view(e)")]);
-    }
-
-    #[test]
     fn a_game_can_use_at_most_256_views() {
         let game_of = |count: usize| {
             let mut text =
@@ -3843,18 +3844,16 @@ mod tests {
             text += &format!("room r {{ on enter {{ {calls} }} }}");
             text
         };
-        let messages = |count: usize| -> Vec<String> {
-            let text = game_of(count);
-            let (game, views) = checked_game(&text, &[]);
-            lower(&game, &views)
-                .unwrap_err()
-                .into_iter()
-                .map(|e| e.message)
-                .filter(|m| !m.starts_with("`ego.set_view`"))
-                .collect()
-        };
-        // 256 views are numbered, and only `set_view` is reported.
-        assert!(messages(256).is_empty());
+        // 256 views are numbered. Loading them all in one room is too much
+        // for its script buffer, which is reported, but the views fit.
+        let text = game_of(256);
+        let (game, views) = checked_game(&text, &[]);
+        let messages: Vec<String> = lower(&game, &views)
+            .unwrap_err()
+            .into_iter()
+            .map(|e| e.message)
+            .collect();
+        assert_eq!(messages, ["room `r` may load too many views for AGI"]);
         // The 257th is an error at its path, not a panic.
         let text = game_of(257);
         let (game, views) = checked_game(&text, &[]);
@@ -3923,6 +3922,131 @@ mod tests {
         );
         // Each uneven view also has its own walking warning.
         assert_eq!(found.len(), 4);
+    }
+
+    /// A game whose `ego` is given views: `keeper`, its own, is view 0,
+    /// `diver` view 1 and `gull` view 2. `ego` starts in `r`, is given
+    /// `diver` on entering `s`, east of `r`, and `gull` by `t`'s `on draw`,
+    /// east of `s`.
+    const GIVEN: &str = "object ego { location = r; view = keeper; x = 80; y = 140; }\n\
+        view keeper { file = \"v.agv\"; } view diver { file = \"v.agv\"; }\n\
+        view gull { file = \"v.agv\"; }\n\
+        room r { east = s; }\n\
+        room s { west = r; east = t; on enter { ego.set_view(diver); } }\n\
+        room t { west = s; on draw { ego.set_view(gull); } }";
+
+    #[test]
+    fn set_view_code() {
+        let resources = compile(GIVEN, &[("v.agv", DOT.to_vec())]).unwrap();
+        // A new game starts `ego` with its own view.
+        let (main, _) = decode(&resources.logics[0]);
+        assert!(contains(
+            &main,
+            &[Instr::Set(PLACE_EGO_FLAG), Instr::AssignN(EGO_VIEW_VAR, 0)]
+        ));
+        // Every room loads and sets the view `ego` has.
+        let entry = [
+            Instr::AnimateObj(EGO),
+            Instr::LoadViewV(EGO_VIEW_VAR),
+            Instr::SetViewV(EGO, EGO_VIEW_VAR),
+        ];
+        for logic in &resources.logics[1..] {
+            assert!(contains(&decode(logic).0, &entry));
+        }
+        // Outside `on draw`, the view is shown at once.
+        let (s, _) = decode(&resources.logics[2]);
+        assert!(contains(
+            &s,
+            &[
+                Instr::AssignN(EGO_VIEW_VAR, 1),
+                Instr::LoadView(1),
+                Instr::SetView(EGO, 1)
+            ]
+        ));
+        // In `on draw`, it is only chosen, before `ego` is set up.
+        let (t, _) = decode(&resources.logics[3]);
+        assert!(contains(
+            &t,
+            &[Instr::AssignN(EGO_VIEW_VAR, 2), Instr::LoadPic(PICTURE_VAR)]
+        ));
+        assert!(!contains(&t, &[Instr::LoadView(2)]));
+        assert!(!contains(&t, &[Instr::SetView(EGO, 2)]));
+    }
+
+    #[test]
+    fn ego_keeps_the_view_it_is_given() {
+        use super::super::sim::Machine;
+        let resources = compile(GIVEN, &[("v.agv", DOT.to_vec())]).unwrap();
+        let mut game = Machine::new(resources.logics);
+        game.settle();
+        let view = |game: &Machine| (game.room(), game.objects[0].view);
+        assert_eq!(view(&game), (1, Some(0)));
+        // Entering `s` gives `ego` the diver's view, which it keeps on
+        // going back to `r`.
+        game.walk(2);
+        assert_eq!(view(&game), (2, Some(1)));
+        game.walk(4);
+        assert_eq!(view(&game), (1, Some(1)));
+        // It is saved with the game; restarting gives `ego` its own view
+        // again, and restoring the diver's.
+        let saved = game.save();
+        game.restart();
+        assert_eq!(view(&game), (1, Some(0)));
+        game.restore(&saved);
+        assert_eq!(view(&game), (1, Some(1)));
+        assert_eq!(game.vars[usize::from(EGO_VIEW_VAR)], 1);
+        // `t`'s `on draw` chooses the gull's view, which `ego` enters with.
+        game.walk(2);
+        game.walk(2);
+        assert_eq!(view(&game), (3, Some(2)));
+        game.walk(4);
+        assert_eq!(view(&game), (2, Some(1)));
+    }
+
+    #[test]
+    fn views_ego_is_given_fill_the_script_buffer() {
+        // A room with no picture records its logic and the black picture,
+        // 4 entries. Giving `ego` 46 views, its own among them, fills the
+        // other 46 of the script buffer's 50: `ego` enters with one of
+        // them, so it adds nothing. One more view `ego` can have, given
+        // anywhere else, could be the one it enters with: 51.
+        let calls: String = (0..46).map(|n| format!("ego.set_view(v{n}); ")).collect();
+        let game = |elsewhere: &str| {
+            let mut text =
+                String::from("object ego { location = r; view = v0; x = 80; y = 140; }\n");
+            for n in 0..47 {
+                text += &format!("view v{n} {{ file = \"v.agv\"; }}\n");
+            }
+            text + &format!("room r {{ east = s; on enter {{ {calls} }} }}\n{elsewhere}")
+        };
+        let files = [("v.agv", DOT.to_vec())];
+        let resources = compile(&game("room s { west = r; }"), &files).unwrap();
+        let mut machine = super::super::sim::Machine::new(resources.logics);
+        machine.settle();
+        assert_eq!(machine.most_script, SCRIPT_SIZE);
+        // Given in another room, or by an object's handler, which counts in
+        // every room.
+        for elsewhere in [
+            "room s { west = r; on enter { ego.set_view(v46); } }",
+            "room s { west = r; }\n\
+             object shell { name = \"a shell\"; words = \"shell\"; location = s;\n\
+                 on take { ego.set_view(v46); } }",
+        ] {
+            let errors = compile(&game(elsewhere), &files).unwrap_err();
+            let messages: Vec<_> = errors.iter().map(|e| e.message.as_str()).collect();
+            assert_eq!(
+                messages,
+                ["room `r` may load too many views for AGI"],
+                "{elsewhere}"
+            );
+            assert_eq!(
+                errors[0].notes[1].message,
+                "a visit to this room may record 51: 3 for each of the 0 picture changes its \
+                 handlers and its areas' handlers can make, and the rest for its logic, its \
+                 first picture and its views: 47 for the views it may load, including those \
+                 `ego` may be given"
+            );
+        }
     }
 
     #[test]
@@ -4508,13 +4632,13 @@ mod tests {
     #[test]
     fn object_handlers_use_storage_after_every_room() {
         // A handler's locals come after the bindings of the room with the
-        // most, wherever the player is: 218 variables are free in all.
+        // most, wherever the player is: 217 variables are free in all.
         let ints =
             |count: usize| -> String { (0..count).map(|i| format!("var $v{i} = 1;")).collect() };
         let handler = "on take { var $k = 2; default(); }";
-        assert!(compile(&handler_game(&ints(217), handler), &[]).is_ok());
-        assert!(compile(&handler_game(&ints(218), ""), &[]).is_ok());
-        let errors = compile(&handler_game(&ints(218), handler), &[]).unwrap_err();
+        assert!(compile(&handler_game(&ints(216), handler), &[]).is_ok());
+        assert!(compile(&handler_game(&ints(217), ""), &[]).is_ok());
+        let errors = compile(&handler_game(&ints(217), handler), &[]).unwrap_err();
         let messages: Vec<_> = errors.iter().map(|error| error.message.as_str()).collect();
         assert_eq!(messages, ["not enough AGI variables for this integer"]);
         // With more than one `default()`, a flag records that one has run:
