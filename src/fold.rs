@@ -257,7 +257,10 @@ impl Folder {
                     span: text.span,
                 },
             },
-            Stmt::Quit { .. } | Stmt::Picture { .. } | Stmt::Default { .. } => stmt.clone(),
+            Stmt::Quit { .. }
+            | Stmt::Picture { .. }
+            | Stmt::Default { .. }
+            | Stmt::SetView { .. } => stmt.clone(),
             Stmt::Move {
                 object,
                 to,
@@ -364,7 +367,8 @@ impl Folder {
                 | Stmt::Quit { .. }
                 | Stmt::Picture { .. }
                 | Stmt::Default { .. }
-                | Stmt::Move { .. } => {}
+                | Stmt::Move { .. }
+                | Stmt::SetView { .. } => {}
             }
         }
     }

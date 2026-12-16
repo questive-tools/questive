@@ -714,6 +714,8 @@ impl<'a> Code<'a> {
             } => self.statement(|code, out| code.if_chain(branches, otherwise, out), out),
             Stmt::Block { body } => self.stmts(body, out),
             Stmt::Declare { local, value } => self.declare(*local, value, out),
+            // Reported by `lower`, which does not generate code for it yet.
+            Stmt::SetView { .. } => {}
             Stmt::Show { object, x, y, .. } => {
                 // `position` needs the object not to be drawn, and `erase`
                 // and `draw` leave its cel alone, so it keeps its phase.
@@ -1075,7 +1077,8 @@ impl<'a> Code<'a> {
                 | Stmt::Show { .. }
                 | Stmt::Picture { .. }
                 | Stmt::Default { .. }
-                | Stmt::Move { .. } => {}
+                | Stmt::Move { .. }
+                | Stmt::SetView { .. } => {}
             }
         }
     }
