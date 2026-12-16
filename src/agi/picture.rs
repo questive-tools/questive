@@ -433,6 +433,7 @@ mod tests {
             path: "p.agp".to_string(),
             path_span: Span::new(10, 17),
             data: data.to_vec(),
+            frames: None,
             used: true,
         }
     }

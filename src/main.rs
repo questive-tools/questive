@@ -50,7 +50,10 @@ fn main() -> ExitCode {
         Ok(bytes) => bytes,
         Err(error) => return cannot_read(error),
     };
-    let mut read = questive::read_bounded(questive::agi::MAX_RESOURCE_LEN);
+    // Resource files are read up to just past the largest the AGI target
+    // accepts, which is a PNG frame's limit.
+    let limit = questive::agi::MAX_RESOURCE_LEN.max(questive::agi::view::frames::MAX_FRAME_LEN);
+    let mut read = questive::read_bounded(limit);
     let (files, report) = std::thread::scope(|scope| {
         let compiler = std::thread::Builder::new()
             .stack_size(STACK_SIZE)

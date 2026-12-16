@@ -269,11 +269,31 @@ pub struct Resource {
     /// The string literal giving the path, including its quotes. Problems
     /// with the file's contents are reported here.
     pub path_span: Span,
-    /// The file's contents.
+    /// The file's contents. For a view built from frames, empty until the
+    /// target encodes it.
     pub data: Vec<u8>,
+    /// For a view declared with `directory`, its frames, which the target
+    /// reads and encodes; `path` is then the directory.
+    pub frames: Option<Frames>,
     /// Whether anything refers to the resource. An unused resource is
     /// still validated, but not packaged.
     pub used: bool,
+}
+
+/// The frames of a view declared with `directory`: one image file per cel,
+/// in the directory `path`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frames {
+    /// The file names of each loop's cels, in loop and cel order.
+    pub loops: Vec<Vec<String>>,
+}
+
+impl Frames {
+    /// The path of a frame file, `name`, in the directory `dir`, as written
+    /// in the source, which may end with `/`.
+    pub fn path(dir: &str, name: &str) -> String {
+        format!("{}/{name}", dir.strip_suffix('/').unwrap_or(dir))
+    }
 }
 
 /// Text to display, from a string literal: written text and the values of
