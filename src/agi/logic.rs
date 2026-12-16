@@ -62,6 +62,8 @@ pub enum Instr {
     DiscardPic(u8),
     /// `load.view(N)`: loads view N.
     LoadView(u8),
+    /// `load.view.v(vN)`: loads the view numbered by variable N.
+    LoadViewV(u8),
     /// `animate.obj(oN)`: adds object N to the objects the interpreter
     /// animates.
     AnimateObj(u8),
@@ -79,6 +81,9 @@ pub enum Instr {
     PositionV(u8, u8, u8),
     /// `set.view(oN, V)`: shows object N with view V, which must be loaded.
     SetView(u8, u8),
+    /// `set.view.v(oN, vV)`: shows object N with the view numbered by
+    /// variable V, which must be loaded.
+    SetViewV(u8, u8),
     /// `get.posn(oN, vX, vY)`: stores object N's position in variables X
     /// and Y.
     GetPosn(u8, u8, u8),
@@ -199,11 +204,13 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
             Instr::ShowPic => out.push(0x1A),
             Instr::DiscardPic(var) => out.extend([0x1B, *var]),
             Instr::LoadView(view) => out.extend([0x1E, *view]),
+            Instr::LoadViewV(var) => out.extend([0x1F, *var]),
             Instr::AnimateObj(object) => out.extend([0x21, *object]),
             Instr::Draw(object) => out.extend([0x23, *object]),
             Instr::Position(object, x, y) => out.extend([0x25, *object, *x, *y]),
             Instr::PositionV(object, x, y) => out.extend([0x26, *object, *x, *y]),
             Instr::SetView(object, view) => out.extend([0x29, *object, *view]),
+            Instr::SetViewV(object, var) => out.extend([0x2A, *object, *var]),
             Instr::GetPosn(object, x, y) => out.extend([0x27, *object, *x, *y]),
             Instr::SetCel(object, cel) => out.extend([0x2F, *object, *cel]),
             Instr::StopCycling(object) => out.extend([0x46, *object]),
