@@ -726,7 +726,7 @@ object ego {
 **Declarations.**
 
 - `picture NAME { ... }` and `view NAME { ... }` are top-level declarations, like `room` and `object`. Declaring them inside other declarations, or in areas, is not supported yet.
-- The block takes exactly one property, `file`, whose value is a string literal. A missing `file`, a repeated property or any other property is a source-located error.
+- A picture block takes exactly one property, `file`, whose value is a string literal. A missing `file`, a repeated property or any other property is a source-located error. A view block takes `file` in the same way, or instead `directory` and optionally `palette`, to build the view from PNG frames (see [Views from directories of PNG frames](#views-from-directories-of-png-frames)); any other property is an error.
 - Each declaration is one resource. Declaring the same file under two names gives two resources.
 - Resource names follow the naming conventions (`snake_case`) and share one namespace with the other named world declarations: areas, rooms, objects and classes. Using one name for two different kinds of declaration is an error, so `room beach` and `picture beach` cannot both exist, and neither can `picture beach` and `view beach`.
 - Pictures and views are not open declarations. Declaring the same picture or view name twice is an error. Repeating the name of a room, object, area or class is governed by the [open declaration rules](#open-named-declarations).
