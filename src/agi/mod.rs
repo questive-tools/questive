@@ -123,10 +123,9 @@ pub fn compile_v2(
                 let Some(frames) = view.frames.take() else {
                     continue;
                 };
-                match view::frames::build(view, &frames, files) {
-                    Ok(data) => view.data = data,
-                    Err(errors) => diagnostics.extend(errors),
-                }
+                let (data, found) = view::frames::build(view, &frames, files);
+                view.data = data.unwrap_or_default();
+                diagnostics.extend(found);
                 view.frames = Some(frames);
             }
             game
@@ -150,7 +149,8 @@ pub fn compile_v2(
         })
         .collect();
     let resources = match lower::lower(game, &views) {
-        Ok(resources) if diagnostics.is_empty() => Some(resources),
+        // Normalized frames give warnings, which do not stop the game.
+        Ok(resources) if !diagnostics.iter().any(Diagnostic::is_error) => Some(resources),
         Ok(_) => None,
         Err(errors) => {
             diagnostics.extend(errors);

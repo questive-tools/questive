@@ -22,7 +22,7 @@ use crate::ast::{
 use crate::diagnostic::Diagnostic;
 use crate::game::{
     self, Area, Branch, Coordinate, Direction, Exit, Frames, Game, Location, Managed, Object,
-    Position, Resource, Room, Segment, Stmt, Text, Type, Word,
+    Palette, Position, Resource, Room, Segment, Stmt, Text, Type, Word,
 };
 use crate::source::Span;
 use scope::Scope;
@@ -1668,9 +1668,9 @@ fn resource(
                 .with_note("it says how the colours of a directory's frames are checked"),
         );
     }
-    if let Some(palette) = palette {
-        palette_mode(palette, diagnostics);
-    }
+    let mode = palette.map_or(Some(Palette::Strict), |palette| {
+        palette_mode(palette, diagnostics)
+    });
     let (property, listing) = match (file, directory) {
         (Some(file), Some(directory)) => {
             diagnostics.push(
@@ -1724,7 +1724,12 @@ fn resource(
     }
     if listing {
         match files.list(*span, value) {
-            Ok(entries) => resource.frames = frames(value, *span, entries, diagnostics),
+            Ok(entries) => {
+                let found = frames(value, *span, entries, diagnostics);
+                resource.frames = found
+                    .zip(mode)
+                    .map(|(loops, palette)| Frames { loops, palette });
+            }
             Err(error) => diagnostics.push(
                 Diagnostic::error(format!("cannot read the directory `{value}`"))
                     .with_span(*span)
@@ -1746,20 +1751,19 @@ fn resource(
     resource
 }
 
-/// Checks a view's `palette` mode. Only `strict` is supported so far.
-fn palette_mode(palette: &Property, diagnostics: &mut Vec<Diagnostic>) {
-    let error = match &palette.value {
-        Expr::Name(name) if name.name == "strict" => return,
-        Expr::Name(name) if name.name == "normalize" => {
-            Diagnostic::error("`palette = normalize` is not supported yet")
-                .with_span(name.span)
-                .with_note("use `palette = strict`, the default, and only the target's colours")
-        }
+/// Checks a view's `palette` mode.
+fn palette_mode(palette: &Property, diagnostics: &mut Vec<Diagnostic>) -> Option<Palette> {
+    match &palette.value {
+        Expr::Name(name) if name.name == "strict" => Some(Palette::Strict),
+        Expr::Name(name) if name.name == "normalize" => Some(Palette::Normalize),
         value => {
-            Diagnostic::error("`palette` must be `strict` or `normalize`").with_span(value.span())
+            diagnostics.push(
+                Diagnostic::error("`palette` must be `strict` or `normalize`")
+                    .with_span(value.span()),
+            );
+            None
         }
-    };
-    diagnostics.push(error);
+    }
 }
 
 const FRAME_NAMES_NOTE: &str = "frames are named `LL-CC.png`, with a two-digit loop and a \
@@ -1767,13 +1771,14 @@ const FRAME_NAMES_NOTE: &str = "frames are named `LL-CC.png`, with a two-digit l
 
 /// Finds the frames in the entries of the directory `dir`, whose string
 /// literal is at `span`, and checks their names, types and numbering. The
-/// frames are `None` if there is a problem, which has been reported.
+/// frames, the file names of each loop's cels, are `None` if there is a
+/// problem, which has been reported.
 fn frames(
     dir: &str,
     span: Span,
     mut entries: Vec<Entry>,
     diagnostics: &mut Vec<Diagnostic>,
-) -> Option<Frames> {
+) -> Option<Vec<Vec<String>>> {
     // Sort by name, so that problems are reported in the same order on
     // every host.
     entries.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1891,7 +1896,7 @@ fn frames(
         }
         lp += 1;
     }
-    (diagnostics.len() == errors).then_some(Frames { loops })
+    (diagnostics.len() == errors).then_some(loops)
 }
 
 /// The text of a resource path, which is fixed when the game is compiled,
@@ -3100,10 +3105,18 @@ mod tests {
                 "view `v` has no `file` or `directory`"
             ]
         );
-        assert_eq!(
-            errors(r#"directory = "art/"; palette = normalize;"#),
-            ["`palette = normalize` is not supported yet"]
-        );
+        for (body, palette) in [
+            (r#"directory = "art/";"#, Palette::Strict),
+            (r#"directory = "art/"; palette = strict;"#, Palette::Strict),
+            (
+                r#"directory = "art/"; palette = normalize;"#,
+                Palette::Normalize,
+            ),
+        ] {
+            let (game, _) = check_dir(body, &[("00-00.png", EntryKind::File)]);
+            let frames = game.unwrap().views[0].frames.clone().unwrap();
+            assert_eq!(frames.palette, palette, "{body}");
+        }
         for value in ["exact", r#""strict""#, "1"] {
             assert_eq!(
                 errors(&format!(r#"directory = "art/"; palette = {value};"#)),

@@ -286,6 +286,18 @@ pub struct Resource {
 pub struct Frames {
     /// The file names of each loop's cels, in loop and cel order.
     pub loops: Vec<Vec<String>>,
+    pub palette: Palette,
+}
+
+/// How the colours of a view's frames are matched with the target's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Palette {
+    /// Every opaque colour must be one of the target's.
+    #[default]
+    Strict,
+    /// An opaque colour that is not one of the target's is mapped to the
+    /// nearest, with a warning.
+    Normalize,
 }
 
 impl Frames {

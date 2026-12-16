@@ -14,7 +14,9 @@
 //! - every pixel is transparent (alpha 0) or opaque (alpha 255);
 //! - the width is even, and the pixels of each pair, columns 0 and 1, 2 and
 //!   3 and so on, are identical, as they make one AGI pixel;
-//! - every opaque colour is one of the 16 EGA colours.
+//! - every opaque colour is one of the 16 EGA colours, or with `palette =
+//!   normalize`, is mapped to the nearest, with a warning for each frame
+//!   that has such colours. Pairs are checked before mapping.
 //!
 //! Every frame is checked, even once the view is known to be unusable, so
 //! that every bad frame is reported at once.
@@ -26,7 +28,8 @@ use std::io::Cursor;
 use super::encode::{self, Cel, Encoder, Unfinished};
 use crate::check::{FileKind, Files};
 use crate::diagnostic::Diagnostic;
-use crate::game::{Frames, Resource};
+use crate::game::{Frames, Palette, Resource};
+use crate::source::Span;
 
 /// The largest frame file, in bytes.
 pub const MAX_FRAME_LEN: usize = 1 << 20;
@@ -59,16 +62,38 @@ const EGA: [[u8; 3]; 16] = [
     [0xFF, 0xFF, 0xFF],
 ];
 
+/// The names of the EGA colours, by index.
+const NAMES: [&str; 16] = [
+    "black",
+    "blue",
+    "green",
+    "cyan",
+    "red",
+    "magenta",
+    "brown",
+    "light grey",
+    "dark grey",
+    "light blue",
+    "light green",
+    "light cyan",
+    "light red",
+    "light magenta",
+    "yellow",
+    "white",
+];
+
 /// The most colours outside the palette listed for one frame.
 const MAX_COLOURS_LISTED: usize = 4;
 
 /// Builds the raw view for `view`, which has `frames`, reading them with
-/// `files`. Problems are reported at the directory's string literal.
+/// `files`. Problems, and colours mapped by `palette = normalize`, are
+/// reported at the directory's string literal. The view is `None` if any
+/// diagnostic is an error.
 pub fn build(
     view: &Resource,
     frames: &Frames,
     files: &mut dyn Files,
-) -> Result<Vec<u8>, Vec<Diagnostic>> {
+) -> (Option<Vec<u8>>, Vec<Diagnostic>) {
     let mut diagnostics = Vec::new();
     let shape: Vec<u8> = frames
         .loops
@@ -94,7 +119,11 @@ pub fn build(
                         .with_note("the path is relative to the directory of this source file"),
                 ]
             })
-            .and_then(|data| cel(&path, &data, at));
+            .and_then(|data| cel(&path, &data, frames.palette, view.path_span))
+            .map(|(cel, mapped)| {
+                diagnostics.extend(mapped);
+                cel
+            });
         let encoded = cel.and_then(|cel| {
             encode::encode_cel(&cel).map_err(|encode::NoTransparentColour| {
                 vec![
@@ -122,11 +151,12 @@ pub fn build(
             diagnostics.push(too_large(view, Some(&path)));
         }
     }
-    match encoder.map(Encoder::finish) {
-        Some(Ok(data)) if diagnostics.is_empty() => Ok(data),
-        Some(Ok(_) | Err(Unfinished::TooLarge | Unfinished::Skipped)) | None => Err(diagnostics),
+    let data = match encoder.map(Encoder::finish) {
+        Some(Ok(data)) if !diagnostics.iter().any(Diagnostic::is_error) => Some(data),
+        Some(Ok(_) | Err(Unfinished::TooLarge | Unfinished::Skipped)) | None => None,
         Some(Err(Unfinished::Missing)) => unreachable!("every frame is placed or skipped"),
-    }
+    };
+    (data, diagnostics)
 }
 
 /// The error for a view that is too large, naming the frame that took it
@@ -151,10 +181,18 @@ struct Image {
     rgba: Vec<[u8; 4]>,
 }
 
-/// Reads the frame `path`, whose contents are `data`, as a cel. `at` makes
-/// an error located at the directory.
-fn cel(path: &str, data: &[u8], at: impl Fn(String) -> Diagnostic) -> Result<Cel, Vec<Diagnostic>> {
-    let image = decode(path, data, &at).map_err(|error| vec![error])?;
+/// Reads the frame `path`, whose contents are `data`, as a cel, matching its
+/// colours with the palette as `palette` says. Problems are reported at
+/// `span`, the directory's string literal. With `palette = normalize`, a
+/// warning listing the colours mapped comes with the cel, if any were.
+fn cel(
+    path: &str,
+    data: &[u8],
+    palette: Palette,
+    span: Span,
+) -> Result<(Cel, Option<Diagnostic>), Vec<Diagnostic>> {
+    let at = |message: String| Diagnostic::error(message).with_span(span);
+    let image = decode(path, data, at).map_err(|error| vec![error])?;
     let mut errors = Vec::new();
     let pixel = |x: usize, y: usize| image.rgba[y * image.width + x];
 
@@ -216,31 +254,63 @@ fn cel(path: &str, data: &[u8], at: impl Fn(String) -> Diagnostic) -> Result<Cel
             }
         }
     }
-    if !unknown.is_empty() {
-        let mut error = at(format!(
-            "`{path}` uses colours that are not in the EGA palette"
-        ));
+    // Each colour outside the palette, listed with where it is found, and
+    // with `palette = normalize`, what it becomes.
+    let listed = |mut diagnostic: Diagnostic, becomes: &dyn Fn([u8; 3]) -> String| {
         for (rgb, pixels) in unknown.iter().take(MAX_COLOURS_LISTED) {
             let count = match pixels.count {
                 1 => "1 pixel".to_string(),
                 n => format!("{n} pixels"),
             };
-            error = error.with_note(format!(
-                "{} in {count}, the first at {}",
+            diagnostic = diagnostic.with_note(format!(
+                "{} in {count}, the first at {}{}",
                 hex(*rgb),
-                pixels.at()
+                pixels.at(),
+                becomes(*rgb)
             ));
         }
         if unknown.len() > MAX_COLOURS_LISTED {
-            error = error.with_note(format!(
+            diagnostic = diagnostic.with_note(format!(
                 "and {} other colours",
                 unknown.len() - MAX_COLOURS_LISTED
             ));
         }
-        errors.push(error.with_note(
-            "with `palette = strict`, every opaque pixel must be exactly one of the 16 EGA \
-             colours, such as #000000 (black) or #AA5500 (brown)",
-        ));
+        diagnostic
+    };
+    let mut mapped = None;
+    if !unknown.is_empty() {
+        match palette {
+            Palette::Strict => errors.push(
+                listed(
+                    at(format!(
+                        "`{path}` uses colours that are not in the EGA palette"
+                    )),
+                    &|_| String::new(),
+                )
+                .with_note(
+                    "with `palette = strict`, every opaque pixel must be exactly one of the 16 \
+                     EGA colours, such as #000000 (black) or #AA5500 (brown)",
+                ),
+            ),
+            Palette::Normalize if errors.is_empty() => {
+                let warning = Diagnostic::warning(format!(
+                    "`{path}` has colours that are not in the EGA palette, which were mapped to \
+                     the nearest"
+                ))
+                .with_span(span);
+                mapped = Some(
+                    listed(warning, &|rgb| {
+                        let index = nearest(rgb);
+                        format!(", became {} ({})", hex(EGA[index]), NAMES[index])
+                    })
+                    .with_note(
+                        "with `palette = normalize`, the nearest is the EGA colour at the \
+                         smallest squared distance in RGB, the lower-numbered if two are as near",
+                    ),
+                );
+            }
+            Palette::Normalize => {}
+        }
     }
     if !errors.is_empty() {
         return Err(errors);
@@ -251,18 +321,15 @@ fn cel(path: &str, data: &[u8], at: impl Fn(String) -> Diagnostic) -> Result<Cel
         .flat_map(|y| (0..width).map(move |x| (2 * x, y)))
         .map(|(x, y)| {
             let [r, g, b, alpha] = pixel(x, y);
-            (alpha == 255).then(|| {
-                EGA.iter()
-                    .position(|colour| *colour == [r, g, b])
-                    .expect("checked against the palette") as u8
-            })
+            (alpha == 255).then(|| nearest([r, g, b]) as u8)
         })
         .collect();
-    Ok(Cel {
+    let cel = Cel {
         width: u8::try_from(width).expect("checked against the largest image"),
         height: u8::try_from(image.height).expect("checked against the largest image"),
         pixels,
-    })
+    };
+    Ok((cel, mapped))
 }
 
 /// Decodes a frame, checking its size and format first.
@@ -390,6 +457,21 @@ impl Pixels {
     }
 }
 
+/// The index of the EGA colour nearest `rgb`: the one at the smallest
+/// squared distance in RGB, the lowest index if several are as near. A
+/// colour in the palette is its own nearest.
+fn nearest(rgb: [u8; 3]) -> usize {
+    let distance = |colour: &[u8; 3]| -> u32 {
+        (0..3)
+            .map(|i| (i32::from(rgb[i]) - i32::from(colour[i])).pow(2) as u32)
+            .sum()
+    };
+    // `min_by_key` keeps the first of equal keys.
+    (0..EGA.len())
+        .min_by_key(|&i| distance(&EGA[i]))
+        .expect("the palette has colours")
+}
+
 /// A colour as `#RRGGBB`.
 fn hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02X}{g:02X}{b:02X}")
@@ -456,8 +538,20 @@ mod tests {
     }
 
     /// Builds a view from `loops` of frame files, named `LL-CC.png`, in
-    /// `art/`.
+    /// `art/`, with `palette = strict`: the view, which must come with no
+    /// warnings, or the diagnostics.
     fn build_view(loops: &[&[Vec<u8>]]) -> Result<Vec<u8>, Vec<Diagnostic>> {
+        match build_with(loops, Palette::Strict) {
+            (Some(data), diagnostics) => {
+                assert!(diagnostics.is_empty(), "{diagnostics:?}");
+                Ok(data)
+            }
+            (None, diagnostics) => Err(diagnostics),
+        }
+    }
+
+    /// Builds a view as [`build_view`] does, with `palette`.
+    fn build_with(loops: &[&[Vec<u8>]], palette: Palette) -> (Option<Vec<u8>>, Vec<Diagnostic>) {
         let mut files = HashMap::new();
         let mut names = Vec::new();
         for (lp, cels) in loops.iter().enumerate() {
@@ -477,7 +571,11 @@ mod tests {
             frames: None,
             used: true,
         };
-        build(&view, &Frames { loops: names }, &mut Files(files))
+        let frames = Frames {
+            loops: names,
+            palette,
+        };
+        build(&view, &frames, &mut Files(files))
     }
 
     /// The error messages and notes from building a view of one frame.
@@ -873,8 +971,10 @@ mod tests {
         };
         let frames = Frames {
             loops: vec![vec!["00-00.png".to_string()]],
+            palette: Palette::Strict,
         };
-        let found = build(&view, &frames, &mut Files(HashMap::new())).unwrap_err();
+        let (data, found) = build(&view, &frames, &mut Files(HashMap::new()));
+        assert!(data.is_none());
         assert_eq!(found[0].message, "cannot read `art/00-00.png`");
         assert_eq!(found[0].label.as_deref(), Some("not found"));
     }
@@ -1004,5 +1104,139 @@ mod tests {
         assert_eq!(notes[0], "#010001 in 2 pixels, the first at x = 0, y = 0");
         assert_eq!(notes[3], "#010004 in 2 pixels, the first at x = 6, y = 0");
         assert_eq!(notes[4], format!("and {} other colours", 160 * 168 - 4));
+    }
+
+    /// The view and diagnostics, as messages and notes, from building a
+    /// view of one frame with `palette = normalize`.
+    /// A diagnostic: whether it is an error, its message and its notes.
+    type Found = (bool, String, Vec<String>);
+
+    fn normalized(frame: Vec<u8>) -> (Option<Vec<u8>>, Vec<Found>) {
+        let (data, diagnostics) = build_with(&[&[frame]], Palette::Normalize);
+        let found = diagnostics
+            .into_iter()
+            .map(|d| {
+                assert_eq!(d.span, Some(Span::new(10, 16)));
+                let error = d.is_error();
+                let notes = d.notes.into_iter().map(|n| n.message).collect();
+                (error, d.message, notes)
+            })
+            .collect();
+        (data, found)
+    }
+
+    #[test]
+    fn normalize_maps_colours_to_the_nearest_with_a_warning() {
+        let near_black = [1, 1, 0, 255];
+        let off_brown = [0xA0, 0x50, 0x08, 255];
+        let (data, found) = normalized(rgba(&[
+            &[near_black, near_black, BROWN, BROWN],
+            &[off_brown, off_brown, near_black, near_black],
+        ]));
+        let expected = Cel {
+            width: 2,
+            height: 2,
+            pixels: vec![Some(0), Some(6), Some(6), Some(0)],
+        };
+        assert_eq!(data, Some(encoded(&[&[expected]])));
+        assert_eq!(
+            found,
+            [(
+                false,
+                "`art/00-00.png` has colours that are not in the EGA palette, which were mapped \
+                 to the nearest"
+                    .to_string(),
+                vec![
+                    "#010100 in 4 pixels, the first at x = 0, y = 0, became #000000 (black)"
+                        .to_string(),
+                    "#A05008 in 2 pixels, the first at x = 0, y = 1, became #AA5500 (brown)"
+                        .to_string(),
+                    "with `palette = normalize`, the nearest is the EGA colour at the smallest \
+                     squared distance in RGB, the lower-numbered if two are as near"
+                        .to_string(),
+                ]
+            )]
+        );
+        // A frame already in the palette gives no warning.
+        assert_eq!(normalized(frame()), (Some(encoded(&[&[cel()]])), vec![]));
+    }
+
+    #[test]
+    fn normalize_breaks_ties_by_the_lower_index() {
+        // #000055 is exactly as near black (0) as blue (1). #D4D480 is
+        // nearer light grey (7) and #D5D580 nearer yellow (14).
+        assert_eq!(nearest([0x00, 0x00, 0x55]), 0);
+        assert_eq!(nearest([0x55, 0x55, 0x55]), 8);
+        assert_eq!(nearest([0xAA, 0xAA, 0x80]), 7);
+        assert_eq!(nearest([0xD4, 0xD4, 0x80]), 7);
+        assert_eq!(nearest([0xD5, 0xD5, 0x80]), 14);
+        for (index, colour) in EGA.iter().enumerate() {
+            assert_eq!(nearest(*colour), index);
+        }
+        let (data, found) = normalized(rgba(&[&[[0, 0, 0x55, 255]; 2]]));
+        let black = Cel {
+            width: 1,
+            height: 1,
+            pixels: vec![Some(0)],
+        };
+        assert_eq!(data, Some(encoded(&[&[black]])));
+        assert_eq!(
+            found[0].2[0],
+            "#000055 in 2 pixels, the first at x = 0, y = 0, became #000000 (black)"
+        );
+    }
+
+    #[test]
+    fn normalize_relaxes_nothing_but_colours() {
+        let near_black = [1, 1, 0, 255];
+        let other_black = [2, 0, 1, 255];
+        // Two colours that map to the same index still differ as a pair.
+        let (data, found) = normalized(rgba(&[&[near_black, other_black]]));
+        assert!(data.is_none());
+        let messages: Vec<_> = found.iter().map(|(e, m, _)| (*e, m.as_str())).collect();
+        assert_eq!(
+            messages,
+            [(true, "`art/00-00.png` has pixel pairs that differ")]
+        );
+        // Partial transparency is still an error.
+        let (data, found) = normalized(rgba(&[&[[1, 1, 0, 128]; 2]]));
+        assert!(data.is_none());
+        assert_eq!(
+            found[0].1,
+            "`art/00-00.png` has pixels that are partly transparent"
+        );
+        // So is a cel that comes to use all 16 colours.
+        let mut all: Vec<[u8; 4]> = EGA[..15]
+            .iter()
+            .flat_map(|&[r, g, b]| [[r, g, b, 255]; 2])
+            .collect();
+        all.extend([[0xFE, 0xFE, 0xFE, 255]; 2]);
+        let (data, found) = normalized(rgba(&[&all]));
+        assert!(data.is_none());
+        let messages: Vec<_> = found.iter().map(|(e, m, _)| (*e, m.as_str())).collect();
+        assert_eq!(
+            messages,
+            [
+                (
+                    false,
+                    "`art/00-00.png` has colours that are not in the EGA palette, which were \
+                     mapped to the nearest"
+                ),
+                (true, "`art/00-00.png` uses all 16 colours"),
+            ]
+        );
+    }
+
+    #[test]
+    fn normalize_lists_at_most_four_colours() {
+        let row: Vec<[u8; 4]> = (1..=6).flat_map(|v| [[v, 0, 0, 255]; 2]).collect();
+        let (data, found) = normalized(rgba(&[&row]));
+        assert!(data.is_some());
+        let notes = &found[0].2;
+        assert_eq!(
+            notes[0],
+            "#010000 in 2 pixels, the first at x = 0, y = 0, became #000000 (black)"
+        );
+        assert_eq!(notes[4], "and 2 other colours");
     }
 }
