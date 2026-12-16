@@ -604,7 +604,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     }
     // A game that changes `ego`'s view keeps it in a variable, which starts
     // as the declared view, as restarting does.
-    let ego_given = ego.is_some() && !game.ego_views.is_empty();
+    let ego_given = code::changes_ego_view(game);
     if let (true, Some((view, _, _))) = (ego_given, ego) {
         new_game.push(Instr::AssignN(EGO_VIEW_VAR, view));
     }
@@ -3654,7 +3654,7 @@ mod tests {
         // one that only organizes rooms or holds known `let` bindings,
         // needs no test of the previous room, and so no temporary: the room
         // can use every variable.
-        let vars: String = (0..217).map(|i| format!("var $v{i} = {i};")).collect();
+        let vars: String = (0..218).map(|i| format!("var $v{i} = {i};")).collect();
         let text = format!(
             "object ego {{ location = r; }}\n\
              area org {{ let $k = 5; on exit {{}} \
@@ -4047,6 +4047,44 @@ mod tests {
                  `ego` may be given"
             );
         }
+    }
+
+    #[test]
+    fn only_games_that_change_ego_view_reserve_a_variable() {
+        // 218 integer bindings fit in a game that never changes `ego`'s
+        // view, and 217 in one that does, which keeps it in `v206`.
+        let game = |count: usize, set_view: &str| {
+            let vars: String = (0..count).map(|i| format!("var $v{i} = 1;")).collect();
+            format!(
+                "object ego {{ location = r; view = v; x = 80; y = 140; }}\n\
+                 view v {{ file = \"v.agv\"; }}\n{vars}\n\
+                 room r {{ on enter {{ {set_view} }} }}"
+            )
+        };
+        let files = [("v.agv", DOT.to_vec())];
+        let fits = |count, set_view| compile(&game(count, set_view), &files).is_ok();
+        assert!(fits(218, ""));
+        assert!(!fits(219, ""));
+        assert!(fits(217, "ego.set_view(v);"));
+        let errors = compile(&game(218, "ego.set_view(v);"), &files).unwrap_err();
+        assert_eq!(
+            errors[0].message,
+            "not enough AGI variables for this integer"
+        );
+        assert!(
+            errors[0].notes[0]
+                .message
+                .starts_with("Questive can use 217 of")
+        );
+        // Without `set_view`, `v206` holds a binding; with it, none does.
+        let uses_v206 = |set_view: &str| {
+            let resources =
+                compile(&game(218, set_view).replace("var $v217 = 1;", ""), &files).unwrap();
+            let (main, _) = decode(&resources.logics[0]);
+            contains(&main, &[Instr::AssignN(EGO_VIEW_VAR, 1)])
+        };
+        assert!(uses_v206(""));
+        assert!(!uses_v206("ego.set_view(v);"));
     }
 
     #[test]
@@ -4632,13 +4670,13 @@ mod tests {
     #[test]
     fn object_handlers_use_storage_after_every_room() {
         // A handler's locals come after the bindings of the room with the
-        // most, wherever the player is: 217 variables are free in all.
+        // most, wherever the player is: 218 variables are free in all.
         let ints =
             |count: usize| -> String { (0..count).map(|i| format!("var $v{i} = 1;")).collect() };
         let handler = "on take { var $k = 2; default(); }";
-        assert!(compile(&handler_game(&ints(216), handler), &[]).is_ok());
-        assert!(compile(&handler_game(&ints(217), ""), &[]).is_ok());
-        let errors = compile(&handler_game(&ints(217), handler), &[]).unwrap_err();
+        assert!(compile(&handler_game(&ints(217), handler), &[]).is_ok());
+        assert!(compile(&handler_game(&ints(218), ""), &[]).is_ok());
+        let errors = compile(&handler_game(&ints(218), handler), &[]).unwrap_err();
         let messages: Vec<_> = errors.iter().map(|error| error.message.as_str()).collect();
         assert_eq!(messages, ["not enough AGI variables for this integer"]);
         // With more than one `default()`, a flag records that one has run:

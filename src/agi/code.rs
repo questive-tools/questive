@@ -61,9 +61,13 @@ use super::logic::{Cond, Instr};
 use super::lower::{FORMAT_STRINGS, Messages, Piece, check_text, encode, escape, item_room};
 
 /// The variables Questive may use: all but v0 to v26, which the
-/// interpreter uses, a margin above them, and v200 to v206, which the
+/// interpreter uses, a margin above them, and v200 to v205, which the
 /// backend uses.
-const VARS: &[RangeInclusive<u8>] = &[32..=199, 207..=255];
+const VARS: &[RangeInclusive<u8>] = &[32..=199, 206..=255];
+
+/// The variables Questive may use in a game that changes `ego`'s view:
+/// [`VARS`] without [`EGO_VIEW_VAR`].
+const VARS_CHANGING_EGO_VIEW: &[RangeInclusive<u8>] = &[32..=199, 207..=255];
 
 /// The flags Questive may use: all but f0 to f16, which the interpreter
 /// uses, a margin above them, and f200 to f202, which the backend uses.
@@ -75,13 +79,20 @@ const FLAGS: &[RangeInclusive<u8>] = &[32..=199, 203..=255];
 pub const PICTURE_VAR: u8 = 200;
 
 /// The number of the view `ego` has, in a game that changes it with
-/// `ego.set_view`: set to `ego`'s declared view when a game starts or
+/// `ego.set_view` (see [`changes_ego_view`]), which is the only kind of
+/// game that reserves it: set to `ego`'s declared view when a game starts or
 /// restarts, and used to load and set it on entering each room. It is
 /// saved with the game, like every variable.
 pub const EGO_VIEW_VAR: u8 = 206;
 
 /// The animated object showing `ego`.
 pub const EGO: u8 = 0;
+
+/// Whether `game` changes `ego`'s view with `ego.set_view`, and so keeps
+/// it in [`EGO_VIEW_VAR`].
+pub fn changes_ego_view(game: &Game) -> bool {
+    !game.ego_views.is_empty()
+}
 
 /// The message shown when a program divides by zero.
 pub const DIVISION_BY_ZERO: &str = "Questive runtime error: division by zero.";
@@ -120,11 +131,16 @@ struct Pools {
     flags: Pool,
 }
 
-impl Default for Pools {
-    fn default() -> Self {
+impl Pools {
+    /// Every variable and flag the game's bindings may use.
+    fn new(game: &Game) -> Self {
         Pools {
             vars: Pool {
-                ranges: VARS,
+                ranges: if changes_ego_view(game) {
+                    VARS_CHANGING_EGO_VIEW
+                } else {
+                    VARS
+                },
                 used: 0,
             },
             flags: Pool {
@@ -203,7 +219,7 @@ pub struct Storage {
 /// Allocates storage for the bindings in `folded`, which is `game` folded.
 pub fn allocate(game: &Game, folded: &Folded) -> Result<Storage, Vec<Diagnostic>> {
     let mut diagnostics = Vec::new();
-    let mut pools = Pools::default();
+    let mut pools = Pools::new(game);
     let positions = game
         .managed
         .iter()
@@ -1933,6 +1949,9 @@ mod tests {
             ranges.iter().flat_map(|r| r.clone()).collect()
         };
         let vars = all(VARS);
+        assert!(vars.iter().all(|&v| v > 26 && !(200..=205).contains(&v)));
+        assert_eq!(vars.len(), 218);
+        let vars = all(VARS_CHANGING_EGO_VIEW);
         assert!(vars.iter().all(|&v| v > 26 && !(200..=206).contains(&v)));
         assert_eq!(vars.len(), 217);
         let flags = all(FLAGS);
@@ -1942,7 +1961,7 @@ mod tests {
 
     #[test]
     fn out_of_storage() {
-        let vars: String = (0..218)
+        let vars: String = (0..219)
             .map(|i| format!("var $v{i} = {};", i % 256))
             .collect();
         let errors = lower(&vars, "").unwrap_err();
@@ -1953,7 +1972,7 @@ mod tests {
         );
         assert_eq!(
             errors[0].notes[0].message,
-            "Questive can use 217 of AGI's 256 variables, for the global bindings, the \
+            "Questive can use 218 of AGI's 256 variables, for the global bindings, the \
              bindings of every area, the bindings of one room, the live bindings of a \
              handler and the values an expression works out on the way"
         );
@@ -1962,7 +1981,7 @@ mod tests {
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].message, "not enough AGI flags for this boolean");
         // The room's bindings count too.
-        let globals: String = (0..217).map(|i| format!("var $v{i} = 1;")).collect();
+        let globals: String = (0..218).map(|i| format!("var $v{i} = 1;")).collect();
         let errors = lower(&globals, "var $r = 1;").unwrap_err();
         assert_eq!(
             errors[0].message,
