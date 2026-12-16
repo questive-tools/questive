@@ -124,4 +124,4 @@ warning: `art/keeper/00-01.png` has colours that are not in the EGA palette, whi
 
 ## The artwork
 
-The frames are original drawings made for Questive, MIT licensed like the rest of the repository. An artist would draw them in a paint program; here they are drawn as rows of letters in [`art/frames.py`](art/frames.py), which writes the PNG files, so that the drawing can be reviewed as text. `art/beach.agp` is a copy of chapter 4's beach.
+The frames are original drawings made for Questive, MIT licensed like the rest of the repository. An artist would draw them in a paint program; here they are drawn as rows of letters in [`art/frames.py`](art/frames.py), which writes the PNG files, so that the drawing can be reviewed as text. It never deletes a file: if a frame it would write has been changed, or a view's directory holds `.png` files it does not draw, it stops without writing anything, so an artist's own changes to the example are never lost. `--overwrite` replaces changed frames, and `--out DIR` writes a fresh copy elsewhere. `art/beach.agp` is a copy of chapter 4's beach.

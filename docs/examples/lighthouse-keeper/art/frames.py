@@ -7,7 +7,15 @@ a paint program; they are drawn here as rows of letters so that the
 drawing can be reviewed as text, and this script is the source of the
 artwork.
 
-    python3 frames.py    # writes keeper/ and gull/ next to this file
+    python3 frames.py               # writes keeper/ and gull/ next to this file
+    python3 frames.py --out DIR     # writes them in DIR instead
+    python3 frames.py --overwrite   # replaces frames that were changed
+
+The script never destroys work: it stops, changing nothing, if a frame it
+would write is already there with different pixels, or if a view's
+directory holds `.png` files it does not draw, such as frames an artist
+added. `--overwrite` replaces changed frames, but still never deletes a
+file. Use `--out` to draw a fresh copy somewhere else.
 
 Each frame is one cel, saved as `LL-CC.png`, loop LL and cel CC, in the
 view's directory. Every AGI pixel is drawn as two identical pixels side by
@@ -16,7 +24,9 @@ colour is one of the 16 EGA colours, so the frames build with the default
 `palette = strict`.
 """
 
+import argparse
 import struct
+import sys
 import zlib
 from pathlib import Path
 
@@ -183,22 +193,60 @@ def png(rows):
     )
 
 
-def write(directory, loops):
-    """Writes each cel of `loops` as `LL-CC.png` in `directory`, replacing
-    the frames already there."""
-    directory.mkdir(exist_ok=True)
-    for old in directory.glob("*.png"):
-        old.unlink()
+def frames(loops):
+    """The PNG files of `loops`, by file name."""
+    files = {}
     for lp, cels in enumerate(loops):
         for cel, rows in enumerate(cels):
-            assert len({len(row) for row in rows}) == 1, (directory, lp, cel)
-            (directory / f"{lp:02}-{cel:02}.png").write_bytes(png(rows))
+            assert len({len(row) for row in rows}) == 1, (lp, cel)
+            files[f"{lp:02}-{cel:02}.png"] = png(rows)
+    return files
 
 
 def main():
-    here = Path(__file__).resolve().parent
-    write(here / "keeper", KEEPER)
-    write(here / "gull", GULL)
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument(
+        "--out",
+        type=Path,
+        default=Path(__file__).resolve().parent,
+        help="the directory to write keeper/ and gull/ in (default: this script's)",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="replace frames whose pixels differ from the drawings",
+    )
+    args = parser.parse_args()
+
+    views = {args.out / "keeper": frames(KEEPER), args.out / "gull": frames(GULL)}
+    changed, extra = [], []
+    for directory, files in views.items():
+        if not directory.is_dir():
+            continue
+        for path in sorted(directory.iterdir()):
+            if path.name not in files:
+                if path.suffix.lower() == ".png":
+                    extra.append(path)
+            elif path.read_bytes() != files[path.name]:
+                changed.append(path)
+    if extra or (changed and not args.overwrite):
+        for path in extra:
+            print(f"{path}: not drawn by this script", file=sys.stderr)
+        if not args.overwrite:
+            for path in changed:
+                print(f"{path}: differs from the drawing", file=sys.stderr)
+        print(
+            "nothing was written. Move the files listed away"
+            + ("" if extra else ", or use --overwrite to replace them")
+            + ", or use --out to write somewhere else.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    for directory, files in views.items():
+        directory.mkdir(parents=True, exist_ok=True)
+        for name, data in files.items():
+            (directory / name).write_bytes(data)
 
 
 if __name__ == "__main__":
