@@ -123,8 +123,8 @@ struct World<'a> {
 ///
 /// A closure that reads files is a `Files` that cannot list directories.
 pub trait Files {
-    /// Reads a file.
-    fn read(&mut self, at: Span, path: &str) -> io::Result<Vec<u8>>;
+    /// Reads a file of the given kind, which says how much of it to read.
+    fn read(&mut self, at: Span, path: &str, kind: FileKind) -> io::Result<Vec<u8>>;
 
     /// Lists a directory's own entries, in any order.
     fn list(&mut self, _at: Span, _path: &str) -> io::Result<Vec<Entry>> {
@@ -136,9 +136,19 @@ pub trait Files {
 }
 
 impl<F: FnMut(Span, &str) -> io::Result<Vec<u8>>> Files for F {
-    fn read(&mut self, at: Span, path: &str) -> io::Result<Vec<u8>> {
+    fn read(&mut self, at: Span, path: &str, _: FileKind) -> io::Result<Vec<u8>> {
         self(at, path)
     }
+}
+
+/// What a file is read for. A host may read each kind only up to a limit,
+/// past which the target rejects the file anyway.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    /// A resource in the target's own format, named by `file`.
+    Resource,
+    /// An image, one frame of a view declared with `directory`.
+    Frame,
 }
 
 /// An entry in a directory.
@@ -151,7 +161,7 @@ pub struct Entry {
 }
 
 /// What a directory entry is, following symbolic links.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EntryKind {
     /// A regular file, or a link to one.
     File,
@@ -161,6 +171,9 @@ pub enum EntryKind {
     BrokenLink,
     /// Anything else, such as a FIFO or a device.
     Special,
+    /// What it is could not be found, for the reason given. This is an
+    /// error only if the entry is named like a frame.
+    Unknown(String),
 }
 
 /// The fragments of an open declaration, in declaration order, and the
@@ -1721,7 +1734,7 @@ fn resource(
         }
         return resource;
     }
-    match files.read(*span, value) {
+    match files.read(*span, value, FileKind::Resource) {
         Ok(data) => resource.data = data,
         Err(error) => diagnostics.push(
             Diagnostic::error(format!("cannot read `{value}`"))
@@ -1777,11 +1790,19 @@ fn frames(
             continue;
         };
         let path = Frames::path(dir, name);
-        let kind = match entry.kind {
+        let kind = match &entry.kind {
             EntryKind::File => None,
             EntryKind::Directory => Some("it is a directory"),
             EntryKind::BrokenLink => Some("it is a symbolic link to nothing"),
             EntryKind::Special => Some("it is a special file, such as a FIFO or a device"),
+            EntryKind::Unknown(reason) => {
+                diagnostics.push(
+                    Diagnostic::error(format!("cannot read frame `{path}`"))
+                        .with_span(span)
+                        .with_label(reason.clone()),
+                );
+                continue;
+            }
         };
         if let Some(kind) = kind {
             diagnostics.push(
@@ -2999,7 +3020,7 @@ mod tests {
     }
 
     impl Files for Dir<'_> {
-        fn read(&mut self, _: Span, path: &str) -> io::Result<Vec<u8>> {
+        fn read(&mut self, _: Span, path: &str, _: FileKind) -> io::Result<Vec<u8>> {
             match path {
                 "v.agv" => Ok(b"view data".to_vec()),
                 _ => Err(io::Error::new(io::ErrorKind::NotFound, "not found")),
@@ -3011,9 +3032,9 @@ mod tests {
                 "art" | "art/" => Ok(self
                     .entries
                     .iter()
-                    .map(|&(name, kind)| Entry {
+                    .map(|(name, kind)| Entry {
                         name: name.to_string(),
-                        kind,
+                        kind: kind.clone(),
                     })
                     .collect()),
                 _ => Err(io::Error::new(io::ErrorKind::NotFound, "not found")),
@@ -3254,31 +3275,43 @@ mod tests {
 
     #[test]
     fn frames_must_be_regular_files() {
-        for (kind, label) in [
-            (EntryKind::Directory, "it is a directory"),
-            (EntryKind::BrokenLink, "it is a symbolic link to nothing"),
+        let unknown = EntryKind::Unknown("permission denied".to_string());
+        for (kind, message, label) in [
+            (
+                EntryKind::Directory,
+                "frame `art/00-01.png` is not a regular file",
+                "it is a directory",
+            ),
+            (
+                EntryKind::BrokenLink,
+                "frame `art/00-01.png` is not a regular file",
+                "it is a symbolic link to nothing",
+            ),
             (
                 EntryKind::Special,
+                "frame `art/00-01.png` is not a regular file",
                 "it is a special file, such as a FIFO or a device",
+            ),
+            (
+                unknown,
+                "cannot read frame `art/00-01.png`",
+                "permission denied",
             ),
         ] {
             let (game, diagnostics) = check_dir(
                 r#"directory = "art/";"#,
-                &[("00-00.png", EntryKind::File), ("00-01.png", kind)],
+                &[("00-00.png", EntryKind::File), ("00-01.png", kind.clone())],
             );
             assert!(game.is_none());
             assert_eq!(diagnostics.len(), 1);
-            assert_eq!(
-                diagnostics[0].message,
-                "frame `art/00-01.png` is not a regular file"
-            );
+            assert_eq!(diagnostics[0].message, message);
             assert_eq!(diagnostics[0].label.as_deref(), Some(label));
             // Entries not named like frames are ignored whatever they are.
             let (game, diagnostics) = check_dir(
                 r#"directory = "art/";"#,
                 &[
                     ("00-00.png", EntryKind::File),
-                    ("old", kind),
+                    ("old", kind.clone()),
                     ("00-01.txt", kind),
                 ],
             );

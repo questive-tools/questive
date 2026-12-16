@@ -24,7 +24,7 @@ use std::collections::hash_map::Entry;
 use std::io::Cursor;
 
 use super::encode::{self, Cel, Encoder, Unfinished};
-use crate::check::Files;
+use crate::check::{FileKind, Files};
 use crate::diagnostic::Diagnostic;
 use crate::game::{Frames, Resource};
 
@@ -86,7 +86,7 @@ pub fn build(
         let path = Frames::path(&view.path, name);
         let at = |message: String| Diagnostic::error(message).with_span(view.path_span);
         let cel = files
-            .read(view.path_span, &path)
+            .read(view.path_span, &path, FileKind::Frame)
             .map_err(|error| {
                 vec![
                     at(format!("cannot read `{path}`"))
@@ -406,7 +406,7 @@ mod tests {
     struct Files(HashMap<String, Vec<u8>>);
 
     impl crate::check::Files for Files {
-        fn read(&mut self, _: Span, path: &str) -> io::Result<Vec<u8>> {
+        fn read(&mut self, _: Span, path: &str, _: FileKind) -> io::Result<Vec<u8>> {
             self.0
                 .get(path)
                 .cloned()

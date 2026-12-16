@@ -22,7 +22,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-pub use check::{Entry, EntryKind};
+pub use check::{Entry, EntryKind, FileKind};
 pub use diagnostic::{Diagnostic, Report, Severity};
 pub use game::Game;
 pub use source::{SourceFile, SourceMap, Span};
@@ -36,8 +36,8 @@ pub use source::{SourceFile, SourceMap, Span};
 /// A closure that reads files is a `ResourceHost` that cannot list
 /// directories.
 pub trait ResourceHost {
-    /// Reads a file.
-    fn read(&mut self, dir: &Path, path: &str) -> io::Result<Vec<u8>>;
+    /// Reads a file of the given kind, which says how much of it to read.
+    fn read(&mut self, dir: &Path, path: &str, kind: FileKind) -> io::Result<Vec<u8>>;
 
     /// Lists a directory's own entries, in any order, following symbolic
     /// links to find what each is.
@@ -50,7 +50,7 @@ pub trait ResourceHost {
 }
 
 impl<F: FnMut(&Path, &str) -> io::Result<Vec<u8>>> ResourceHost for F {
-    fn read(&mut self, dir: &Path, path: &str) -> io::Result<Vec<u8>> {
+    fn read(&mut self, dir: &Path, path: &str, _: FileKind) -> io::Result<Vec<u8>> {
         self(dir, path)
     }
 }
@@ -78,9 +78,9 @@ impl SourceFiles<'_, '_> {
 }
 
 impl check::Files for SourceFiles<'_, '_> {
-    fn read(&mut self, at: Span, path: &str) -> io::Result<Vec<u8>> {
+    fn read(&mut self, at: Span, path: &str, kind: FileKind) -> io::Result<Vec<u8>> {
         let dir = self.dir(at).to_path_buf();
-        self.host.read(&dir, path)
+        self.host.read(&dir, path, kind)
     }
 
     fn list(&mut self, at: Span, path: &str) -> io::Result<Vec<Entry>> {
@@ -208,29 +208,50 @@ impl load::Host for FsHost {
 /// including any component that starts like a Windows drive prefix, so
 /// joining the path as a whole cannot leave the source's directory prefix.
 ///
-/// At most `limit + 1` bytes of a file are read, so a target can report a
-/// file that is too large without reading all of it.
+/// At most `limit + 1` bytes of a file of any kind are read, so a target
+/// can report a file that is too large without reading all of it.
 pub fn read_bounded(limit: usize) -> FsResources {
-    FsResources { limit }
+    FsResources::new(limit, limit)
 }
 
 /// Resource files and directories on the filesystem; see [`read_bounded`].
 pub struct FsResources {
-    limit: usize,
+    /// The most bytes a target accepts in a resource file.
+    resource_limit: usize,
+    /// The most bytes a target accepts in a frame.
+    frame_limit: usize,
+}
+
+impl FsResources {
+    /// Reads at most `resource_limit + 1` bytes of a resource file, and
+    /// `frame_limit + 1` of a frame, so that a target can report a file that
+    /// is too large without reading all of it.
+    pub fn new(resource_limit: usize, frame_limit: usize) -> Self {
+        FsResources {
+            resource_limit,
+            frame_limit,
+        }
+    }
 }
 
 impl ResourceHost for FsResources {
-    fn read(&mut self, dir: &Path, path: &str) -> io::Result<Vec<u8>> {
+    fn read(&mut self, dir: &Path, path: &str, kind: FileKind) -> io::Result<Vec<u8>> {
+        let limit = match kind {
+            FileKind::Resource => self.resource_limit,
+            FileKind::Frame => self.frame_limit,
+        };
         let mut data = Vec::new();
         File::open(dir.join(path))?
-            .take(self.limit as u64 + 1)
+            .take(limit as u64 + 1)
             .read_to_end(&mut data)?;
         Ok(data)
     }
 
     /// Lists a directory. What each entry is comes from its metadata,
     /// following symbolic links, and no entry is opened, so a FIFO or a
-    /// device is never read.
+    /// device is never read. An entry whose metadata cannot be read is
+    /// listed as [`EntryKind::Unknown`], so that it stops nothing unless
+    /// it is named like a frame.
     fn list(&mut self, dir: &Path, path: &str) -> io::Result<Vec<Entry>> {
         let mut entries = Vec::new();
         for entry in std::fs::read_dir(dir.join(path))? {
@@ -239,8 +260,13 @@ impl ResourceHost for FsResources {
                 Ok(metadata) if metadata.is_file() => EntryKind::File,
                 Ok(metadata) if metadata.is_dir() => EntryKind::Directory,
                 Ok(_) => EntryKind::Special,
-                Err(_) if entry.file_type()?.is_symlink() => EntryKind::BrokenLink,
-                Err(error) => return Err(error),
+                Err(error)
+                    if error.kind() == io::ErrorKind::NotFound
+                        && entry.file_type().is_ok_and(|t| t.is_symlink()) =>
+                {
+                    EntryKind::BrokenLink
+                }
+                Err(error) => EntryKind::Unknown(error.to_string()),
             };
             entries.push(Entry {
                 name: entry.file_name().to_string_lossy().into_owned(),
@@ -265,12 +291,26 @@ mod tests {
         std::fs::write(dir.join("art/p.agp"), b"0123456789").unwrap();
         let mut read = read_bounded(4);
         assert_eq!(
-            read.read(&dir.join("game"), "../art/p.agp").unwrap(),
+            read.read(&dir.join("game"), "../art/p.agp", FileKind::Resource)
+                .unwrap(),
             b"01234"
         );
         let mut read = read_bounded(100);
-        assert_eq!(read.read(&dir, "art/p.agp").unwrap(), b"0123456789");
-        assert!(read.read(&dir, "game/p.agp").is_err());
+        assert_eq!(
+            read.read(&dir, "art/p.agp", FileKind::Frame).unwrap(),
+            b"0123456789"
+        );
+        assert!(read.read(&dir, "game/p.agp", FileKind::Resource).is_err());
+        // Each kind of file has its own limit.
+        let mut read = FsResources::new(2, 6);
+        assert_eq!(
+            read.read(&dir, "art/p.agp", FileKind::Resource).unwrap(),
+            b"012"
+        );
+        assert_eq!(
+            read.read(&dir, "art/p.agp", FileKind::Frame).unwrap(),
+            b"0123456"
+        );
     }
 
     /// A fresh directory for a test, under `target/`.
@@ -327,7 +367,10 @@ mod tests {
         assert!(fifo.success());
         let mut entries = read_bounded(10).list(&dir, ".").unwrap();
         entries.sort_by(|a, b| a.name.cmp(&b.name));
-        let found: Vec<_> = entries.iter().map(|e| (e.name.as_str(), e.kind)).collect();
+        let found: Vec<_> = entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.kind.clone()))
+            .collect();
         assert_eq!(
             found,
             [
@@ -394,5 +437,82 @@ mod tests {
                 "frame `art/00-03.png` is not a regular file",
             ]
         );
+    }
+
+    #[test]
+    fn resources_and_frames_have_their_own_read_limits() {
+        // A host that records how much of each file it read.
+        struct Counting(FsResources, Vec<(String, usize)>);
+        impl ResourceHost for Counting {
+            fn read(&mut self, dir: &Path, path: &str, kind: FileKind) -> io::Result<Vec<u8>> {
+                let data = self.0.read(dir, path, kind)?;
+                self.1.push((path.to_string(), data.len()));
+                Ok(data)
+            }
+            fn list(&mut self, dir: &Path, path: &str) -> io::Result<Vec<Entry>> {
+                self.0.list(dir, path)
+            }
+        }
+        let dir = test_dir("limits");
+        std::fs::create_dir(dir.join("art")).unwrap();
+        let big = vec![0; 2 << 20];
+        std::fs::write(dir.join("big.agv"), &big).unwrap();
+        std::fs::write(dir.join("art/00-00.png"), &big).unwrap();
+        let source = "object ego { location = r; view = v; x = 0; y = 50; }\n\
+                      room r {}\n\
+                      view v { directory = \"art/\"; }\n\
+                      view w { file = \"big.agv\"; }\n";
+        std::fs::write(dir.join("game.qv"), source).unwrap();
+        let (mut host, identity) = FsHost::new(&dir.join("game.qv")).unwrap();
+        let main = load::Main {
+            name: "game.qv",
+            identity,
+            bytes: source.as_bytes(),
+        };
+        let mut read = Counting(
+            FsResources::new(agi::MAX_RESOURCE_LEN, agi::view::frames::MAX_FRAME_LEN),
+            Vec::new(),
+        );
+        let (files, report) = compile_program(main, &mut host, &mut read);
+        assert!(files.is_none());
+        assert_eq!(
+            read.1,
+            [
+                ("big.agv".to_string(), agi::MAX_RESOURCE_LEN + 1),
+                (
+                    "art/00-00.png".to_string(),
+                    agi::view::frames::MAX_FRAME_LEN + 1
+                ),
+            ]
+        );
+        let messages: Vec<_> = report
+            .diagnostics
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect();
+        assert!(messages.contains(&"`art/00-00.png` is too large for a frame"));
+        assert!(messages.contains(&"`big.agv` is too large for an AGI view"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn entries_whose_metadata_cannot_be_read_are_listed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = test_dir("unsearchable");
+        std::fs::create_dir(dir.join("art")).unwrap();
+        std::fs::write(dir.join("art/notes.txt"), b"x").unwrap();
+        // Without search permission, the names can be listed but nothing
+        // about the entries can be found.
+        std::fs::set_permissions(dir.join("art"), std::fs::Permissions::from_mode(0o444)).unwrap();
+        let listed = read_bounded(10).list(&dir, "art");
+        std::fs::set_permissions(dir.join("art"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let entries = listed.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "notes.txt");
+        // A user who can read anything, such as root, finds the file.
+        assert!(matches!(
+            entries[0].kind,
+            EntryKind::Unknown(_) | EntryKind::File
+        ));
     }
 }
