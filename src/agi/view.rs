@@ -37,6 +37,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+pub mod encode;
+
 use super::{Invalid, vol_header};
 use crate::diagnostic::Diagnostic;
 use crate::game::Resource;
