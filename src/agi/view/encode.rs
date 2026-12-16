@@ -415,6 +415,27 @@ mod tests {
     }
 
     #[test]
+    fn the_largest_view_fits_and_one_byte_more_does_not() {
+        // One loop of three cels: a 7-byte header, a 7-byte cel table, and
+        // cels making up the rest.
+        for (len, fits) in [(MAX_RESOURCE_LEN, true), (MAX_RESOURCE_LEN + 1, false)] {
+            let mut encoder = Encoder::new(&[3]).unwrap();
+            encoder.push(cel_of_len(FULL)).unwrap();
+            encoder.push(cel_of_len(FULL)).unwrap();
+            let last = encoder.push(cel_of_len(len - 14 - 2 * FULL));
+            if fits {
+                assert_eq!(last, Ok(()));
+                let data = encoder.finish().unwrap();
+                assert_eq!(data.len(), MAX_RESOURCE_LEN);
+                assert_eq!(validate(&data), Ok(()));
+            } else {
+                assert_eq!(last, Err(TooLarge));
+                assert_eq!(encoder.finish(), Err(Unfinished::TooLarge));
+            }
+        }
+    }
+
+    #[test]
     fn oversized_views_are_rejected_before_narrowing() {
         // 100 loops of 100 cels, as two-digit frame names allow, each cel
         // one row of different colours: far more than a view holds.
