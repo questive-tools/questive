@@ -1,0 +1,36 @@
+// The lighthouse keeper: a room whose characters are drawn as PNG frames.
+
+object ego {
+    location = shore;
+    view = keeper_view;
+    x = 80;
+    y = 140;
+}
+
+picture shore_picture {
+    file = "art/beach.agp";
+}
+
+// Four loops of four cels, drawn in a paint program: right, left, down
+// and up.
+view keeper_view {
+    directory = "art/keeper/";
+}
+
+// One loop of four cels, which the gull cycles through.
+view gull_view {
+    directory = "art/gull/";
+}
+
+unmanaged object gull {
+    view = gull_view;
+}
+
+room shore {
+    picture = shore_picture;
+
+    on enter {
+        gull.show(36, 60);
+        print("The lighthouse keeper walks the shore at dusk, lantern in hand. A gull wheels overhead.");
+    }
+}
