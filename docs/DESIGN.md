@@ -772,6 +772,84 @@ object lantern {
 
 M8 adds no `look` or `examine`, no author-declared verbs, no indirect objects or prepositions, no containers, supporters, doors or scenery, no proximity, no pronouns, no multiple objects and no NPCs.
 
+### Keyboard shortcuts
+
+Accepted for #122, as a third single exception to the [feature freeze](#tutorial-driven-development-and-feature-freeze), like [Changing ego's view](#changing-egos-view) for #123, and not a wider lifting of it. A game can give the player keys that run its own code at any moment, without typing a command and without interrupting `ego`'s walking, for example to change which character the player controls, or to step through a room's pictures in a test game:
+
+```text
+view keeper_view {
+    directory = "art/keeper/";
+}
+
+view gull_view {
+    directory = "art/gull/";
+}
+
+var $hero = 0;
+
+area island {
+    // F6 changes the hero, in every room of the island.
+    on key(F6) {
+        $hero = ($hero + 1) % 2;
+        if $hero == 0 {
+            ego.set_view(keeper_view);
+        } else {
+            ego.set_view(gull_view);
+        }
+    }
+
+    room shore {
+        picture = shore_picture;
+        var $stage = 0;
+
+        // F8 steps through the shore's pictures, only on the shore.
+        on key(F8) {
+            $stage = ($stage + 1) % 3;
+            if $stage == 0 {
+                picture = shore_picture;
+            } else if $stage == 1 {
+                picture = dusk_picture;
+            } else {
+                picture = night_picture;
+            }
+        }
+    }
+}
+```
+
+**The handler.**
+
+- `on key(KEY) { ... }` is a handler, allowed in rooms and areas. It runs each time the player presses `KEY` while the player is in the room, or in a room in the area or in one of its nested areas. It is an ordinary handler: it sees the bindings an `on enter` in the same place would see, and may use every statement an `on enter` may, including `print`, `show`, `ego.set_view` and assigning `picture`. `default();` is a source-located error in it, as anywhere outside `on take` and `on drop`.
+- A shortcut for the whole game is an `on key` in an area that holds every room. There is no game-wide handler, as there is none for anything else yet (see [Future game-wide initialization](#future-game-wide-initialization)).
+- `on key` in an object, or at the top level, is a source-located error.
+- Each fragment of a room or area may have one `on key` for each key (see [Open named declarations](#open-named-declarations)); a second for the same key in one fragment is a source-located error at its key, with a note at the first. Different fragments, and different rooms and areas, may each handle the same key.
+
+**Keys.** `KEY` is a key name, not an expression or a binding, written bare: `F1` to `F10`, the function keys. Any other name, or a missing or extra argument, is a source-located error at the argument, listing the names the target accepts. Key names are target-independent; each target says which it can deliver and which it already uses, and the error for a key it cannot give a game says why:
+
+- On AGI, F5, F7 and F9 save, restore and restart the game (see [Saving, restoring and restarting](#saving-restoring-and-restarting)), so `on key(F5)`, `on key(F7)` and `on key(F9)` are errors, and a game can use F1 to F4, F6, F8 and F10. Tab, which shows the inventory, Alt+Z, which quits, the arrow keys, Enter, Escape and the keys typed into the input line have no key names, so they cannot be taken over, and the standard controls and typing behave as before.
+- Letters with Ctrl or Alt, and other keys, are left for later: hosts such as ScummVM keep some of them for themselves, and each would need checking on every interpreter.
+
+**When a handler runs.**
+
+- **Once per press.** A press runs the key's handlers once. A key held down repeats at the keyboard's own repeat rate, and each repeat is another press; how fast a target checks for keys can merge presses that arrive close together into one.
+- **Order.** When a key is pressed, its handlers run in the order of the [transition lifecycle](#areas-and-runtime-lifetime)'s entry: the outermost area's first, then each nested area's, then the room's, and within each, its fragments' handlers in effective declaration order, each with its own local scope. Every handler for the key in the current room's area chain runs, so an area's shortcut cannot be hidden by a room; a room that should not respond tests its own condition.
+- **A fully entered room.** As for typed commands, keys are handled in a room that is fully entered, after its entry, including every initializer and `on enter`, and after the room's other work for that moment. A key pressed and a command entered at the same moment run the key's handlers first. A key pressed while the room changes is discarded, not handled in either room, and a key pressed while a message is shown is taken by the message, not handled.
+- **Walking.** Handling a key does not stop `ego`, and changes nothing the handler does not change. A handler that changes `ego`'s view changes it as `ego` walks.
+- **Saving, restoring and restarting.** Pressing a key changes only what its handlers change. Restoring and restarting run no key handlers, and keys work the same afterwards; a target does not lose or duplicate its keys across any number of restarts and restores.
+
+**Pictures.** A key can be pressed any number of times in one visit, so unlike `on take` and `on drop`, whose picture changes are errors, an `on key` handler may assign `picture` as often as the player presses the key. The target must keep this within its limits however many times it happens, and restoring a saved game shows the picture that was on the screen when it was saved, as for every other picture change. Pictures and views used by `on key` handlers count as used, like those of other handlers.
+
+**On AGI.** These are implementation notes, to be confirmed while implementing:
+
+- Each key a game handles is mapped once in the whole game, with `set.key`, to an interpreter controller, as the standard keys are, when a new game starts and not again after a restart, which keeps the interpreter's key map (see [the AGI backend](agi-backend.md#saving-restoring-and-restarting)). The map holds at least 39 mappings, so the standard keys and all seven shortcuts fit. Each room's logic tests the controllers of the keys handled in it and its areas, so entering a room maps nothing.
+- The interpreter sets a key's controller for one cycle for each key event, so a held key runs its handlers at the keyboard's repeat rate, not every cycle, and `new.room` clears the controllers, so a press during a room change is discarded.
+- The interpreter records every picture drawn in a buffer of 50 entries, and stops the game when it is full, so a picture changed by a key cannot be recorded like other picture changes. Flag 7 stops the recording (`AddScript` in Sierra's `SCRIPT.C`). A change made by a key would then be drawn unrecorded, and restoring, which redraws what the buffer recorded, would draw the room's current picture again afterwards. Whether this works on 2.936 and ScummVM is to be established before it is implemented; if it does not, picture changes in `on key` are a source-located error on AGI, like those in `on take`.
+- Whether each of the seven keys reaches the game, on 2.936, ScummVM and real hardware, and how each interpreter repeats a held key, is checked before they are allowed.
+
+**Status.** Designed, not implemented yet.
+
+Out of scope for #122: keys with Ctrl or Alt, key releases and keys held down as states, changing a key's handlers while the game runs, menus, and binding keys to typed commands or to author-declared actions, which belong to M9's actions.
+
 ## Graphics and spatial interaction
 
 Rooms reference pictures; actors and animated scenery reference views. The author should be able to define positions, interaction regions, visibility, and proximity checks independently of parser grammar.
