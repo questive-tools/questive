@@ -325,10 +325,69 @@ fn standing() -> Vec<Instr> {
 /// then lets it reach the edge depends on the order of the cels, so an
 /// `east` exit may never be taken. This is warned about at the exit too.
 pub fn warnings(game: &Game, views: &[Option<view::Checked>]) -> Vec<Diagnostic> {
-    let Some(view) = game.ego_view.and_then(|index| views[index]) else {
-        return Vec::new();
-    };
+    // Every view `ego` can have: its declared view, reported at its `view`
+    // property, and each one `ego.set_view` gives it, reported where it is
+    // first named.
+    let given = game
+        .ego_views
+        .iter()
+        .filter(|&&(view, _)| Some(view) != game.ego_view)
+        .map(|&(view, span)| (view, Some(span), false));
+    let declared = game.ego_view.map(|view| (view, game.ego_view_span, true));
     let mut diagnostics = Vec::new();
+    let mut east_warned = false;
+    for (index, span, is_declared) in declared.into_iter().chain(given) {
+        let Some(view) = views[index] else { continue };
+        let whose = if is_declared {
+            "`ego`'s view,".to_string()
+        } else {
+            format!(
+                "view `{}`, given to `ego` by `ego.set_view`,",
+                game.views[index].name
+            )
+        };
+        diagnostics.extend(uneven_walking(view, span));
+        let (narrowest, widest) = view.walking_widths[0].expect("loop 0 is a walking loop");
+        let east = game
+            .rooms
+            .iter()
+            .flat_map(|room| &room.exits)
+            .find(|exit| exit.direction == Direction::East);
+        if let Some(exit) = east
+            && narrowest != widest
+            && !east_warned
+        {
+            east_warned = true;
+            let mut warning = Diagnostic::warning(
+                "`ego` may be unable to walk off the right edge of the screen on AGI",
+            )
+            .with_span(exit.span)
+            .with_label("so this exit may never be taken")
+            .with_note(format!(
+                "the cels of loop 0 of {whose} which the interpreter shows as `ego` walks \
+                 right, are from {narrowest} to {widest} pixels wide"
+            ));
+            if let (false, Some(span)) = (is_declared, span) {
+                warning = warning.with_note_at(span, "`ego` is given the view here");
+            }
+            diagnostics.push(
+                warning
+                    .with_note(
+                        "when a wider cel would cross the right edge, the interpreter moves `ego` \
+                         back instead; whether `ego` still reaches the edge depends on the order \
+                         of the cels",
+                    )
+                    .with_note("give every cel of loop 0 the same width")
+                    .with_note("this applies to every `east` exit in the game"),
+            );
+        }
+    }
+    diagnostics
+}
+
+/// The warning about a view `ego` walks with whose walking loops have cels
+/// of different widths, if they do, reported at `span`.
+fn uneven_walking(view: view::Checked, span: Option<Span>) -> Option<Diagnostic> {
     let walking = view.walking_widths.iter().flatten().count();
     let directions: &[&str] = match walking {
         4 => &["right", "left", "down", "up"],
@@ -357,13 +416,13 @@ pub fn warnings(game: &Game, views: &[Option<view::Checked>]) -> Vec<Diagnostic>
         let mut warning = Diagnostic::warning(
             "`ego` walks with cels of different widths, which can stop it near obstacles on AGI",
         );
-        if let Some(span) = game.ego_view_span {
+        if let Some(span) = span {
             warning = warning.with_span(span);
         }
         for note in uneven {
             warning = warning.with_note(note);
         }
-        diagnostics.push(
+        return Some(
             warning
                 .with_note(
                     "the interpreter tests the whole width of `ego`'s bottom row against block \
@@ -373,36 +432,7 @@ pub fn warnings(game: &Game, views: &[Option<view::Checked>]) -> Vec<Diagnostic>
                 .with_note("give every cel of a walking loop the same width"),
         );
     }
-
-    let (narrowest, widest) = view.walking_widths[0].expect("loop 0 is a walking loop");
-    let east = game
-        .rooms
-        .iter()
-        .flat_map(|room| &room.exits)
-        .find(|exit| exit.direction == Direction::East);
-    if let Some(exit) = east
-        && narrowest != widest
-    {
-        diagnostics.push(
-            Diagnostic::warning(
-                "`ego` may be unable to walk off the right edge of the screen on AGI",
-            )
-            .with_span(exit.span)
-            .with_label("so this exit may never be taken")
-            .with_note(format!(
-                "the cels of loop 0 of `ego`'s view, which the interpreter shows as `ego` \
-                 walks right, are from {narrowest} to {widest} pixels wide"
-            ))
-            .with_note(
-                "when a wider cel would cross the right edge, the interpreter moves `ego` \
-                 back instead; whether `ego` still reaches the edge depends on the order \
-                 of the cels",
-            )
-            .with_note("give every cel of loop 0 the same width")
-            .with_note("this applies to every `east` exit in the game"),
-        );
-    }
-    diagnostics
+    None
 }
 
 /// AGI's integers: the interpreter's unsigned 8-bit variables.
@@ -1195,7 +1225,8 @@ fn moves(stmts: &[Stmt], found: &mut impl FnMut(usize, usize)) {
             | Stmt::Declare { .. }
             | Stmt::Picture { .. }
             | Stmt::Default { .. }
-            | Stmt::Show { .. } => {}
+            | Stmt::Show { .. }
+            | Stmt::SetView { .. } => {}
         }
     }
 }
@@ -1655,7 +1686,8 @@ fn check_shows(
             | Stmt::Declare { .. }
             | Stmt::Picture { .. }
             | Stmt::Default { .. }
-            | Stmt::Move { .. } => {}
+            | Stmt::Move { .. }
+            | Stmt::SetView { .. } => {}
         }
     }
 }
@@ -1685,7 +1717,8 @@ fn picture_changes(stmts: &[Stmt]) -> usize {
             | Stmt::Declare { .. }
             | Stmt::Show { .. }
             | Stmt::Default { .. }
-            | Stmt::Move { .. } => 0,
+            | Stmt::Move { .. }
+            | Stmt::SetView { .. } => 0,
         })
         .sum()
 }
@@ -1705,7 +1738,8 @@ fn has_show(stmts: &[Stmt]) -> bool {
         | Stmt::Declare { .. }
         | Stmt::Picture { .. }
         | Stmt::Default { .. }
-        | Stmt::Move { .. } => false,
+        | Stmt::Move { .. }
+        | Stmt::SetView { .. } => false,
     })
 }
 
@@ -3596,6 +3630,78 @@ mod tests {
     }
 
     #[test]
+    fn views_ego_is_given_are_warned_about() {
+        // `ego`'s own view is fine, but `wide`, which it is given, walks
+        // with cels of different widths. Its warnings name where `ego` is
+        // first given it.
+        let text = "object ego { location = r; view = e; x = 80; y = 140; }\n\
+                    view e { file = \"e.agv\"; }\nview wide { file = \"w.agv\"; }\n\
+                    room r { east = r; on enter { ego.set_view(wide); ego.set_view(e); \
+                    ego.set_view(wide); } }";
+        let file = crate::source::SourceFile::new("t.qv", text);
+        let program = crate::parser::parse_source(file).unwrap();
+        let files = [
+            ("e.agv", DOT.to_vec()),
+            ("w.agv", cels_view(&[(3, 4), (4, 4)])),
+        ];
+        let mut read = |_, path: &str| match files.iter().find(|(name, _)| *name == path) {
+            Some((_, data)) => Ok(data.clone()),
+            None => Err(std::io::Error::other("no such file")),
+        };
+        let (game, diagnostics) = crate::check::check(&program, &mut read);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let game = game.unwrap();
+        let views: Vec<_> = game.views.iter().map(|v| view::check(v).ok()).collect();
+        let found = warnings(&game, &views);
+        let at = |span: Option<Span>| span.map(|span| &text[span.start..span.end]);
+        let summary: Vec<_> = found
+            .iter()
+            .map(|d| (d.message.as_str(), at(d.span)))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (
+                    "`ego` walks with cels of different widths, which can stop it near \
+                     obstacles on AGI",
+                    Some("wide")
+                ),
+                (
+                    "`ego` may be unable to walk off the right edge of the screen on AGI",
+                    Some("east")
+                ),
+            ]
+        );
+        assert_eq!(
+            &text[found[0].span.unwrap().start - 13..][..18],
+            "ego.set_view(wide)"
+        );
+        assert_eq!(
+            found[1].notes[0].message,
+            "the cels of loop 0 of view `wide`, given to `ego` by `ego.set_view`, which the \
+             interpreter shows as `ego` walks right, are from 3 to 4 pixels wide"
+        );
+        assert_eq!(at(found[1].notes[1].span), Some("wide"));
+
+        // Generating the game reports that the AGI backend cannot change
+        // `ego`'s view yet, at each call.
+        let errors = lowered(&game).unwrap_err();
+        let messages: Vec<_> = errors
+            .iter()
+            .map(|e| (e.message.as_str(), at(e.span)))
+            .collect();
+        let error = "`ego.set_view` is not supported on AGI yet";
+        assert_eq!(
+            messages,
+            [
+                (error, Some("ego.set_view(wide)")),
+                (error, Some("ego.set_view(e)")),
+                (error, Some("ego.set_view(wide)")),
+            ]
+        );
+    }
+
+    #[test]
     fn ego_and_objects_share_view_numbering() {
         // The crab's view is declared before `ego`'s, so it is view 0 and
         // `ego`'s is view 1.
@@ -4619,6 +4725,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_view_span: None,
+            ego_views: Vec::new(),
             ego_position: None,
             globals: Vec::new(),
             objects: Vec::new(),
@@ -4676,6 +4783,7 @@ mod tests {
             start_room: 0,
             ego_view: Some(1),
             ego_view_span: None,
+            ego_views: Vec::new(),
             ego_position: at(0, 37),
             globals: Vec::new(),
             objects: Vec::new(),
@@ -4696,6 +4804,7 @@ mod tests {
             start_room: 1,
             ego_view: Some(0),
             ego_view_span: None,
+            ego_views: Vec::new(),
             ego_position: at(80, 140),
             globals: Vec::new(),
             objects: Vec::new(),
@@ -4774,6 +4883,7 @@ mod tests {
             start_room: 0,
             ego_view: Some(0),
             ego_view_span: None,
+            ego_views: Vec::new(),
             ego_position: at(x, y),
             globals: Vec::new(),
             objects: Vec::new(),
@@ -4853,6 +4963,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_view_span: None,
+            ego_views: Vec::new(),
             ego_position: at(x, y),
             globals: Vec::new(),
             objects: Vec::new(),
@@ -4894,6 +5005,7 @@ mod tests {
             views: vec![view(b"not a view", true)],
             ego_view: Some(0),
             ego_view_span: None,
+            ego_views: Vec::new(),
             ..game("160", "10")
         };
         assert_eq!(
@@ -4916,6 +5028,7 @@ mod tests {
             start_room: 0,
             ego_view: Some(0),
             ego_view_span: None,
+            ego_views: Vec::new(),
             ego_position: at(10, 36),
             globals: Vec::new(),
             objects: Vec::new(),
@@ -4954,6 +5067,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_view_span: None,
+            ego_views: Vec::new(),
             ego_position: None,
             globals: Vec::new(),
             objects: Vec::new(),
@@ -5008,6 +5122,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_view_span: None,
+            ego_views: Vec::new(),
             ego_position: None,
             globals: Vec::new(),
             objects: Vec::new(),
@@ -5027,6 +5142,7 @@ mod tests {
             views: vec![view(DOT, true)],
             ego_view: Some(0),
             ego_view_span: None,
+            ego_views: Vec::new(),
             ego_position: at(80, 140),
             globals: Vec::new(),
             ..game
@@ -5056,6 +5172,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_view_span: None,
+            ego_views: Vec::new(),
             ego_position: None,
             globals: Vec::new(),
             objects: Vec::new(),
@@ -5094,6 +5211,7 @@ mod tests {
             start_room: 2,
             ego_view: None,
             ego_view_span: None,
+            ego_views: Vec::new(),
             ego_position: None,
             globals: Vec::new(),
             objects: Vec::new(),
@@ -5115,6 +5233,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_view_span: None,
+            ego_views: Vec::new(),
             ego_position: None,
             globals: Vec::new(),
             objects: Vec::new(),
@@ -5142,6 +5261,7 @@ mod tests {
                 start_room: 0,
                 ego_view: None,
                 ego_view_span: None,
+                ego_views: Vec::new(),
                 ego_position: None,
                 globals: Vec::new(),
                 objects: Vec::new(),
@@ -5161,6 +5281,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_view_span: None,
+            ego_views: Vec::new(),
             ego_position: None,
             globals: Vec::new(),
             objects: Vec::new(),
@@ -5180,6 +5301,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_view_span: None,
+            ego_views: Vec::new(),
             ego_position: None,
             globals: Vec::new(),
             objects: Vec::new(),
@@ -5206,6 +5328,7 @@ mod tests {
                 start_room: 0,
                 ego_view: None,
                 ego_view_span: None,
+                ego_views: Vec::new(),
                 ego_position: None,
                 globals: Vec::new(),
                 objects: Vec::new(),
@@ -5225,6 +5348,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_view_span: None,
+            ego_views: Vec::new(),
             ego_position: None,
             globals: Vec::new(),
             objects: Vec::new(),
@@ -5278,6 +5402,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_view_span: None,
+            ego_views: Vec::new(),
             ego_position: None,
             globals: Vec::new(),
             objects: Vec::new(),
@@ -5340,6 +5465,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_view_span: None,
+            ego_views: Vec::new(),
             ego_position: None,
             globals: Vec::new(),
             objects: Vec::new(),
@@ -5363,6 +5489,7 @@ mod tests {
             start_room: 0,
             ego_view: None,
             ego_view_span: None,
+            ego_views: Vec::new(),
             ego_position: None,
             globals: Vec::new(),
             objects: Vec::new(),

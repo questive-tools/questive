@@ -11,7 +11,7 @@
 
 mod scope;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 
@@ -107,6 +107,13 @@ struct World<'a> {
     pictures: &'a HashMap<&'a str, usize>,
     /// Whether each picture is assigned by a statement.
     assigned: &'a [Cell<bool>],
+    /// The views by name: each one's index in [`Game::views`].
+    views: &'a HashMap<&'a str, usize>,
+    /// The views `ego` is given by `ego.set_view`, as for
+    /// [`Game::ego_views`].
+    ego_views: &'a RefCell<Vec<(usize, Span)>>,
+    /// Whether `ego` declares a view, which `ego.set_view` needs.
+    ego_drawn: bool,
     /// Whether the statements are in a room's `on draw`, which prepares
     /// the room before it is shown, and so cannot print or show anything.
     drawing: bool,
@@ -542,10 +549,15 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
     }
     let picture_index = pictures.index.clone();
     let assigned = vec![Cell::new(false); pictures.list.len()];
+    let view_index = views.index.clone();
+    let ego_views = RefCell::new(Vec::new());
     let world = World {
         names: &names,
         pictures: &picture_index,
         assigned: &assigned,
+        views: &view_index,
+        ego_views: &ego_views,
+        ego_drawn,
         drawing: false,
         commanding: false,
     };
@@ -854,6 +866,10 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
     for (resource, assigned) in pictures.list.iter_mut().zip(&assigned) {
         resource.used |= assigned.get();
     }
+    let ego_views = ego_views.into_inner();
+    for &(view, _) in &ego_views {
+        views.list[view].used = true;
+    }
 
     // Exits are valid without a view for `ego`, but for now the player can
     // only take them by walking `ego`, which needs one. Warn once.
@@ -915,6 +931,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
             start_room,
             ego_view: ego.view,
             ego_view_span: ego.view_span,
+            ego_views,
             ego_position: ego.position,
             globals,
             objects,
@@ -2179,7 +2196,8 @@ fn call_statement(
 
 /// The methods, for notes about a method that cannot be found.
 const METHODS_NOTE: &str = "the methods are `show`, on unmanaged objects, `move_to`, `remove`, \
-                            `is_in` and `is_nowhere`, on managed objects, and `ego.has`";
+                            `is_in` and `is_nowhere`, on managed objects, and `ego.has` and \
+                            `ego.set_view`";
 
 fn unknown_method(call: &MethodCall) -> Diagnostic {
     Diagnostic::error(format!("cannot find method `{}`", call.method.name))
@@ -2478,7 +2496,7 @@ fn query(
             );
             (object, ok.then_some(Location::Nowhere))
         }
-        "show" | "move_to" | "remove" => {
+        "show" | "move_to" | "remove" | "set_view" => {
             diagnostics.push(
                 Diagnostic::error(format!(
                     "`{method}` returns nothing, so it cannot be used as a value"
@@ -2503,8 +2521,58 @@ fn query(
     })
 }
 
-/// Checks a method call statement: `show`, on unmanaged objects, or one
-/// that moves a managed object.
+/// Checks `ego.set_view(VIEW)`, and records the view as one `ego` can
+/// have.
+fn set_view_statement(
+    call: &MethodCall,
+    world: &World,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Stmt> {
+    if call.receiver.name != "ego" {
+        diagnostics.push(
+            Diagnostic::error("`set_view` can only be called on `ego`")
+                .with_span(call.method.span)
+                .with_note("only `ego`'s view can be changed as the game runs, so far"),
+        );
+        return None;
+    }
+    if !argument_count(call, &[1], "it is the view to give `ego`", diagnostics) {
+        return None;
+    }
+    let name = match resolve(&call.args[0], "set_view", Kind::View, world.names) {
+        Ok(name) => name,
+        Err(diagnostic) => {
+            diagnostics.push(diagnostic);
+            return None;
+        }
+    };
+    // Without a declared `ego`, its absence has been reported.
+    if !world.ego_drawn {
+        if world.names.contains_key("ego") {
+            diagnostics.push(
+                Diagnostic::error("`ego.set_view` needs `ego` to have a `view`")
+                    .with_span(call.span)
+                    .with_note(
+                        "give `ego` a `view` and a starting position, which it is drawn with \
+                         until its view is changed",
+                    ),
+            );
+        }
+        return None;
+    }
+    let view = world.views[name];
+    let mut ego_views = world.ego_views.borrow_mut();
+    if !ego_views.iter().any(|&(given, _)| given == view) {
+        ego_views.push((view, call.args[0].span()));
+    }
+    Some(Stmt::SetView {
+        view,
+        span: call.span,
+    })
+}
+
+/// Checks a method call statement: `show`, on unmanaged objects, one that
+/// moves a managed object, or `ego.set_view`.
 fn method_statement(
     call: &MethodCall,
     scope: &Scope,
@@ -2515,6 +2583,7 @@ fn method_statement(
     match method {
         "show" => {}
         "move_to" | "remove" => return move_statement(call, scope, diagnostics),
+        "set_view" => return set_view_statement(call, world, diagnostics),
         "is_in" | "is_nowhere" | "has" => {
             diagnostics.push(
                 Diagnostic::error(format!(
@@ -4150,7 +4219,8 @@ mod tests {
                     | Stmt::Quit { .. }
                     | Stmt::Picture { .. }
                     | Stmt::Default { .. }
-                    | Stmt::Move { .. } => {}
+                    | Stmt::Move { .. }
+                    | Stmt::SetView { .. } => {}
                 }
             }
         }
@@ -5311,6 +5381,114 @@ mod tests {
                 ..
             }]
         ));
+    }
+
+    #[test]
+    fn set_view_records_the_views_ego_is_given() {
+        // `ego` is given `w` twice and `x` once, and its own view, `v`,
+        // again, in a room's handlers and an object's: each view is
+        // recorded once, where it is first named, and is used, so no view
+        // is warned about.
+        let text = "object ego { location = r; view = v; x = 10; y = 50; }\n\
+                    view v { file = \"v.agv\"; } view w { file = \"v.agv\"; }\n\
+                    view x { file = \"v.agv\"; }\n\
+                    object shell { name = \"a shell\"; words = \"shell\"; location = r;\n\
+                        on take { ego.set_view(v); } }\n\
+                    room r {\n\
+                        on draw { ego.set_view(x); }\n\
+                        on enter { ego.set_view(w); if true { ego.set_view(w); } }\n\
+                    }";
+        let game = check_text(text).unwrap();
+        let named: Vec<(usize, &str)> = game
+            .ego_views
+            .iter()
+            .map(|&(view, span)| (view, &text[span.start..span.end]))
+            .collect();
+        assert_eq!(named, [(2, "x"), (1, "w"), (0, "v")]);
+        assert!(game.views.iter().all(|view| view.used));
+        let call = |view| Stmt::SetView {
+            view,
+            span: Span::new(0, 0),
+        };
+        let without_spans = |stmt: &Stmt| match stmt {
+            Stmt::SetView { view, .. } => call(*view),
+            other => other.clone(),
+        };
+        assert_eq!(
+            game.rooms[0]
+                .on_draw
+                .iter()
+                .map(without_spans)
+                .collect::<Vec<_>>(),
+            [call(2)]
+        );
+        assert_eq!(without_spans(&game.rooms[0].on_enter[0]), call(1));
+    }
+
+    #[test]
+    fn set_view_errors() {
+        let explained = |body: &str| -> Vec<(String, String)> {
+            let text = format!("{PLACES}room r {{ on enter {{ {body} }} }}");
+            explain(&text)
+                .into_iter()
+                .map(|(message, at, _)| (message, at.to_string()))
+                .collect()
+        };
+        let one = |message: &str, at: &str| vec![(message.to_string(), at.to_string())];
+        let cases = [
+            (
+                "crab.set_view(v);",
+                "`set_view` can only be called on `ego`",
+                "set_view",
+            ),
+            (
+                "shell.set_view(v);",
+                "`set_view` can only be called on `ego`",
+                "set_view",
+            ),
+            (
+                "ego.set_view();",
+                "`set_view` takes 1 argument but 0 were given",
+                "ego.set_view()",
+            ),
+            (
+                "ego.set_view(v, v);",
+                "`set_view` takes 1 argument but 2 were given",
+                "ego.set_view(v, v)",
+            ),
+            ("ego.set_view(p);", "`set_view` must name a view", "p"),
+            (
+                "ego.set_view(\"v\");",
+                "`set_view` must name a view",
+                "\"v\"",
+            ),
+            (
+                "ego.set_view(nothing);",
+                "cannot find view `nothing`",
+                "nothing",
+            ),
+            (
+                "if ego.set_view(v) {}",
+                "`set_view` returns nothing, so it cannot be used as a value",
+                "set_view",
+            ),
+        ];
+        for (body, message, at) in cases {
+            assert_eq!(explained(body), one(message, at), "{body}");
+        }
+        // `ego` needs a view of its own to start with.
+        let text = "object ego { location = r; }\nview v { file = \"v.agv\"; }\n\
+                    room r { on enter { ego.set_view(v); } }";
+        assert_eq!(
+            explain(text)
+                .into_iter()
+                .map(|(message, at, _)| (message, at))
+                .collect::<Vec<_>>(),
+            [(
+                "`ego.set_view` needs `ego` to have a `view`".to_string(),
+                "ego.set_view(v)"
+            )]
+        );
     }
 
     #[test]

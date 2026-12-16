@@ -29,6 +29,11 @@ pub struct Game {
     /// The value of `ego`'s `view` property, where problems with how the
     /// view suits walking are reported.
     pub ego_view_span: Option<Span>,
+    /// The views `ego` is given by `ego.set_view`, each once, in the order
+    /// they are first named: an index into `views`, which is marked as
+    /// used, and the first argument naming it, where problems with how the
+    /// view suits walking are reported.
+    pub ego_views: Vec<(usize, Span)>,
     /// Where `ego` is when the game starts. A game whose `ego` has a view
     /// always has one.
     pub ego_position: Option<Position>,
@@ -419,6 +424,16 @@ pub enum Stmt {
         object: usize,
         to: Location,
         position: Option<(Expr, Expr)>,
+        /// The whole call.
+        span: Span,
+    },
+    /// `ego.set_view(VIEW)`: gives `ego` a view, an index into
+    /// [`Game::views`], from now on. Outside `on draw`, it is shown at
+    /// once, keeping `ego`'s position and, where the view has them, its
+    /// loop and cel; in `on draw`, it is the view `ego` enters the room
+    /// with.
+    SetView {
+        view: usize,
         /// The whole call.
         span: Span,
     },

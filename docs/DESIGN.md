@@ -500,7 +500,7 @@ Switching any number of times between views the room has loaded adds no entries,
 
 **Testing.** The implementation is to be tested on the stock 2.936 interpreter and on ScummVM, with a small test game: switching repeatedly while walking and while standing, among views of different sizes, including one of one loop of one cel, and between views of two and four loops; switching while standing, to a view of one loop and back, without moving, which shows the facing limitation above; switching near the screen's edges, the room's control lines and other objects, while standing and while walking; switching in `on draw`, on the first entry and later ones; room transitions; saving, restoring and restarting; and rooms at the limit of the script buffer, with views shared between `ego` and other objects.
 
-**Status.** Designed; not yet implemented.
+**Status.** The statement and the checks when compiling are implemented, except the check of the starting position against views given in `on draw`. The AGI backend does not generate it yet, and reports each `ego.set_view` as not supported.
 
 ## Future game-wide initialization
 
