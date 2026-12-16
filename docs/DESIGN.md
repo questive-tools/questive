@@ -469,7 +469,7 @@ room shore {
 
 **What changes.**
 
-- Outside `on draw`, the new view takes effect at once. Nothing else about `ego` changes: its room, the player's inventory, whether the player controls it, whether it is walking or standing and in which direction, and its position. The room is not entered again and its picture is not redrawn.
+- Outside `on draw`, the new view takes effect at once: it is `ego`'s view from that statement on, for everything that follows, though the target may only draw it when it next updates the screen. On AGI that is at the end of the interpreter's cycle, so a message printed after `set_view` in the same handler appears over `ego` still drawn with its old view, which changes once the message is dismissed. Drawing `ego` at once, for example before such a message, is a possible later addition, if the target can do it reliably. Nothing else about `ego` changes: its room, the player's inventory, whether the player controls it, whether it is walking or standing and in which direction, and its position. The room is not entered again and its picture is not redrawn.
 - `ego`'s position is anchored as always: `x` is the column of its left edge and `y` the row of its bottom edge. A wider view grows to the right, and a taller one upward.
 - `ego` keeps the loop it is shown with if the new view has that loop, and otherwise shows loop 0.
 - A walking `ego` keeps its cel if its loop in the new view has it, and otherwise shows cel 0; it goes on cycling through the cels of that loop. A standing `ego` shows cel 0 of its loop in the new view at once, the standing pose, by the convention that [cel 0 is the standing pose](#views-from-directories-of-png-frames), and goes on standing until the player moves it.
