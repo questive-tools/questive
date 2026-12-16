@@ -65,15 +65,16 @@ art/keeper/03-00.png  03-01.png  03-02.png  03-03.png    # loop 3: walking up
 ```
 
 - Loops and cels are numbered from 0 with no gaps. A missing frame, such as `00-02.png` when `00-03.png` exists, is an error naming it.
-- A walking character has four loops, in the interpreter's order: right, left, down, up. Cel 0 of each loop is the pose `ego` stands in when it stops; the other cels are the steps it cycles through as it walks.
+- The interpreter turns a walking character to face the way it walks only if its view has two, three or four loops. With four, like the keeper's, they face right, left, down and up, in that order. With two or three, loops 0 and 1 face right and left, and the character keeps the loop it has when it walks straight up or down. With one loop, or more than four, the loop never changes as it walks. Cel 0 of each loop is the pose `ego` stands in when it stops; the other cels are the steps it cycles through as it walks.
 - Other files in the directory are ignored if their names do not end in `.png`, so notes, `.aseprite` or `.xcf` project files and folders of old drafts can live beside the frames. A `.png` file not named like a frame, such as `00-01-old.png`, is an error, so that a misnamed frame is never left out silently.
+- The `.png` ending may be in any case, so `00-00.PNG` is a frame too, but the numbers must not repeat: `00-00.png` and `00-00.PNG` side by side, which a case-sensitive file system allows, is an error. Keep to one spelling, such as lower case, so that the directory means the same on Windows, macOS and Linux.
 - A view can be built up a little at a time: one loop of one cel is a complete view.
 
 ## Drawing the frames
 
 AGI's pictures are 160 pixels wide and 168 high, and its pixels are twice as wide as they are high. Draw each AGI pixel as **two identical pixels side by side**, so the image looks right in a paint program at its real shape: the keeper is 7 AGI pixels wide, so each of his frames is 14 pixels wide and 16 high. A frame may be up to 320 × 168 pixels.
 
-- **Width.** A frame's width is even, and pixels 0 and 1, 2 and 3, and so on, are the same. A pair that differs is an error giving its position, so an image drawn at the wrong scale is reported rather than squashed.
+- **Width.** A frame's width is even, and pixels 0 and 1, 2 and 3, and so on, are the same. An opaque pair must match exactly; a pair of fully transparent pixels always counts as the same, whatever colours the paint program kept under the transparency. A pair that differs is an error giving its position, so an image drawn at the wrong scale is reported rather than squashed.
 - **Transparency.** Every pixel is fully transparent or fully opaque. Turn off anti-aliasing and soft brushes: a partly transparent pixel is an error.
 - **Colours.** Every opaque pixel is one of the 16 EGA colours, listed in [the AGI backend](../../agi-backend.md#views-from-png-frames), and one frame may use at most 15 of them, as AGI needs one colour that the cel does not use to mark its transparent pixels. Loading the palette into the paint program and drawing only with it is the easiest way to keep to it.
 - **Same widths when walking.** Give all the cels of a walking loop the same width. The interpreter tests the width of the cel being shown against obstacles, so a loop whose cels differ in width can stop `ego` near them, and `qvc` warns about it.
@@ -87,7 +88,7 @@ The keeper carries his lantern in his right hand. Walking right, that hand is th
 
 `qvc --check keeper.qv` reads and checks every frame without writing a game. Every problem is reported at the `directory` string and names the file, and a problem with particular pixels gives the position of the first and how many others there are, counted from x = 0, y = 0 at the top left of the image. Every bad frame is reported at once.
 
-Paint programs sometimes save colours that are slightly off. Here, the boots in the second cel of the right-facing loop were saved as `#010100` instead of black, `#000000`:
+Paint programs sometimes save colours that are slightly off. Here, every black pixel in the second cel of the right-facing loop, the keeper's eye and his boots, was saved as `#010100` instead of black, `#000000`. The eye is the first, at x = 8, y = 2, and the eye and boots are 10 image pixels in all:
 
 ```console
 error: `art/keeper/00-01.png` uses colours that are not in the EGA palette
