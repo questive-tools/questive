@@ -65,6 +65,10 @@ use super::lower::{FORMAT_STRINGS, Messages, Piece, check_text, encode, escape, 
 /// backend uses.
 const VARS: &[RangeInclusive<u8>] = &[32..=199, 206..=255];
 
+/// The variables Questive may use in a game that changes `ego`'s view:
+/// [`VARS`] without [`EGO_VIEW_VAR`].
+const VARS_CHANGING_EGO_VIEW: &[RangeInclusive<u8>] = &[32..=199, 207..=255];
+
 /// The flags Questive may use: all but f0 to f16, which the interpreter
 /// uses, a margin above them, and f200 to f202, which the backend uses.
 const FLAGS: &[RangeInclusive<u8>] = &[32..=199, 203..=255];
@@ -73,6 +77,22 @@ const FLAGS: &[RangeInclusive<u8>] = &[32..=199, 203..=255];
 /// is being prepared, and then the one on the screen. It is saved with the
 /// game, like every variable.
 pub const PICTURE_VAR: u8 = 200;
+
+/// The number of the view `ego` has, in a game that changes it with
+/// `ego.set_view` (see [`changes_ego_view`]), which is the only kind of
+/// game that reserves it: set to `ego`'s declared view when a game starts or
+/// restarts, and used to load and set it on entering each room. It is
+/// saved with the game, like every variable.
+pub const EGO_VIEW_VAR: u8 = 206;
+
+/// The animated object showing `ego`.
+pub const EGO: u8 = 0;
+
+/// Whether `game` changes `ego`'s view with `ego.set_view`, and so keeps
+/// it in [`EGO_VIEW_VAR`].
+pub fn changes_ego_view(game: &Game) -> bool {
+    !game.ego_views.is_empty()
+}
 
 /// The message shown when a program divides by zero.
 pub const DIVISION_BY_ZERO: &str = "Questive runtime error: division by zero.";
@@ -111,11 +131,16 @@ struct Pools {
     flags: Pool,
 }
 
-impl Default for Pools {
-    fn default() -> Self {
+impl Pools {
+    /// Every variable and flag the game's bindings may use.
+    fn new(game: &Game) -> Self {
         Pools {
             vars: Pool {
-                ranges: VARS,
+                ranges: if changes_ego_view(game) {
+                    VARS_CHANGING_EGO_VIEW
+                } else {
+                    VARS
+                },
                 used: 0,
             },
             flags: Pool {
@@ -194,7 +219,7 @@ pub struct Storage {
 /// Allocates storage for the bindings in `folded`, which is `game` folded.
 pub fn allocate(game: &Game, folded: &Folded) -> Result<Storage, Vec<Diagnostic>> {
     let mut diagnostics = Vec::new();
-    let mut pools = Pools::default();
+    let mut pools = Pools::new(game);
     let positions = game
         .managed
         .iter()
@@ -404,6 +429,8 @@ pub struct Code<'a> {
     shown: BTreeSet<usize>,
     /// The number of each of the game's pictures that is used.
     pictures: &'a [Option<u8>],
+    /// The number of each of the game's views that is used.
+    views: &'a [Option<u8>],
     /// The logic number of each of the game's rooms.
     rooms: &'a [u8],
     /// The animated objects showing the game's objects.
@@ -447,6 +474,7 @@ impl<'a> Code<'a> {
             locals,
             shown: BTreeSet::new(),
             pictures: &[],
+            views: &[],
             rooms: &[],
             animated: &NO_ANIMATED,
             drawing: false,
@@ -460,6 +488,12 @@ impl<'a> Code<'a> {
     /// Gives the numbers of the game's pictures, for picture assignments.
     pub fn with_pictures(mut self, pictures: &'a [Option<u8>]) -> Self {
         self.pictures = pictures;
+        self
+    }
+
+    /// Gives the numbers of the game's views, for `ego.set_view`.
+    pub fn with_views(mut self, views: &'a [Option<u8>]) -> Self {
+        self.views = views;
         self
     }
 
@@ -714,8 +748,16 @@ impl<'a> Code<'a> {
             } => self.statement(|code, out| code.if_chain(branches, otherwise, out), out),
             Stmt::Block { body } => self.stmts(body, out),
             Stmt::Declare { local, value } => self.declare(*local, value, out),
-            // Reported by `lower`, which does not generate code for it yet.
-            Stmt::SetView { .. } => {}
+            // `ego` is given the view from now on. Outside `on draw` it is
+            // shown at once; `on draw` runs before `ego` is set up for the
+            // room, which then uses the view chosen.
+            Stmt::SetView { view, .. } => {
+                let number = self.views[*view].expect("a view `ego` is given is used");
+                out.push(Instr::AssignN(EGO_VIEW_VAR, number));
+                if !self.drawing {
+                    out.extend([Instr::LoadView(number), Instr::SetView(EGO, number)]);
+                }
+            }
             Stmt::Show { object, x, y, .. } => {
                 // `position` needs the object not to be drawn, and `erase`
                 // and `draw` leave its cel alone, so it keeps its phase.
@@ -1909,6 +1951,9 @@ mod tests {
         let vars = all(VARS);
         assert!(vars.iter().all(|&v| v > 26 && !(200..=205).contains(&v)));
         assert_eq!(vars.len(), 218);
+        let vars = all(VARS_CHANGING_EGO_VIEW);
+        assert!(vars.iter().all(|&v| v > 26 && !(200..=206).contains(&v)));
+        assert_eq!(vars.len(), 217);
         let flags = all(FLAGS);
         assert!(flags.iter().all(|&f| f > 16 && !(200..=202).contains(&f)));
         assert_eq!(flags.len(), 221);

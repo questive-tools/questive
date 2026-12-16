@@ -68,6 +68,9 @@ pub struct Object {
     /// Whether `animate.obj` has set it up since the last `new.room`. Only
     /// an object that is set up can be drawn.
     pub animated: bool,
+    /// The view `set.view` or `set.view.v` last gave it. The object keeps
+    /// it across `new.room`, as the interpreter's object table does.
+    pub view: Option<u8>,
 }
 
 /// An entry in the script buffer.
@@ -441,6 +444,10 @@ impl Machine {
                     self.record(Entry::LoadView(arg(0)));
                     2
                 }
+                0x1F => {
+                    self.record(Entry::LoadView(self.vars[var(0)]));
+                    2
+                }
                 0x1A => {
                     self.events.push(Event::ShowPic);
                     1
@@ -528,7 +535,21 @@ impl Machine {
                     self.object(arg(0)).cel = arg(1);
                     3
                 }
-                0x29 => 3,
+                0x29 | 0x2A => {
+                    let view = if op == 0x29 {
+                        arg(1)
+                    } else {
+                        self.vars[var(1)]
+                    };
+                    // `SetView` in Sierra's `VIEW.C` stops the game with an
+                    // error if the view is not loaded in this room.
+                    assert!(
+                        self.script.contains(&Entry::LoadView(view)),
+                        "setting view {view}, which is not loaded"
+                    );
+                    self.object(arg(0)).view = Some(view);
+                    3
+                }
                 0xFF => {
                     let (holds, end) = self.condition(code, pc + 1);
                     let len = usize::from(u16::from_le_bytes([code[end], code[end + 1]]));
