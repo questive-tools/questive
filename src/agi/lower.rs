@@ -207,6 +207,8 @@ const MAX_OBJECTS: usize = 15;
 const HORIZON: u64 = 36;
 /// The highest logic number.
 const MAX_LOGIC: usize = 255;
+/// The most views a game can use: they are numbered from 0 to 255.
+const MAX_VIEWS: usize = 256;
 /// The most rooms a game with managed objects can have: an item in room 255
 /// is carried.
 const MAX_ROOMS_WITH_ITEMS: usize = 254;
@@ -335,52 +337,58 @@ pub fn warnings(game: &Game, views: &[Option<view::Checked>]) -> Vec<Diagnostic>
         .map(|&(view, span)| (view, Some(span), false));
     let declared = game.ego_view.map(|view| (view, game.ego_view_span, true));
     let mut diagnostics = Vec::new();
-    let mut east_warned = false;
+    // The views whose loop 0, shown as `ego` walks right, has cels of
+    // different widths: how each is described, its widths and where `ego`
+    // is given it, if it is not `ego`'s own.
+    let mut uneven_right = Vec::new();
     for (index, span, is_declared) in declared.into_iter().chain(given) {
         let Some(view) = views[index] else { continue };
-        let whose = if is_declared {
-            "`ego`'s view,".to_string()
-        } else {
-            format!(
-                "view `{}`, given to `ego` by `ego.set_view`,",
-                game.views[index].name
-            )
-        };
         diagnostics.extend(uneven_walking(view, span));
         let (narrowest, widest) = view.walking_widths[0].expect("loop 0 is a walking loop");
-        let east = game
-            .rooms
-            .iter()
-            .flat_map(|room| &room.exits)
-            .find(|exit| exit.direction == Direction::East);
-        if let Some(exit) = east
-            && narrowest != widest
-            && !east_warned
-        {
-            east_warned = true;
-            let mut warning = Diagnostic::warning(
-                "`ego` may be unable to walk off the right edge of the screen on AGI",
-            )
-            .with_span(exit.span)
-            .with_label("so this exit may never be taken")
-            .with_note(format!(
+        if narrowest != widest {
+            let whose = if is_declared {
+                "`ego`'s view,".to_string()
+            } else {
+                format!(
+                    "view `{}`, given to `ego` by `ego.set_view`,",
+                    game.views[index].name
+                )
+            };
+            uneven_right.push((whose, narrowest, widest, span.filter(|_| !is_declared)));
+        }
+    }
+    let east = game
+        .rooms
+        .iter()
+        .flat_map(|room| &room.exits)
+        .find(|exit| exit.direction == Direction::East);
+    if let Some(exit) = east
+        && !uneven_right.is_empty()
+    {
+        let mut warning = Diagnostic::warning(
+            "`ego` may be unable to walk off the right edge of the screen on AGI",
+        )
+        .with_span(exit.span)
+        .with_label("so this exit may never be taken");
+        for (whose, narrowest, widest, given_at) in uneven_right {
+            warning = warning.with_note(format!(
                 "the cels of loop 0 of {whose} which the interpreter shows as `ego` walks \
                  right, are from {narrowest} to {widest} pixels wide"
             ));
-            if let (false, Some(span)) = (is_declared, span) {
+            if let Some(span) = given_at {
                 warning = warning.with_note_at(span, "`ego` is given the view here");
             }
-            diagnostics.push(
-                warning
-                    .with_note(
-                        "when a wider cel would cross the right edge, the interpreter moves `ego` \
-                         back instead; whether `ego` still reaches the edge depends on the order \
-                         of the cels",
-                    )
-                    .with_note("give every cel of loop 0 the same width")
-                    .with_note("this applies to every `east` exit in the game"),
-            );
         }
+        diagnostics.push(
+            warning
+                .with_note(
+                    "when a wider cel would cross the right edge, the interpreter moves `ego` \
+                     back instead; whether `ego` still reaches the edge depends on the order \
+                     of the cels",
+                )
+                .with_note("give every cel of loop 0 the same width")
+                .with_note("this applies to every `east` exit in the game"),
+        );
     }
     diagnostics
 }
@@ -446,7 +454,25 @@ const LIMITS: fold::Limits = fold::Limits {
 /// each of `game.views`, or `None` for an invalid one, whose error has been
 /// reported. Checks that depend on an invalid view are skipped.
 pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, Vec<Diagnostic>> {
-    let mut diagnostics = Vec::new();
+    let mut diagnostics = unsupported(game);
+    let used_views: Vec<&crate::game::Resource> =
+        game.views.iter().filter(|view| view.used).collect();
+    if let Some(extra) = used_views.get(MAX_VIEWS) {
+        diagnostics.push(
+            Diagnostic::error("too many views for AGI")
+                .with_span(extra.path_span)
+                .with_note(format!(
+                    "this is view {} of the {} the game uses, in declaration order",
+                    MAX_VIEWS + 1,
+                    used_views.len()
+                ))
+                .with_note(format!(
+                    "AGI numbers views from 0 to {}, so a game can use at most {MAX_VIEWS}",
+                    MAX_VIEWS - 1
+                )),
+        );
+        return Err(diagnostics);
+    }
     if game.rooms.len() > MAX_LOGIC {
         let extra = &game.rooms[MAX_LOGIC];
         diagnostics.push(
@@ -1196,6 +1222,69 @@ fn live_handlers<'a>(game: &'a Game, folded: &'a fold::Folded) -> impl Iterator<
         .flat_map(|(_, folded)| [&folded.on_take, &folded.on_drop])
         .flatten()
         .map(Vec::as_slice)
+}
+
+/// Reports each `ego.set_view` in the game once, in source order, as not
+/// supported yet, including those in branches that can never run and in
+/// area handlers that several rooms run.
+fn unsupported(game: &Game) -> Vec<Diagnostic> {
+    fn calls(stmts: &[Stmt], found: &mut Vec<Span>) {
+        for stmt in stmts {
+            match stmt {
+                Stmt::SetView { span, .. } => found.push(*span),
+                Stmt::If {
+                    branches,
+                    otherwise,
+                } => {
+                    for branch in branches {
+                        calls(&branch.body, found);
+                    }
+                    calls(otherwise, found);
+                }
+                Stmt::Block { body } => calls(body, found),
+                Stmt::Print { .. }
+                | Stmt::Quit { .. }
+                | Stmt::Picture { .. }
+                | Stmt::Assign { .. }
+                | Stmt::Declare { .. }
+                | Stmt::Show { .. }
+                | Stmt::Default { .. }
+                | Stmt::Move { .. } => {}
+            }
+        }
+    }
+    let handlers = game
+        .rooms
+        .iter()
+        .flat_map(|room| [&room.on_draw, &room.on_enter])
+        .chain(
+            game.areas
+                .iter()
+                .flat_map(|area| [&area.on_enter, &area.on_exit]),
+        )
+        .chain(
+            game.managed
+                .iter()
+                .flat_map(|object| [&object.on_take, &object.on_drop])
+                .flatten(),
+        );
+    let mut found = Vec::new();
+    for stmts in handlers {
+        calls(stmts, &mut found);
+    }
+    found.sort_by_key(|span| span.start);
+    found.dedup();
+    found
+        .into_iter()
+        .map(|span| {
+            Diagnostic::error("`ego.set_view` is not supported on AGI yet")
+                .with_span(span)
+                .with_note(
+                    "the statement is checked, but the AGI backend cannot change `ego`'s view as \
+                     the game runs yet",
+                )
+        })
+        .collect()
 }
 
 /// Calls `found` with the object and room of every move to a room in
@@ -3699,6 +3788,141 @@ mod tests {
                 (error, Some("ego.set_view(wide)")),
             ]
         );
+    }
+
+    /// Checks `text`, whose views are all `DOT` but for those in `files`,
+    /// returning the game and the views as `compile_v2` checks them.
+    fn checked_game(text: &str, files: &[(&str, Vec<u8>)]) -> (Game, Vec<Option<view::Checked>>) {
+        let file = crate::source::SourceFile::new("t.qv", text);
+        let program = crate::parser::parse_source(file).unwrap();
+        let mut read = |_, path: &str| {
+            Ok(match files.iter().find(|(name, _)| *name == path) {
+                Some((_, data)) => data.clone(),
+                None => DOT.to_vec(),
+            })
+        };
+        let (game, diagnostics) = crate::check::check(&program, &mut read);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let game = game.unwrap();
+        let views = game.views.iter().map(|v| view::check(v).ok()).collect();
+        (game, views)
+    }
+
+    #[test]
+    fn set_view_is_reported_once_wherever_it_is() {
+        // In a branch that can never run, and in an area's handler, which
+        // both of the area's rooms run.
+        let text = "object ego { location = a; view = e; x = 80; y = 140; }\n\
+                    view e { file = \"e.agv\"; } view w { file = \"w.agv\"; }\n\
+                    area land { on enter { ego.set_view(w); } room a { east = b; } \
+                    room b { west = a; } }\n\
+                    room c { on enter { if false { ego.set_view(e); } } }";
+        let (game, views) = checked_game(text, &[]);
+        let errors = lower(&game, &views).unwrap_err();
+        let at: Vec<_> = errors
+            .iter()
+            .map(|e| {
+                let span = e.span.unwrap();
+                (e.message.as_str(), &text[span.start..span.end])
+            })
+            .collect();
+        let error = "`ego.set_view` is not supported on AGI yet";
+        assert_eq!(at, [(error, "ego.set_view(w)"), (error, "ego.set_view(e)")]);
+    }
+
+    #[test]
+    fn a_game_can_use_at_most_256_views() {
+        let game_of = |count: usize| {
+            let mut text =
+                String::from("object ego { location = r; view = v0; x = 80; y = 140; }\n");
+            let mut calls = String::new();
+            for n in 0..count {
+                text += &format!("view v{n} {{ file = \"v{n}.agv\"; }}\n");
+                calls += &format!("ego.set_view(v{n}); ");
+            }
+            text += &format!("room r {{ on enter {{ {calls} }} }}");
+            text
+        };
+        let messages = |count: usize| -> Vec<String> {
+            let text = game_of(count);
+            let (game, views) = checked_game(&text, &[]);
+            lower(&game, &views)
+                .unwrap_err()
+                .into_iter()
+                .map(|e| e.message)
+                .filter(|m| !m.starts_with("`ego.set_view`"))
+                .collect()
+        };
+        // 256 views are numbered, and only `set_view` is reported.
+        assert!(messages(256).is_empty());
+        // The 257th is an error at its path, not a panic.
+        let text = game_of(257);
+        let (game, views) = checked_game(&text, &[]);
+        let errors = lower(&game, &views).unwrap_err();
+        let error = errors
+            .iter()
+            .find(|e| e.message == "too many views for AGI")
+            .unwrap();
+        let span = error.span.unwrap();
+        assert_eq!(&text[span.start..span.end], "\"v256.agv\"");
+        assert_eq!(
+            error.notes[0].message,
+            "this is view 257 of the 257 the game uses, in declaration order"
+        );
+    }
+
+    #[test]
+    fn every_view_that_cannot_reach_the_right_edge_is_named() {
+        // `ego`'s own view and two it is given walk right with cels of
+        // different widths; one more it is given does not.
+        let uneven = cels_view(&[(3, 4), (4, 4)]);
+        let text = "object ego { location = r; view = e; x = 80; y = 140; }\n\
+                    view e { file = \"u.agv\"; } view a { file = \"u.agv\"; }\n\
+                    view b { file = \"b.agv\"; } view c { file = \"u.agv\"; }\n\
+                    room r { east = r; on enter { ego.set_view(a); ego.set_view(b); \
+                    ego.set_view(c); } }";
+        let (game, views) = checked_game(text, &[("u.agv", uneven)]);
+        let found = warnings(&game, &views);
+        let east: Vec<_> = found
+            .iter()
+            .filter(|d| d.message.contains("right edge"))
+            .collect();
+        assert_eq!(east.len(), 1);
+        let notes: Vec<(&str, Option<&str>)> = east[0]
+            .notes
+            .iter()
+            .map(|n| {
+                (
+                    n.message.as_str(),
+                    n.span.map(|span| &text[span.start..span.end]),
+                )
+            })
+            .take(5)
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                (
+                    "the cels of loop 0 of `ego`'s view, which the interpreter shows as `ego` \
+                     walks right, are from 3 to 4 pixels wide",
+                    None
+                ),
+                (
+                    "the cels of loop 0 of view `a`, given to `ego` by `ego.set_view`, which \
+                     the interpreter shows as `ego` walks right, are from 3 to 4 pixels wide",
+                    None
+                ),
+                ("`ego` is given the view here", Some("a")),
+                (
+                    "the cels of loop 0 of view `c`, given to `ego` by `ego.set_view`, which \
+                     the interpreter shows as `ego` walks right, are from 3 to 4 pixels wide",
+                    None
+                ),
+                ("`ego` is given the view here", Some("c")),
+            ]
+        );
+        // Each uneven view also has its own walking warning.
+        assert_eq!(found.len(), 4);
     }
 
     #[test]
