@@ -32,13 +32,18 @@ object feather {
     words = "feather";
     location = shore;
 
-    // The new view is drawn once the message is dismissed. The feather is
-    // given to ego here, rather than with default(), which would also
-    // print "Taken.".
+    // On the shore, the feather is given to ego here, rather than with
+    // default(), which would also print "Taken.". The new view is drawn
+    // once the message is dismissed. Its magic does not reach the cove,
+    // where it is taken as usual.
     on take {
-        feather.move_to(ego);
-        print("As you pick up the feather, your arms become wings.");
-        ego.set_view(gull_view);
+        if feather.is_in(shore) {
+            feather.move_to(ego);
+            print("As you pick up the feather, your arms become wings.");
+            ego.set_view(gull_view);
+        } else {
+            default();
+        }
     }
 
     // Dropped as usual, with "Dropped.", in whichever room ego is in.
@@ -61,7 +66,13 @@ room shore {
     }
 
     on enter {
-        print("A feather lies on the sand. Type take feather, or drop feather.");
+        if feather.is_in(shore) {
+            print("A feather lies on the sand. Type take feather, or drop feather.");
+        } else if ego.has(feather) {
+            print("You glide over the shore on the evening wind.");
+        } else {
+            print("The sand is bare. You left the feather in the cove.");
+        }
     }
 }
 

@@ -8,7 +8,7 @@ It stands on its own, outside [the tutorial](../../tutorial/README.md), and assu
 qvc feather.qv -o build
 ```
 
-Type `take feather` on the shore and the keeper becomes a gull. Walk east into the cove and he is the keeper again; walk back west, still carrying the feather, and he is a gull once more. `drop feather` ends it, wherever he is.
+Type `take feather` on the shore and the keeper becomes a gull. Walk east into the cove and he is the keeper again; walk back west, still carrying the feather, and he is a gull once more. `drop feather` ends it, wherever he is. Dropped in the cove, the feather stays there, and taking it again there is only taking a feather: its magic works only where it was found.
 
 ## The game
 
@@ -47,13 +47,18 @@ object feather {
     words = "feather";
     location = shore;
 
-    // The new view is drawn once the message is dismissed. The feather is
-    // given to ego here, rather than with default(), which would also
-    // print "Taken.".
+    // On the shore, the feather is given to ego here, rather than with
+    // default(), which would also print "Taken.". The new view is drawn
+    // once the message is dismissed. Its magic does not reach the cove,
+    // where it is taken as usual.
     on take {
-        feather.move_to(ego);
-        print("As you pick up the feather, your arms become wings.");
-        ego.set_view(gull_view);
+        if feather.is_in(shore) {
+            feather.move_to(ego);
+            print("As you pick up the feather, your arms become wings.");
+            ego.set_view(gull_view);
+        } else {
+            default();
+        }
     }
 
     // Dropped as usual, with "Dropped.", in whichever room ego is in.
@@ -76,7 +81,13 @@ room shore {
     }
 
     on enter {
-        print("A feather lies on the sand. Type take feather, or drop feather.");
+        if feather.is_in(shore) {
+            print("A feather lies on the sand. Type take feather, or drop feather.");
+        } else if ego.has(feather) {
+            print("You glide over the shore on the evening wind.");
+        } else {
+            print("The sand is bare. You left the feather in the cove.");
+        }
     }
 }
 
@@ -99,7 +110,7 @@ room cove {
 
 ## Changing the view at once
 
-`ego.set_view(gull_view);` in `on take` gives `ego` the gull's view at once: it walks as the gull from then on, and keeps the view as it goes from room to room until another `set_view` changes it. The view is saved with the game, and restarting gives `ego` its own view, `keeper_view`, again.
+`on take` tests where the feather is, with `feather.is_in(shore)`. Taken on the shore, it is given to `ego` with `feather.move_to(ego);` instead of `default();`, which would also print `Taken.`, and `ego.set_view(gull_view);` gives `ego` the gull's view at once: it walks as the gull from then on, and keeps the view as it goes from room to room until another `set_view` changes it. The view is saved with the game, and restarting gives `ego` its own view, `keeper_view`, again.
 
 The interpreter draws the new view when it next updates the screen, which is after the message is dismissed. So the message comes first: the keeper picks up the feather, and once the player has read about it, he is a gull. A message printed after `set_view` would show `ego` still drawn with its old view.
 
@@ -107,7 +118,7 @@ The interpreter draws the new view when it next updates the screen, which is aft
 
 ## Choosing the view a room is entered with
 
-In `on draw`, `set_view` does not change `ego` in the room being left. It only chooses the view `ego` enters with, and is drawn with, so the keeper never appears in the cove as a gull, even for a moment. The cove always gives him his own view. The shore gives him the gull's only while he carries the feather, which `ego.has(feather)` tests.
+In `on draw`, `set_view` does not change `ego` in the room being left. It only chooses the view `ego` enters with, and is drawn with, so the keeper never appears in the cove as a gull, even for a moment. The cove always gives him his own view. The shore gives him the gull's only while he carries the feather, which `ego.has(feather)` tests. Its `on enter` says where the feather is: on the sand, in his grasp, or left in the cove.
 
 The shore is also where the game starts, and its `on draw` runs before the keeper is first placed. So `qvc` checks the keeper's starting position, `x` and `y`, against the gull's view as well as his own, as he may be drawn with either. The keeper is 7 AGI pixels wide and the gull 8, so `x = 153` would suit the keeper, but not the gull:
 
@@ -120,9 +131,9 @@ error: `x` is out of range for AGI
   = note: on AGI, `x` is the column of `ego`'s left edge, and the screen is 160 pixels wide
   = note: `ego` is first drawn with cel 0 of loop 0 of view `gull_view`, which is 8 by 4 pixels
 note: the starting room's `on draw` can give `ego` view `gull_view` here
-  --> feather.qv:59:13
+  --> feather.qv:64:13
    |
-59 |             ego.set_view(gull_view);
+64 |             ego.set_view(gull_view);
    |             ^^^^^^^^^^^^^^^^^^^^^^^
 ```
 
