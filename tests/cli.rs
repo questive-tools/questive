@@ -855,11 +855,15 @@ fn east_exits_warn_when_ego_cannot_reach_the_right_edge() {
         .args(["game.qv", "-o", out_dir.to_str().unwrap()])
         .output()
         .expect("run qvc");
-    // A warning: the game is still compiled.
+    // Warnings: the game is still compiled. The first is about walking
+    // with cels of different widths anywhere.
     assert!(out.status.success(), "{}", stderr(&out));
     assert!(out_dir.join("VOL.0").is_file());
+    let warnings = stderr(&out);
+    let (walking, east) = warnings.split_once("\n\n").unwrap();
+    assert!(walking.starts_with("warning: `ego` walks with cels of different widths"));
     assert_eq!(
-        stderr(&out),
+        east,
         "\
 warning: `ego` may be unable to walk off the right edge of the screen on AGI
   --> game.qv:13:5
@@ -873,20 +877,98 @@ warning: `ego` may be unable to walk off the right edge of the screen on AGI
 "
     );
 
-    // Cels of one width, or no `east` exit, are fine.
-    for (test, text, view) in [
-        ("east_exit_one_width", text.as_str(), DOT),
-        (
-            "west_exit_widths",
-            &text.replace("east = beach", "west = beach"),
-            &view[..],
-        ),
-    ] {
-        let path = view_game(test, text, view);
-        let out = qvc(&["--check", path.to_str().unwrap()]);
-        assert!(out.status.success(), "{}", stderr(&out));
-        assert!(out.stderr.is_empty(), "{}", stderr(&out));
+    // Cels of one width are fine.
+    let path = view_game("east_exit_one_width", &text, DOT);
+    let out = qvc(&["--check", path.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(out.stderr.is_empty(), "{}", stderr(&out));
+    // Without an `east` exit, only the warning about walking is given.
+    let text = text.replace("east = beach", "west = beach");
+    let path = view_game("west_exit_widths", &text, &view);
+    let out = qvc(&["--check", path.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("right edge"), "{}", stderr(&out));
+    assert!(stderr(&out).starts_with("warning: `ego` walks with cels of different widths"));
+}
+
+/// A view of `loops`, each a list of cel widths, every cel one pixel high
+/// and filled with colour 4.
+fn view_of(loops: &[&[u8]]) -> Vec<u8> {
+    let mut out = vec![1, 1, loops.len() as u8, 0, 0];
+    out.resize(5 + 2 * loops.len(), 0);
+    for (lp, widths) in loops.iter().enumerate() {
+        let start = out.len();
+        out[5 + 2 * lp..][..2].copy_from_slice(&(start as u16).to_le_bytes());
+        out.push(widths.len() as u8);
+        out.resize(start + 1 + 2 * widths.len(), 0);
+        for (cel, &width) in widths.iter().enumerate() {
+            let offset = (out.len() - start) as u16;
+            out[start + 1 + 2 * cel..][..2].copy_from_slice(&offset.to_le_bytes());
+            out.extend([width, 1, 0, 0x40 | width, 0]);
+        }
     }
+    out
+}
+
+#[test]
+fn walking_loops_of_different_widths_warn() {
+    let warning = |test: &str, view: &[u8]| -> String {
+        let path = view_game(test, EGO_VIEW, view);
+        let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+            .current_dir(path.parent().unwrap())
+            .args(["--check", "game.qv"])
+            .output()
+            .expect("run qvc");
+        assert!(out.status.success(), "{}", stderr(&out));
+        stderr(&out)
+    };
+    // One loop: `ego` walks with loop 0 whatever its direction.
+    assert_eq!(
+        warning("walking_one_loop", &view_of(&[&[7, 7, 8]])),
+        "\
+warning: `ego` walks with cels of different widths, which can stop it near obstacles on AGI
+ --> game.qv:3:12
+  |
+3 |     view = ego_view;
+  |            ^^^^^^^^
+  = note: the cels of loop 0, shown as `ego` walks, are from 7 to 8 pixels wide
+  = note: the interpreter tests the whole width of `ego`'s bottom row against block lines and the screen edges, using the cel shown, so how close `ego` can come to an obstacle on its right changes as the cels cycle
+  = note: give every cel of a walking loop the same width
+"
+    );
+    // Four loops are all walking loops, each with its direction.
+    let found = warning(
+        "walking_four_loops",
+        &view_of(&[&[7, 7], &[7, 6], &[7, 7], &[5, 7, 9]]),
+    );
+    let notes: Vec<_> = found
+        .lines()
+        .filter(|l| l.contains("the cels of loop"))
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            "  = note: the cels of loop 1, shown as `ego` walks left, are from 6 to 7 pixels wide",
+            "  = note: the cels of loop 3, shown as `ego` walks up, are from 5 to 9 pixels wide",
+        ]
+    );
+    // With three loops, the third is not a walking loop, and may hold an
+    // animation of any size; nor are loops of different widths from each
+    // other a problem.
+    assert_eq!(
+        warning("walking_three_loops", &view_of(&[&[7, 7], &[9], &[3, 12]])),
+        ""
+    );
+    // With five loops, only loop 0 is.
+    assert_eq!(
+        warning(
+            "walking_five_loops",
+            &view_of(&[&[7], &[1, 2], &[1, 2], &[1, 2], &[1, 2]])
+        ),
+        ""
+    );
+    let found = warning("walking_two_loops", &view_of(&[&[7, 8], &[7]]));
+    assert!(found.contains("loop 0, shown as `ego` walks right, are from 7 to 8"));
 }
 
 #[test]

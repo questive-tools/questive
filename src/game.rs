@@ -26,6 +26,9 @@ pub struct Game {
     pub start_room: usize,
     /// Index into `views` of the view showing `ego`, if it has one.
     pub ego_view: Option<usize>,
+    /// The value of `ego`'s `view` property, where problems with how the
+    /// view suits walking are reported.
+    pub ego_view_span: Option<Span>,
     /// Where `ego` is when the game starts. A game whose `ego` has a view
     /// always has one.
     pub ego_position: Option<Position>,
