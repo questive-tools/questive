@@ -1,0 +1,93 @@
+// Keyboard shortcuts: F6 changes who the player is, anywhere on the
+// island, and F8 changes something about the place the player is in. It
+// uses the lighthouse keeper's frames and beach, and the tutorial's cove
+// and crab.
+
+object ego {
+    location = shore;
+    view = keeper_view;
+    x = 80;
+    y = 140;
+}
+
+picture shore_picture {
+    file = "../lighthouse-keeper/art/beach.agp";
+}
+
+picture cove_picture {
+    file = "../../tutorial/04-a-world-to-explore/art/cove.agp";
+}
+
+// Four loops: right, left, down and up.
+view keeper_view {
+    directory = "../lighthouse-keeper/art/keeper/";
+}
+
+// One loop each, shown whichever way they go.
+view gull_view {
+    directory = "../lighthouse-keeper/art/gull/";
+}
+
+view crab_view {
+    file = "../../tutorial/05-the-turning-tide/art/crab.agv";
+}
+
+area island {
+    // Who the player is: 0 for the keeper, 1 for the gull and 2 for the
+    // crab.
+    var $hero = 0;
+
+    // F6 goes through the three in turn, in every room on the island.
+    // It prints nothing, so ego keeps walking.
+    on key(F6) {
+        $hero = ($hero + 1) % 3;
+        if $hero == 0 {
+            ego.set_view(keeper_view);
+        } else if $hero == 1 {
+            ego.set_view(gull_view);
+        } else {
+            ego.set_view(crab_view);
+        }
+    }
+
+    room shore {
+        picture = shore_picture;
+        east = cove;
+
+        // The tide: 0 for out, 1 for coming in and 2 for in. Like every
+        // room binding, it starts again on each visit.
+        var $tide = 0;
+
+        on enter {
+            print("F6 changes who you are. F8 turns the tide.");
+        }
+
+        // F8 goes through the tide's three states, only on the shore.
+        on key(F8) {
+            $tide = ($tide + 1) % 3;
+            if $tide == 0 {
+                print("The tide is out.");
+            } else if $tide == 1 {
+                print("The tide is coming in.");
+            } else {
+                print("The tide is in.");
+            }
+        }
+    }
+
+    room cove {
+        picture = cove_picture;
+        west = shore;
+
+        // The cove has a single sound, so going through its sounds
+        // always gives the same one.
+        var $sound = 0;
+
+        on key(F8) {
+            $sound = ($sound + 1) % 1;
+            if $sound == 0 {
+                print("Waves slap against the rocks.");
+            }
+        }
+    }
+}

@@ -66,6 +66,8 @@ The examples' pictures and frames are original works made for Questive and are M
 
 The gull's feather example has no art of its own: it uses the lighthouse keeper's frames and beach picture, and tutorial chapter 4's cove picture, where they are.
 
+The keyboard shortcuts example has none either: it uses the lighthouse keeper's frames and beach picture, tutorial chapter 4's cove picture and chapter 5's crab view, where they are.
+
 The compiled examples are in the `examples` directory of CI's `tutorial-games` artifact.
 
 ## Not distributed
