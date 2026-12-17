@@ -94,6 +94,19 @@ pub struct Checked {
     pub loop_0_size: (u8, u8),
     /// The number of cels in loop 0.
     pub loop_0_cels: u8,
+    /// The widest cel of any loop, and the tallest: the first in loop and
+    /// cel order if several are as wide or as tall.
+    pub widest: Largest,
+    pub tallest: Largest,
+}
+
+/// A cel that is at least as wide, or as tall, as any other in its view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Largest {
+    /// Its width or height.
+    pub pixels: u8,
+    pub lp: u8,
+    pub cel: u8,
 }
 
 /// Checks that a view file is a valid AGI view that fits in a resource,
@@ -105,6 +118,8 @@ pub fn check(view: &Resource) -> Result<Checked, Diagnostic> {
         walking_widths: walking_widths(&view.data),
         loop_0_size: loop_0_size(&view.data),
         loop_0_cels: loop_0_cels(&view.data),
+        widest: largest(&view.data, 0),
+        tallest: largest(&view.data, 1),
     })
 }
 
@@ -221,6 +236,27 @@ fn loop_0_size(data: &[u8]) -> (u8, u8) {
         .fold((0, 0), |(width, height), cel| {
             (width.max(data[cel]), height.max(data[cel + 1]))
         })
+}
+
+/// The first cel, in loop and cel order, of a valid view whose width, if
+/// `dimension` is 0, or height, if it is 1, is the largest.
+fn largest(data: &[u8], dimension: usize) -> Largest {
+    let word = |at: usize| usize::from(u16::from_le_bytes([data[at], data[at + 1]]));
+    let mut found = Largest {
+        pixels: 0,
+        lp: 0,
+        cel: 0,
+    };
+    for lp in 0..data[2] {
+        let start = word(HEADER_LEN + 2 * usize::from(lp));
+        for cel in 0..data[start] {
+            let pixels = data[start + word(start + 1 + 2 * usize::from(cel)) + dimension];
+            if pixels > found.pixels {
+                found = Largest { pixels, lp, cel };
+            }
+        }
+    }
+    found
 }
 
 /// The number of cels in loop 0 of a valid view.
@@ -1255,6 +1291,16 @@ mod tests {
                 walking_widths: [Some((1, 1)), None, None, None],
                 loop_0_size: (1, 1),
                 loop_0_cels: 1,
+                widest: Largest {
+                    pixels: 1,
+                    lp: 0,
+                    cel: 0
+                },
+                tallest: Largest {
+                    pixels: 1,
+                    lp: 0,
+                    cel: 0
+                },
             })
         );
         // The widths are of loop 0's cels only.
@@ -1280,6 +1326,23 @@ mod tests {
         // same cel, and not loop 1's wider one.
         assert_eq!(checked.loop_0_size, (5, 2));
         assert_eq!(checked.loop_0_cels, 3);
+        // Of every loop, the first widest and the first tallest: loop 1's
+        // cel is wider, and loop 0's cel 1 the first of the tallest.
+        assert_eq!(
+            (checked.widest, checked.tallest),
+            (
+                Largest {
+                    pixels: 9,
+                    lp: 1,
+                    cel: 0
+                },
+                Largest {
+                    pixels: 2,
+                    lp: 0,
+                    cel: 1
+                }
+            )
+        );
         assert_eq!(
             notes(&MINIMAL[..14]),
             ["at byte offset 14 (0xE): cel 0 of loop 0 runs past the end of the file"]
