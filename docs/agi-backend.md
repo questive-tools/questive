@@ -561,6 +561,32 @@ A test game, not part of the repository, on chapter 8's beach and cove in an are
 - A gull whose `on drop` moves it into the room before `default()` was drawn at `ego`'s feet with "Dropped.".
 - After saving, restarting and restoring, the inventory listed the crab, the stone and the lantern. Walking to the cove and back printed the area binding's value unchanged, so the handlers' locals had not overwritten it.
 
+## Keyboard shortcuts
+
+Each key a game handles with `on key` (see [the design](DESIGN.md#keyboard-shortcuts)) is mapped once, in logic 0's new game block with the standard controls' keys, and not again after a restart, which keeps the interpreter's key map. A function key has no ASCII code: F*N* has scan code 58 + *N*, and is mapped to controller 10 + *N*, so F1 to F10 use controllers 11 to 20, after the standard controls' 1 to 5. The interpreter translates a mapped key into a controller event, so it is never typed into the input line (see [Shortcut keys on AGI 2](research/agi-shortcut-keys.md)).
+
+Each room's logic tests the controllers of the keys handled in the room and in the areas it is in, after its entry code and its exits, in ascending key number. For each key, it runs the areas' handlers, outermost first, then the room's, each fragment's in order, in its own block:
+
+```text
+if (controller(c_f2)) {
+    ...                             // the room's on key(F2)
+}
+if (controller(c_f6)) {
+    ...                             // the outer area's on key(F6)
+    ...                             // the inner area's
+    ...                             // the room's, each fragment's in turn
+}
+```
+
+The standard controls are tested in logic 0 before it calls the room's logic, and the typed commands are handled after it, so a key pressed with a command runs first. An exit's `new.room` ends the logic before the keys are tested, and clears the controllers, as a restore or restart that goes ahead does, so no key pressed in the same cycle is handled afterwards.
+
+The handlers are generated in the room's logic, as the room's and its areas' other handlers are, so their local bindings and temporaries use what the room's bindings leave free, and an area's handler is generated in every room of the area. Each room counts what they do in its script buffer entries, as for its other handlers: the views `ego` may be given, and the objects they show or move to a room, which the room sets up on entry.
+
+These are errors:
+
+- **F5, F7 and F9**, which save, restore and restart the game. A game can handle F1 to F4, F6, F8 and F10.
+- **Changing the picture**, as in an object's handlers: each picture change takes 3 of the interpreter's 50 script buffer entries until the player leaves the room, and a key can be pressed any number of times in one visit. It is reported once for each assignment, even in an area's handler, which is generated in each of its rooms.
+
 ## Limits
 
 These produce compilation errors:
@@ -572,7 +598,8 @@ These produce compilation errors:
 - More than 256 pictures used, counting the black picture `qvc` adds for rooms that do not declare one (pictures 0 to 255). Picture assignments can use pictures no room declares, so there can be more pictures than rooms.
 - More than 255 distinct messages in one room, or in logic 0, which holds the built-in commands' responses and the messages of every object's `on take` and `on drop`.
 - A room whose logic exceeds 64 KiB, or a logic 0 that does, with the global bindings' initializers, the built-in commands and the objects' handlers.
-- A picture change in an object's `on take` or `on drop` (see [Object handlers](#object-handlers)).
+- A picture change in an object's `on take` or `on drop` (see [Object handlers](#object-handlers)), or in an `on key` handler (see [Keyboard shortcuts](#keyboard-shortcuts)).
+- An `on key` handler for F5, F7 or F9, the standard controls' keys (see [Keyboard shortcuts](#keyboard-shortcuts)).
 - Game data larger than one volume file (1 MiB). Splitting data across volumes is not supported yet.
 - An invalid picture or view, or one larger than 65,535 bytes (see [Pictures](#pictures) and [Views](#views)).
 - An `ego` starting position the interpreter would move `ego` from (see [Ego](#ego)).

@@ -847,14 +847,14 @@ area island {
 - In each room, the views its key handlers may load, by `ego.set_view`, `show` or moving an object with a view into the room, are counted with the other views the room may load, each view once however many handlers name it.
 - Their locals and the values their expressions work out on the way use storage like those of any other handler.
 
-**On AGI.** These are implementation notes, to be confirmed while implementing:
+**On AGI.** The AGI backend does this as follows (see [Keyboard shortcuts](agi-backend.md#keyboard-shortcuts)):
 
-- Each key a game handles is mapped once in the whole game, with `set.key`, to an interpreter controller, as the standard keys are, when a new game starts and not again after a restart, which keeps the interpreter's key map (see [the AGI backend](agi-backend.md#saving-restoring-and-restarting)). The map holds at least 39 mappings, so the standard keys and all seven shortcuts fit. Each room's logic tests the controllers of the keys handled in it and its areas, so entering a room maps nothing.
+- Each key a game handles is mapped once in the whole game, with `set.key`, to an interpreter controller, as the standard keys are, when a new game starts and not again after a restart, which keeps the interpreter's key map (see [the AGI backend](agi-backend.md#saving-restoring-and-restarting)). The map holds at least 39 mappings, so the standard keys and all seven shortcuts fit. Each room's logic tests the controllers of the keys handled in it and its areas, after its entry code and its exits, so entering a room maps nothing.
 - The interpreter sets a key's controller for the cycle in which it reads the key, at most once a cycle: repeats beyond one a cycle are dropped, not queued. A held key therefore runs its handlers once a cycle while it repeats, at the slower of the keyboard's repeat rate and the cycle rate, and stops a cycle after it is released. `new.room` clears the controllers, so a press during a room change is discarded (see [Shortcut keys on AGI 2](research/agi-shortcut-keys.md)).
 - The standard controls are tested in logic 0 before the room's logic runs, so they come first. A restore that goes ahead clears the controllers and runs logic 0 again (`RestoreGame` in Sierra's `RESTGAME.C`), and so does a restart (`ResetAll` in `INIT.C`), so no shortcut pressed with either runs afterwards. A save, or a cancelled dialog, leaves the controllers set. The room's logic tests the shortcuts' controllers in ascending key number, and the typed commands are handled after the room's logic.
 - F1 to F10 reach a game on 2.936 in DOSBox-X and on ScummVM, and F11 and F12 do not (see [Shortcut keys on AGI 2](research/agi-shortcut-keys.md)). The seven keys are still to be checked on real hardware.
 
-**Status.** `qvc` parses and checks `on key` handlers, and reports the errors above that do not depend on the target. The AGI backend does not generate them yet, and reports each handler as not supported, so a game cannot be built with keys that do nothing.
+**Status.** `qvc` compiles `on key` handlers for AGI. The generated logic has been tested with the test suite's simulation of the interpreter, but not yet run on 2.936, ScummVM or physical hardware, and no tutorial example uses it yet.
 
 Out of scope for #122: changing the room's picture, keys with Ctrl or Alt, key releases and keys held down as states, changing a key's handlers while the game runs, menus, and binding keys to typed commands or to author-declared actions, which belong to M9's actions.
 
