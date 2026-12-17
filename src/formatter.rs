@@ -73,12 +73,20 @@ pub fn format_file(files: &SourceMap, file: FileId) -> Result<Formatted, Diagnos
 /// Formats the bytes of a source file, as [`format_file`] does, naming it
 /// `name` in diagnostics. The bytes are decoded as the compiler decodes
 /// them, so a byte-order mark is ignored, and is not in the output, and
-/// invalid UTF-8 is an error at its first invalid byte. An error is
-/// reported with the source, ready to render.
-pub fn format_source(name: &str, bytes: &[u8]) -> Result<Formatted, Report> {
-    let file = SourceFile::decode(name, bytes).map_err(DecodeError::into_report)?;
+/// invalid UTF-8 is an error at its first invalid byte.
+///
+/// Returns the formatted source, which is `None` if there is an error, and
+/// a report of the error or the warnings, ready to render.
+pub fn format_source(name: &str, bytes: &[u8]) -> (Option<String>, Report) {
+    let file = match SourceFile::decode(name, bytes) {
+        Ok(file) => file,
+        Err(error) => return (None, DecodeError::into_report(error)),
+    };
     let files = SourceMap::from(file);
-    format_file(&files, files.main_id()).map_err(|diagnostic| Report::new(files, vec![diagnostic]))
+    match format_file(&files, files.main_id()) {
+        Ok(formatted) => (Some(formatted.text), Report::new(files, formatted.warnings)),
+        Err(diagnostic) => (None, Report::new(files, vec![diagnostic])),
+    }
 }
 
 /// A token or a comment, in the order they appear.
@@ -396,14 +404,12 @@ mod tests {
 
     /// Formats `text`, which must succeed without warnings.
     fn fmt(text: &str) -> String {
-        let formatted = format_source("t.qv", text.as_bytes())
-            .unwrap_or_else(|report| panic!("{}", report.render()));
-        assert!(formatted.warnings.is_empty(), "{:?}", formatted.warnings);
-        let again = format_source("t.qv", formatted.text.as_bytes())
-            .unwrap()
-            .text;
-        assert_eq!(again, formatted.text, "formatting is not idempotent");
-        formatted.text
+        let (formatted, report) = format_source("t.qv", text.as_bytes());
+        assert!(report.diagnostics.is_empty(), "{}", report.render());
+        let formatted = formatted.unwrap();
+        let (again, _) = format_source("t.qv", formatted.as_bytes());
+        assert_eq!(again.unwrap(), formatted, "formatting is not idempotent");
+        formatted
     }
 
     #[test]
@@ -577,13 +583,14 @@ mod tests {
 
     #[test]
     fn tabs_in_strings_are_kept_with_a_warning() {
-        let formatted = format_source("t.qv", b"picture p {\tfile = \"a\tb\t.agp\"; }").unwrap();
+        let (formatted, report) = format_source("t.qv", b"picture p {\tfile = \"a\tb\t.agp\"; }");
         assert_eq!(
-            formatted.text,
+            formatted.unwrap(),
             "picture p {\n    file = \"a\tb\t.agp\";\n}\n"
         );
-        let at: Vec<_> = formatted
-            .warnings
+        assert!(!report.has_errors());
+        let at: Vec<_> = report
+            .diagnostics
             .iter()
             .map(|w| (w.message.as_str(), w.span.unwrap().start))
             .collect();
@@ -612,7 +619,8 @@ mod tests {
     #[test]
     fn invalid_source_is_an_error() {
         for text in ["room r {", "room \"x", "var $x = 07;", "room r { x = ; }"] {
-            assert!(format_source("t.qv", text.as_bytes()).is_err(), "{text}");
+            let (formatted, report) = format_source("t.qv", text.as_bytes());
+            assert!(formatted.is_none() && report.has_errors(), "{text}");
         }
     }
 
@@ -620,15 +628,17 @@ mod tests {
     fn byte_order_marks_and_invalid_utf8() {
         // A byte-order mark is ignored, as the compiler ignores it, and the
         // output has none.
-        let formatted = format_source("t.qv", b"\xEF\xBB\xBFroom  r {}\r\n").unwrap();
-        assert_eq!(formatted.text, "room r {}\n");
+        let (formatted, _) = format_source("t.qv", b"\xEF\xBB\xBFroom  r {}\r\n");
+        assert_eq!(formatted.unwrap(), "room r {}\n");
         // Diagnostics are placed as the compiler places them, after the
         // mark.
-        let report = format_source("t.qv", b"\xEF\xBB\xBFroom r {").unwrap_err();
+        let (formatted, report) = format_source("t.qv", b"\xEF\xBB\xBFroom r {");
+        assert!(formatted.is_none());
         assert_eq!(report.diagnostics[0].span.unwrap().start, 8);
         assert!(report.render().contains("t.qv:1:9"), "{}", report.render());
         // Invalid UTF-8 is an error at its first invalid byte.
-        let report = format_source("t.qv", b"room r {\n  \xFFx }").unwrap_err();
+        let (formatted, report) = format_source("t.qv", b"room r {\n  \xFFx }");
+        assert!(formatted.is_none());
         assert_eq!(report.diagnostics[0].message, "source is not valid UTF-8");
         assert!(report.render().contains("t.qv:2:3"), "{}", report.render());
     }
