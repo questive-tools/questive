@@ -416,10 +416,67 @@ room cove {
 - The directions name the edges of the room as the player sees it: `east` and `west` are its right and left edges, `south` the edge nearest the player, at the bottom of the screen, and `north` the far edge. On AGI, `north` is the horizon, above which `ego` cannot walk.
 - Walking off an edge that has an exit is a transition to the named room: the room's picture is shown, `ego` is drawn, and the room's `on enter` handler runs, on every entry. M6.5 lets the room choose its picture first (see [Choosing a room's picture](#choosing-a-rooms-picture)). An exit to the room itself is a real transition, a new visit to the room, as [Room bindings](#room-bindings) requires. At an edge without an exit, `ego` stops.
 - `ego` arrives at the opposite edge of the new room, keeping its position along the edge: leaving east two-thirds of the way down the screen arrives at the west edge, two-thirds of the way down. There is no syntax for arrival positions. If the arrival point is somewhere `ego` cannot stand, the target moves it to a nearby place where it can, which need not be the nearest. `qvc` does not check arrival points against the destination's picture: an author keeps the edges with exits clear.
-- `ego`'s `x` and `y` give its position only when the game starts, never on a transition.
+- `ego`'s `x` and `y` give its position only when the game starts, never on a transition. Since M8.7, `ego.move_to` can give it one (see [Moving ego to a room](#moving-ego-to-a-room)).
 - Only the player's walking triggers an exit. There is no statement to move `ego` to another room yet, so for now an exit can only be taken if `ego` has a view. Exits are still valid without one, as they describe the world, and may be taken by other means later; `qvc` warns that the player cannot walk through them.
 
-Still open: exits that do not follow an edge, such as doors; exits that depend on the game's state; explicit arrival positions; and a statement to change rooms. The AGI details are in [agi-backend.md](agi-backend.md#moving-between-rooms).
+Still open: exits that do not follow an edge, such as doors, and exits that depend on the game's state. M8.7 adds a statement to change rooms, with an optional arrival position (see [Moving ego to a room](#moving-ego-to-a-room)). The AGI details are in [agi-backend.md](agi-backend.md#moving-between-rooms).
+
+### Moving ego to a room
+
+Accepted for #143, as a fourth single exception to the [feature freeze](#tutorial-driven-development-and-feature-freeze), like [Keyboard shortcuts](#keyboard-shortcuts) for #122, and not a wider lifting of it. A game can move `ego` to a room as the player acts, for example to step through a set of rooms with a key, each with a background of its own, or to travel somewhere when an object is taken:
+
+```text
+room dawn {
+    picture = dawn_picture;
+
+    // F2 steps through the three rooms, and ego stays where it is.
+    on key(F2) {
+        ego.move_to(noon);
+    }
+}
+
+room noon {
+    picture = noon_picture;
+
+    on key(F2) {
+        ego.move_to(dusk);
+    }
+}
+
+room dusk {
+    picture = dusk_picture;
+
+    on key(F2) {
+        ego.move_to(dawn);
+    }
+
+    // F3 starts the visit again, with ego by the boat.
+    on key(F3) {
+        ego.move_to(dusk, 40, 150);
+    }
+}
+```
+
+**The statement.**
+
+- `ego.move_to(ROOM);` and `ego.move_to(ROOM, X, Y);` are statements, extending objects' `move_to` (see [Moving objects and testing where they are](#moving-objects-and-testing-where-they-are)) to `ego`. `ROOM` names a room, which may be declared later, in any area, and may be the room the player is in. `X` and `Y` are compile-time-known integers, as for an object's `move_to` and for `show`, and are given together or not at all. Anything else as `ROOM`, including `ego` or an object, a coordinate that is not a known integer, or another number of arguments, is a source-located error.
+- It is allowed in `on key`, `on take` and `on drop`, the handlers that run when the player acts. In `on draw`, `on enter` and `on exit`, which run as rooms change, it is a source-located error, so that rooms cannot send `ego` between them as they are entered or left. Moving `ego` as a room is entered, for example through a trapdoor, may be designed later.
+
+**What it does.**
+
+- **A transition.** Moving `ego` to a room is a transition to it, as walking off an edge with an exit to it is: the areas being left run their `on exit`, innermost first, while the room being left is still shown, and the destination is entered as the [transition lifecycle](#areas-and-runtime-lifetime) describes. Moving to the room the player is in is a self-transition, a new visit to it, as an exit to the room itself is: its bindings start again and its `on draw` and `on enter` run, and its areas run no handlers, as none is left or entered.
+- **It ends the moment.** The handler stops at `ego.move_to`: the statements after it do not run, and neither does anything else the player did in the same moment, such as the same key's other handlers, other keys pressed with it, or a typed command. In `on take` and `on drop`, the command ends with the handler: a `default()` before `ego.move_to` has run, and one after it does not.
+- **Arrival.** Without coordinates, `ego` keeps its position: it arrives where it was in the room it left. With coordinates, it arrives at `X` and `Y`. If `ego` cannot stand there, the target moves it to a nearby place where it can, which need not be the nearest, as for an exit; `qvc` does not check arrival points against the destination's picture. The coordinates are checked like the [starting position](#starting-position), against every view `ego` can have, as it may have any of them when it arrives (see [Changing ego's view](#changing-egos-view)). The coordinates form needs `ego` to have a view; without one, it is a source-located error, as for an object.
+- **Everything else stays.** `ego` keeps its view, unless the destination's `on draw` chooses another, and the player keeps the inventory. Whether `ego` is walking, and which way, is unchanged, as after walking off an edge.
+- **Saving, restoring and restarting.** Nothing is particular to it: a game saved after a move is saved in the room `ego` moved to, and restoring runs no handlers.
+
+**On AGI.** Implementation notes, to be confirmed while implementing:
+
+- `ego.move_to(ROOM)` runs the `on exit` of each area `ROOM` is not in, innermost first, then `new.room(ROOM)`, as an exit does. `new.room` puts `ego` at the opposite edge only when `ego` has walked into an edge, which `v2` records (`NewRoom` in Sierra's `NEWROOM.C`). When `v2` is 0, `ego` keeps its position.
+- With coordinates, the statement also sets two variables to `X` and `Y` and sets a flag before `new.room`. Every room's entry code then positions `ego` from the variables, if the flag is set, before drawing it, as it does with the starting position. The variables and flag are used only in games that use this form.
+- `new.room` ends the logic at once and clears the controllers, so nothing after it runs in that cycle, and logic 0 starts again without the typed line. Each visit starts with an empty script buffer, so stepping through rooms any number of times never fills it. The `on exit` handlers a move runs before `new.room` count in the room's script buffer entries like those of its exits.
+
+**Status.** Designed, not implemented yet.
 
 ### Changing ego's view
 
@@ -671,6 +728,7 @@ Objects are moved and tested with built-in methods, which follow `show` (see [De
 | `OBJECT.move_to(ROOM);` | statement | Moves the object to the room, keeping its position. |
 | `OBJECT.move_to(ROOM, X, Y);` | statement | Moves the object to the room and sets its position. |
 | `OBJECT.move_to(ego);` | statement | Gives the object to the player. |
+| `ego.move_to(ROOM);`, `ego.move_to(ROOM, X, Y);` | statement | Moves the player to the room (see [Moving ego to a room](#moving-ego-to-a-room)). |
 | `OBJECT.remove();` | statement | Moves the object nowhere. |
 | `OBJECT.is_in(ROOM)` | expression | Whether the object is in the room. |
 | `OBJECT.is_in(ego)` | expression | Whether the player carries the object. |
@@ -833,7 +891,7 @@ area island {
 
 - **Once per press.** A press runs the key's handlers once. A key held down repeats at the keyboard's own repeat rate, and each repeat is another press; how fast a target checks for keys can merge presses that arrive close together into one.
 - **Order of one key's handlers.** When a key is pressed, its handlers run in the order of the [transition lifecycle](#areas-and-runtime-lifetime)'s entry: the outermost area's first, then each nested area's, then the room's, and within each, its fragments' handlers in effective declaration order, each with its own local scope. Every handler for the key in the current room's area chain runs, so an area's shortcut cannot be hidden by a room; a room that should not respond tests its own condition.
-- **Several keys at once.** Presses that a target handles in the same moment run in a fixed order, not the order they were pressed in: the standard controls first, then the shortcuts in ascending key number, F1 before F10, each running all its handlers before the next, then a typed command. Each sees what the ones before it did, so if F6 changes `ego`'s view, F8's handlers see the new view.
+- **Several keys at once.** Presses that a target handles in the same moment run in a fixed order, not the order they were pressed in: the standard controls first, then the shortcuts in ascending key number, F1 before F10, each running all its handlers before the next, then a typed command. Each sees what the ones before it did, so if F6 changes `ego`'s view, F8's handlers see the new view. A handler that moves `ego` to a room ends the moment, and nothing after it runs (see [Moving ego to a room](#moving-ego-to-a-room)).
 - **The standard controls.** On a target whose standard controls are keys, as AGI's are, they come first. A game saved at the same moment as a shortcut is saved as it was before the shortcut's handlers ran, and they then run as usual. A restore or a restart that goes ahead discards every other key and command of that moment, so nothing pressed before it is handled in the restored or restarted game. A save, or a quit, restore or restart the player cancels, discards nothing, and the shortcuts pressed with it then run.
 - **A fully entered room.** As for typed commands, keys are handled in a room that is fully entered, after its entry, including every initializer and `on enter`, and after the room's other work for that moment. A key pressed and a command entered at the same moment run the key's handlers first. A key pressed while the room changes is discarded, not handled in either room, and a key pressed while a message is shown is taken by the message, not handled.
 - **Walking.** Handling a key does not stop `ego`, and changes nothing the handler does not change. A handler that changes `ego`'s view changes it as `ego` walks.
