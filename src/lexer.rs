@@ -97,11 +97,28 @@ pub fn place(tokens: &[Token<Local>], files: &SourceMap, file: FileId) -> Vec<To
 }
 
 /// Tokenizes a source file, stopping at the first lexical error. The token
-/// list always ends with an [`TokenKind::Eof`] token.
+/// list always ends with an [`TokenKind::Eof`] token. Comments are skipped.
 pub fn lex(file: &SourceFile) -> Result<Vec<Token<Local>>, LexError> {
+    lex_with_comments(file).map(|lexed| lexed.tokens)
+}
+
+/// A source file's tokens, as [`lex`] gives them, and its comments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lexed {
+    pub tokens: Vec<Token<Local>>,
+    /// Each `//` comment, in order, from its `//` to the end of its line,
+    /// not including the line ending.
+    pub comments: Vec<Local>,
+}
+
+/// Tokenizes a source file like [`lex`], and also returns its comments, for
+/// tools such as a formatter that must keep them. The tokens are exactly
+/// those [`lex`] returns, and so is any error.
+pub fn lex_with_comments(file: &SourceFile) -> Result<Lexed, LexError> {
     let text = file.text();
     let mut chars = text.char_indices().peekable();
     let mut tokens = Vec::new();
+    let mut comments = Vec::new();
 
     while let Some((start, c)) = chars.next() {
         let next_char = chars.peek().map(|&(_, c)| c);
@@ -123,12 +140,15 @@ pub fn lex(file: &SourceFile) -> Result<Vec<Token<Local>>, LexError> {
             '/' if next_char == Some('/') => {
                 // A line comment ends before the line ending, which is then
                 // checked like any other.
-                while let Some(&(_, c)) = chars.peek() {
+                let mut end = text.len();
+                while let Some(&(i, c)) = chars.peek() {
                     if c == '\n' || c == '\r' {
+                        end = i;
                         break;
                     }
                     chars.next();
                 }
+                comments.push(Local::new(start, end));
             }
             '+' | '-' | '*' | '/' | '%' | '=' | '!' | '<' | '>' => {
                 // An operator, or the same operator followed by `=`.
@@ -280,7 +300,7 @@ pub fn lex(file: &SourceFile) -> Result<Vec<Token<Local>>, LexError> {
         kind: TokenKind::Eof,
         span: Local::new(text.len(), text.len()),
     });
-    Ok(tokens)
+    Ok(Lexed { tokens, comments })
 }
 
 /// Consumes the rest of a string literal that starts at `start` and returns
@@ -463,6 +483,46 @@ mod tests {
     fn comments_and_line_endings() {
         assert_eq!(kinds("// héllo \"\\ $\r\nroom\t// end"), [Ident, Eof]);
         assert_eq!(kinds(""), [Eof]);
+    }
+
+    /// The text of each comment `lex_with_comments` finds in `text`.
+    fn comments(text: &str) -> Vec<String> {
+        let file = SourceFile::new("t.qv", text);
+        let lexed = lex_with_comments(&file).unwrap();
+        assert_eq!(lexed.tokens, lex(&file).unwrap());
+        lexed
+            .comments
+            .iter()
+            .map(|&range| file.slice(range).to_string())
+            .collect()
+    }
+
+    #[test]
+    fn comment_ranges() {
+        assert_eq!(comments("room r {}"), Vec::<String>::new());
+        // A comment ends before an LF or a CRLF, or at the end of the file.
+        assert_eq!(
+            comments("// one\nroom r { // two\r\n} // three"),
+            ["// one", "// two", "// three"]
+        );
+        assert_eq!(comments("//\n///x\n//\t\"$ é"), ["//", "///x", "//\t\"$ é"]);
+        // `//` in a string literal starts no comment.
+        assert_eq!(comments("print(\"a // b\"); // c"), ["// c"]);
+        // A comment may follow code directly.
+        let file = SourceFile::new("t.qv", "x = 1;// z\n");
+        let lexed = lex_with_comments(&file).unwrap();
+        assert_eq!(lexed.comments, [Local::new(6, 10)]);
+    }
+
+    #[test]
+    fn errors_are_those_of_lex() {
+        for text in ["// a\rb", "room \"x", "x = 07; // y", "// a\n#"] {
+            let file = SourceFile::new("t.qv", text);
+            let plain = lex(&file).unwrap_err();
+            let with = lex_with_comments(&file).unwrap_err();
+            assert_eq!(plain.at, with.at);
+            assert_eq!(plain.diagnostic.message, with.diagnostic.message);
+        }
     }
 
     #[test]
