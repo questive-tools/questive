@@ -849,6 +849,8 @@ Chapter 9, compiled from commit `fe6fab2`, was run on the same NuXT, from a 1.44
 
 [The gull's feather](examples/the-gulls-feather/README.md), which changes `ego`'s view with `ego.set_view`, was run on the same NuXT from a 1.44 MB floppy image, with the game files identical to those commit `cf02913` compiles, and checked by the maintainer. Taking the feather turned the keeper into the gull, and dropping it turned him back. Each time, the new view appeared once the message was dismissed, as the example describes and as on 2.936 under DOSBox-X and on ScummVM.
 
+[Keyboard shortcuts](examples/keyboard-shortcuts/README.md), whose keys are handled with `on key`, was run on the same NuXT from a 1.44 MB floppy image, with the game files identical to those commit `cf02913` compiles, and checked by the maintainer. F6 changed `ego` from the keeper to the gull, the crab and the keeper again, round and round, and F8 printed the tide's messages, a different one each time, in turn.
+
 No 286 or other machine has been tested yet.
 
 `cargo test` compares the compiled Hello World with the golden files in `tests/golden/hello`. After an intended change to the output, regenerate them with `UPDATE_GOLDEN=1 cargo test`, and run the result on both interpreters again.

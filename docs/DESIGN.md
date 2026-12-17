@@ -916,7 +916,7 @@ area island {
 - The standard controls are tested in logic 0 before the room's logic runs, so they come first. A restore that goes ahead clears the controllers and runs logic 0 again (`RestoreGame` in Sierra's `RESTGAME.C`), and so does a restart (`ResetAll` in `INIT.C`), so no shortcut pressed with either runs afterwards. A save, or a cancelled dialog, leaves the controllers set. The room's logic tests the shortcuts' controllers in ascending key number, and the typed commands are handled after the room's logic.
 - F1 to F10 reach a game on 2.936 in DOSBox-X and on ScummVM, and F11 and F12 do not (see [Shortcut keys on AGI 2](research/agi-shortcut-keys.md)). The seven keys are still to be checked on real hardware.
 
-**Status.** Implemented for AGI 2, and tested with Sierra's interpreter 2.936 and with ScummVM, but not yet on physical hardware. [Keyboard shortcuts](examples/keyboard-shortcuts/README.md) is an example.
+**Status.** Implemented for AGI 2, and tested with Sierra's interpreter 2.936, with ScummVM and on physical hardware (see [agi-backend.md](agi-backend.md#physical-hardware)). [Keyboard shortcuts](examples/keyboard-shortcuts/README.md) is an example.
 
 Out of scope for #122: changing the room's picture, keys with Ctrl or Alt, key releases and keys held down as states, changing a key's handlers while the game runs, menus, and binding keys to typed commands or to author-declared actions, which belong to M9's actions.
 
