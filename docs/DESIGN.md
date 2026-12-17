@@ -1015,7 +1015,7 @@ view graham_view {
 
 **Diagnostics.** An error or warning about a frame is located at the `directory` string, or at `palette` where it concerns the mode, and names the frame's file. A problem with particular pixels gives the coordinates of the first such pixel in the PNG file and how many others the file has. `qvc --check` reads and validates every frame, as a build does.
 
-**Status.** Implemented, with both palette modes.
+**Status.** Implemented, with both palette modes. [The lighthouse keeper](examples/lighthouse-keeper/README.md) has also run on physical hardware (see [agi-backend.md](agi-backend.md#physical-hardware)).
 
 ### Decorative animated objects
 

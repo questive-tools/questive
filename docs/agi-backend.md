@@ -845,6 +845,8 @@ Chapter 7 with dark caves, compiled from commit `d506f6d`, was run on the same N
 
 Chapter 9, compiled from commit `fe6fab2`, was run on the same NuXT, from a 1.44 MB floppy image, and checked by the maintainer. The inventory screen, shown with Tab or `i`, took a moment to appear, and its text blinked. *Space Quest II* on the same machine did the same, so this is the interpreter on this hardware, not the game. Sierra's `Status()` (`STATUS.C`) switches to text mode and writes black on white, attribute `F0h`, whose top bit makes the text blink unless the video driver turns blinking off, and only the PCjr driver in the recovered source does. Under DOSBox-X, the screen is steady, bright white. The delay is probably the monitor adjusting to the switch from graphics to text mode and back.
 
+[The lighthouse keeper](examples/lighthouse-keeper/README.md), whose views `qvc` builds from PNG frames, was run on the same NuXT from a 1.44 MB floppy image, with the game files identical to those commit `cf02913` compiles, and checked by the maintainer. The keeper and the gull had the colours and shapes they were drawn with, at their double-width scale, with the beach showing through their transparent pixels. The keeper walked in all four directions with the loops drawn for each, and stopped at the edges of the room, which has no exits.
+
 No 286 or other machine has been tested yet.
 
 `cargo test` compares the compiled Hello World with the golden files in `tests/golden/hello`. After an intended change to the output, regenerate them with `UPDATE_GOLDEN=1 cargo test`, and run the result on both interpreters again.
