@@ -36,7 +36,9 @@ fn width(file: &Path) -> usize {
         .parent()
         .unwrap()
         .to_path_buf();
-    let Some(path) = config::find(&dir) else {
+    let Some(path) = config::find(&dir)
+        .unwrap_or_else(|(path, error)| panic!("cannot read `{}`: {error}", path.display()))
+    else {
         return DEFAULT_MAX_WIDTH;
     };
     let name = path.display().to_string();

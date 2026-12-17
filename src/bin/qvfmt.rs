@@ -166,8 +166,20 @@ impl Widths {
         if let Some(width) = self.given {
             return Some(width);
         }
-        let Some(path) = config::find(dir) else {
-            return Some(DEFAULT_MAX_WIDTH);
+        let path = match config::find(dir) {
+            Ok(Some(path)) => path,
+            Ok(None) => return Some(DEFAULT_MAX_WIDTH),
+            Err((path, error)) => {
+                // Reported once, like a `qv.toml` with errors.
+                self.files.entry(path.clone()).or_insert_with(|| {
+                    eprintln!(
+                        "error: cannot read `{}`: {error}",
+                        escape(&shown_path(&path))
+                    );
+                    None
+                });
+                path
+            }
         };
         let width = *self.files.entry(path.clone()).or_insert_with(|| {
             let shown = shown_path(&path);
@@ -210,21 +222,44 @@ fn shown_path(path: &Path) -> String {
 }
 
 /// The canonical directory from which standard input's `qv.toml` is looked
-/// for: that of `--stdin-path`, following symbolic links as far as the path
-/// exists, or else the current directory.
-fn stdin_dir(path: Option<&Path>) -> io::Result<PathBuf> {
-    let cwd = fs::canonicalize(std::env::current_dir()?)?;
+/// for: with `--stdin-path`, that of the file if it exists, following
+/// symbolic links, and otherwise its nearest ancestor that exists, so that
+/// a file in directories not yet made finds its project's `qv.toml`;
+/// without it, the current directory. An error, as a message, if a
+/// directory on the way cannot be looked at.
+fn stdin_dir(path: Option<&Path>) -> Result<PathBuf, String> {
+    let cwd = std::env::current_dir()
+        .and_then(fs::canonicalize)
+        .map_err(|error| format!("cannot find the current directory: {error}"))?;
     let Some(path) = path else {
         return Ok(cwd);
     };
     let path = cwd.join(path);
-    if let Ok(file) = fs::canonicalize(&path) {
-        return Ok(file.parent().map_or(cwd, Path::to_path_buf));
+    let cannot = |at: &Path, error: io::Error| {
+        format!(
+            "cannot look for `qv.toml` from `{}`: {error}",
+            escape(&at.display().to_string())
+        )
+    };
+    match fs::canonicalize(&path) {
+        Ok(file) => return Ok(file.parent().map_or(cwd, Path::to_path_buf)),
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            return Err(cannot(&path, error));
+        }
+        Err(_) => {}
     }
-    Ok(path
-        .parent()
-        .and_then(|dir| fs::canonicalize(dir).ok())
-        .unwrap_or(cwd))
+    for dir in path.ancestors().skip(1) {
+        match fs::canonicalize(dir) {
+            Ok(found) if found.is_dir() => return Ok(found),
+            Ok(found) => {
+                let error = io::Error::new(io::ErrorKind::NotADirectory, "not a directory");
+                return Err(cannot(&found, error));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(cannot(dir, error)),
+        }
+    }
+    Ok(cwd)
 }
 
 /// Formats the bytes of an input named `name` to `width` columns,
@@ -254,8 +289,8 @@ fn format_stdin(cli: &Cli, widths: &mut Widths) -> Outcome {
     }
     let dir = match stdin_dir(cli.stdin_path.as_deref()) {
         Ok(dir) => dir,
-        Err(error) => {
-            eprintln!("error: cannot find the current directory: {error}");
+        Err(message) => {
+            eprintln!("error: {message}");
             return Outcome::Failed;
         }
     };

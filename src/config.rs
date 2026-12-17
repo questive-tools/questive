@@ -2,6 +2,7 @@
 //! `docs/qvfmt.md`). Each tool reads its own section and ignores the
 //! others; `qvfmt` reads `[fmt]`, whose only setting is `max_width`.
 
+use std::io;
 use std::path::{Path, PathBuf};
 
 use toml::Spanned;
@@ -20,12 +21,29 @@ pub const MIN_MAX_WIDTH: usize = 40;
 pub const MAX_MAX_WIDTH: usize = 1000;
 
 /// The nearest `qv.toml`: in `dir`, or else in its nearest ancestor that
-/// has one. Only a file counts; anything else named `qv.toml` is passed
+/// has one, or `None` if there is none. Only a file, or a symbolic link to
+/// one, counts; a directory or anything else named `qv.toml` is passed
 /// over.
-pub fn find(dir: &Path) -> Option<PathBuf> {
-    dir.ancestors()
-        .map(|dir| dir.join(FILE_NAME))
-        .find(|path| path.is_file())
+///
+/// A `qv.toml` that cannot be looked at, such as a link to a file that
+/// cannot be reached, or a broken link, is an error, with its path, rather
+/// than passed over for one further up that might give other settings.
+pub fn find(dir: &Path) -> Result<Option<PathBuf>, (PathBuf, io::Error)> {
+    for dir in dir.ancestors() {
+        let path = dir.join(FILE_NAME);
+        match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => return Ok(Some(path)),
+            Ok(_) => {}
+            // Nothing there, unless it is a link that leads nowhere.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if std::fs::symlink_metadata(&path).is_ok() {
+                    return Err((path, error));
+                }
+            }
+            Err(error) => return Err((path, error)),
+        }
+    }
+    Ok(None)
 }
 
 /// The `max_width` that the `qv.toml` named `name`, with contents `bytes`,
@@ -207,14 +225,44 @@ mod tests {
         std::fs::write(root.join("game").join(FILE_NAME), "").unwrap();
         // A directory named `qv.toml` is passed over.
         std::fs::create_dir(root.join("game/world").join(FILE_NAME)).unwrap();
+        let found = |dir: &Path| find(dir).map_err(|(path, error)| (path, error.kind()));
         assert_eq!(
-            find(&root.join("game/world/caves")),
-            Some(root.join("game").join(FILE_NAME))
+            found(&root.join("game/world/caves")),
+            Ok(Some(root.join("game").join(FILE_NAME)))
         );
         assert_eq!(
-            find(&root.join("game")),
-            Some(root.join("game").join(FILE_NAME))
+            found(&root.join("game")),
+            Ok(Some(root.join("game").join(FILE_NAME)))
         );
-        assert_eq!(find(&root), Some(root.join(FILE_NAME)));
+        assert_eq!(found(&root), Ok(Some(root.join(FILE_NAME))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_qv_toml_that_cannot_be_looked_at_is_an_error() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/config-errors");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("game/locked")).unwrap();
+        std::fs::write(root.join(FILE_NAME), "").unwrap();
+        // A broken link is not passed over for the `qv.toml` above it.
+        symlink("nowhere.toml", root.join("game").join(FILE_NAME)).unwrap();
+        let local = root.join("game").join(FILE_NAME);
+        assert!(matches!(find(&root.join("game")), Err((path, _)) if path == local));
+        // Nor is a link into a directory that cannot be searched.
+        std::fs::remove_file(&local).unwrap();
+        std::fs::write(root.join("game/locked/real.toml"), "").unwrap();
+        symlink("locked/real.toml", &local).unwrap();
+        let locked = root.join("game/locked");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Someone who can read anything, such as root, is not stopped.
+        let reachable = std::fs::metadata(&local).is_ok();
+        let result = find(&root.join("game"));
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if !reachable {
+            let (path, error) = result.unwrap_err();
+            assert_eq!(path, local);
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        }
     }
 }
