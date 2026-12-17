@@ -173,7 +173,11 @@ fn format_path(cli: &Cli, path: &Path, seen: &mut HashSet<PathBuf>) -> Outcome {
     if text.as_bytes() == bytes.as_slice() {
         return Outcome::Done;
     }
-    if let Some(links) = hard_links(&metadata) {
+    let links = match hard_links(&file, &metadata) {
+        Ok(links) => links,
+        Err(e) => return error("read", e),
+    };
+    if links > 1 {
         eprintln!(
             "error: cannot rewrite `{shown}`, which has {links} hard links\n  \
              = note: replacing it would leave its other names with the old source; \
@@ -187,39 +191,27 @@ fn format_path(cli: &Cli, path: &Path, seen: &mut HashSet<PathBuf>) -> Outcome {
     }
 }
 
-/// How many names a file has, if it has more than one.
+/// How many names, or hard links, the file at `file` has.
 #[cfg(unix)]
-fn hard_links(metadata: &fs::Metadata) -> Option<u64> {
+fn hard_links(_: &Path, metadata: &fs::Metadata) -> io::Result<u64> {
     use std::os::unix::fs::MetadataExt;
-    (metadata.nlink() > 1).then_some(metadata.nlink())
+    Ok(metadata.nlink())
 }
 
-/// How many names a file has, if it has more than one. Stable Rust cannot
-/// count them on other systems.
-#[cfg(not(unix))]
-fn hard_links(_: &fs::Metadata) -> Option<u64> {
-    None
+/// How many names, or hard links, the file at `file` has. Stable Rust does
+/// not give the count on Windows, so it is read from the file's handle, as
+/// `GetFileInformationByHandle` gives it.
+#[cfg(windows)]
+fn hard_links(file: &Path, _: &fs::Metadata) -> io::Result<u64> {
+    let handle = fs::File::open(file)?;
+    Ok(winapi_util::file::information(&handle)?.number_of_links())
 }
 
 /// Replaces the file at `file` with `contents`, given `permissions`, by
 /// writing a new file beside it and renaming it over the old, so the file
 /// is either the old or the new, never part of each.
 fn replace(file: &Path, contents: &[u8], permissions: fs::Permissions) -> io::Result<()> {
-    let dir = file.parent().unwrap_or(Path::new("."));
-    let base = file.file_name().unwrap_or_default().to_string_lossy();
-    let mut attempt = 0;
-    let (temp, mut out) = loop {
-        let temp = dir.join(format!(".{base}.qvfmt-{}-{attempt}", std::process::id()));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-        {
-            Ok(out) => break (temp, out),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempt < 100 => attempt += 1,
-            Err(e) => return Err(e),
-        }
-    };
+    let (temp, mut out) = create_temporary(file)?;
     let written = out
         .write_all(contents)
         .and_then(|()| out.set_permissions(permissions))
@@ -230,4 +222,47 @@ fn replace(file: &Path, contents: &[u8], permissions: fs::Permissions) -> io::Re
         let _ = fs::remove_file(&temp);
     }
     result
+}
+
+/// Creates a new, empty file beside `file`, for its replacement. On Unix,
+/// only its owner may read or write it, whatever the umask, so that the
+/// source written to it is never readable by anyone the original file
+/// does not allow; its permissions become the original's only once the
+/// source is written.
+fn create_temporary(file: &Path) -> io::Result<(PathBuf, fs::File)> {
+    let dir = file.parent().unwrap_or(Path::new("."));
+    let base = file.file_name().unwrap_or_default().to_string_lossy();
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut attempt = 0;
+    loop {
+        let temp = dir.join(format!(".{base}.qvfmt-{}-{attempt}", std::process::id()));
+        match options.open(&temp) {
+            Ok(out) => return Ok((temp, out)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && attempt < 100 => attempt += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn temporary_files_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/qvfmt-temporary");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (temp, out) = create_temporary(&dir.join("game.qv")).unwrap();
+        // A umask can only take permissions away, so whatever it is, no one
+        // but the owner may read the file.
+        let mode = out.metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{mode:o}");
+        assert_eq!(temp.parent(), Some(dir.as_path()));
+        fs::remove_file(temp).unwrap();
+    }
 }

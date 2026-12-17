@@ -242,6 +242,29 @@ fn permissions_are_kept() {
 
 #[cfg(unix)]
 #[test]
+fn private_files_stay_private_under_a_permissive_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = test_dir("umask");
+    let path = write(&dir, "secret.qv", MESSY);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    // With no umask, a new file would be readable by everyone unless qvfmt
+    // creates it privately.
+    let out = Command::new("sh")
+        .current_dir(&dir)
+        .args(["-c", "umask 000 && exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_qvfmt"))
+        .arg("secret.qv")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(read(&path), TIDY);
+    let mode = fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(names(&dir), ["secret.qv"]);
+}
+
+#[cfg(unix)]
+#[test]
 fn symbolic_links_are_kept_and_their_targets_formatted() {
     use std::os::unix::fs::symlink;
     let dir = test_dir("links");
@@ -279,7 +302,6 @@ fn symbolic_links_are_kept_and_their_targets_formatted() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn hard_linked_files_are_not_rewritten() {
     let dir = test_dir("hard-links");
