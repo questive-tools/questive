@@ -34,11 +34,12 @@ qvc --check hello.qv        # report errors without writing files (or -c)
 
 ```sh
 qvfmt hello.qv world/*.qv   # format files in place
-qvfmt --check hello.qv      # report files that are not formatted, changing nothing
+qvfmt .                     # format every .qv file under this directory
+qvfmt --check .             # report files that are not formatted, changing nothing
 qvfmt < hello.qv            # format standard input to standard output
 ```
 
-Lines are wrapped at 100 columns, or at the `max_width` set in the `[fmt]` section of the nearest `qv.toml`, or with `--max-width`. With `--check`, the exit status is 1 if a file needs formatting, and 2 for any error.
+A directory is searched for `.qv` files in all its subdirectories, skipping hidden files and, in a git repository, what git ignores. Lines are wrapped at 100 columns, or at the `max_width` set in the `[fmt]` section of the nearest `qv.toml`, or with `--max-width`. With `--check`, the exit status is 1 if a file needs formatting, and 2 for any error.
 
 `qvc` refuses to replace existing game files in the output directory, comparing names without regard to case, and writes nothing in that case. Use `--force` (`-f`) to replace them. Other files in the directory, such as an interpreter's, are always kept.
 

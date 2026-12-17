@@ -9,6 +9,7 @@ Questive's own code and documentation are MIT licensed ([LICENSE](../LICENSE)). 
 | Crate | Purpose | License |
 |---|---|---|
 | `clap` | Command-line argument parsing | MIT OR Apache-2.0 |
+| `ignore` | Searching directories for `qvfmt`, skipping what git ignores | Unlicense OR MIT |
 | `png` | Reading the PNG frames of views declared with `directory` | MIT OR Apache-2.0 |
 | `toml` | Reading `qvfmt`'s settings from `qv.toml` | MIT OR Apache-2.0 |
 | `unicode-width` | Terminal display width for diagnostic underlines | MIT OR Apache-2.0 |

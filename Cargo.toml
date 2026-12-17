@@ -17,6 +17,7 @@ path = "src/bin/qvfmt.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+ignore = "0.4"
 png = { version = "0.18.1", default-features = false }
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse"] }
 unicode-width = "0.2.3"
