@@ -9,7 +9,7 @@
 ## What qvfmt guarantees
 
 - **Only layout changes.** The output has exactly the tokens of the input, in the same order, with every name, number and string literal byte for byte as written. Only the whitespace between tokens changes, and the comments' indentation and tabs (see [Comments](#comments)). Declaration and statement order is kept, and so are parentheses, including redundant ones: `$a + ($b * $c)` stays as written.
-- **It checks itself.** Before writing anything, `qvfmt` lexes its own output and compares it with the input: the tokens must be identical, and so must the comments apart from the changes described below. A mismatch is an internal error, reported without writing, rather than a changed program.
+- **It checks itself.** Before writing anything, `qvfmt` lexes its own output again and compares it with the input, as described in [The self-check](#the-self-check). A mismatch is an internal error, reported without writing, rather than a changed program.
 - **Deterministic and idempotent.** The output depends only on the input and the maximum width, and formatting it again changes nothing.
 - **Valid input only.** A file that does not lex and parse is reported with the compiler's own diagnostic and left unchanged. `qvfmt` checks syntax only: a file with, say, an unknown name or a type error is still formatted, as `qvfmt` never resolves names or imports.
 
@@ -120,7 +120,7 @@ max_width = 120
 ```
 
 - **`max_width`** is an integer from 40 to 1000, 100 by default.
-- **Finding the file.** `qvfmt` looks for `qv.toml` in the directory of the file it formats, then in each parent directory up to the root, and uses the first one it finds. For standard input it starts at the directory of `--stdin-path` if given, and otherwise at the current directory. Only the nearest `qv.toml` counts: one without a `[fmt]` section gives the default width, and settings are never merged from several files. Files formatted in one run each use their own nearest `qv.toml`.
+- **Finding the file.** `qvfmt` looks for `qv.toml` in the directory of the file it formats, after following symbolic links as `qvc` does (see [Files and links](#files-and-links)), then in each parent directory up to the root, and uses the first one it finds. For standard input it starts at the directory of `--stdin-path` if given, following symbolic links if that path exists, and otherwise at the current directory. Only the nearest `qv.toml` counts: one without a `[fmt]` section gives the default width, and settings are never merged from several files. Files formatted in one run each use their own nearest `qv.toml`.
 - **Precedence.** `--max-width` on the command line wins over `qv.toml`, which wins over the default.
 - **Errors.** A `qv.toml` that is not valid TOML, a `[fmt]` that is not a table, an unknown key in `[fmt]`, and a `max_width` that is not an integer from 40 to 1000 are errors, giving the file and, where TOML provides one, the line and column. A file formatted under such a configuration is left unchanged. Other sections and their keys are ignored, so tools added later can use the same file.
 
@@ -138,18 +138,37 @@ qvfmt < game.qv > formatted.qv      # standard input to standard output
 qvfmt --stdin-path world/caves.qv < caves.qv
 ```
 
-- **Files.** Each file named is formatted in place. A file whose formatting is unchanged is not written, so its modification time stays. A changed file is written to a temporary file in the same directory, which then replaces it, so an interrupted run leaves either the old file or the new one. Its permissions are kept. Imports are not followed: only the files named are formatted, and naming a directory is an error.
+- **Files.** Each file named is formatted in place, as described in [Files and links](#files-and-links). A file whose formatting is unchanged is not written, so its modification time stays. Imports are not followed: only the files named are formatted, and naming a directory is an error.
 - **Standard input.** With no file names, `qvfmt` reads standard input and writes the formatted source to standard output, and nothing else; diagnostics always go to standard error. `--stdin-path PATH` gives the path used to find `qv.toml` and shown in diagnostics; the file need not exist.
 - **`--check`.** Nothing is written. Each file that formatting would change, or that has a tab in a string literal, is named on standard error. With standard input, nothing is written to standard output.
 - **Several files.** Each file is handled on its own: an error in one is reported, leaves that file unchanged, and does not stop the others.
 - **Exit status.** 0 when every file was formatted or, with `--check`, was already canonical; 1 when `--check` found a file to format, and no file had an error; 2 when any file or configuration had an error, or for a usage error.
 - **Diagnostics** look like `qvc`'s, with the file, line, column and source line.
 
+### Files and links
+
+`qvfmt` follows the compiler's policy for symbolic links (see [Explicit imports and source order](DESIGN.md#explicit-imports-and-source-order)): a source file is identified by its canonical path, after following symbolic links, and `qvc` resolves its resource and `use` paths from that path's directory.
+
+- **Symbolic links.** A file named through a symbolic link, or through a directory that is one, is resolved to its canonical path first. That path decides which `qv.toml` applies, and it is the file rewritten: the link itself is left as it is and still points to the formatted file. Diagnostics name the file as it was given on the command line.
+- **Replacing a file.** The formatted source is written to a new temporary file in the canonical file's directory, which then replaces the canonical file by renaming, so an interrupted run leaves either the old file or the new one, never part of each. The file's permissions are kept. If the temporary file cannot be created or renamed, the file is left unchanged and the error reported.
+- **Hard links.** Renaming over a file with more than one hard link would separate it from its other names, which would keep the old source. `qvfmt` therefore refuses to rewrite such a file, reporting how many links it has, and leaves it unchanged. `--check` still checks it, and standard input and output can format it by hand.
+- **The same file twice.** Names that reach the same canonical file, through links or by being repeated, format it once.
+
 ## How it is built
 
 - **Shared front end.** `qvfmt` uses the compiler's own lexer and parser, so it accepts exactly what `qvc` accepts. The lexer gains an option to return the comments it now skips, with their spans; `qvc` does not use it, and its behaviour is unchanged.
-- **Printing.** The formatter walks the syntax tree in source order. A room's properties, bindings and handlers are kept in separate lists, so they are merged by their spans to recover the order they were written in. Tokens come from the tree, and literals are copied from the source text by their spans, never rebuilt from their values. Each comment is emitted before the first token that follows it, so a comment cannot be lost wherever it sits, even between the parts of an expression.
-- **Self-check.** After printing, the output is lexed again and compared with the input, as described in [What qvfmt guarantees](#what-qvfmt-guarantees).
+- **Source order.** Several declarations keep their members in separate lists in the syntax tree: an object its properties and handlers, a room its properties, bindings and handlers, and an area its items (bindings, rooms and nested areas) and handlers. Every declaration's members are printed through one function that merges its lists by the position where each member starts, so they come out in the order they were written, with the comments between them in place. A declaration added to the language later uses the same function, and the self-check would catch one that did not, as any reordering changes the token sequence.
+- **Printing.** The formatter walks the syntax tree in that order. Tokens come from the tree, and literals are copied from the source text by their spans, never rebuilt from their values. Each comment is emitted before the first token that follows it, so a comment cannot be lost wherever it sits, even between the parts of an expression.
+- **Self-check.** See [The self-check](#the-self-check).
+
+### The self-check
+
+Both the input and the output are lexed, keeping comments, into one sequence each, in source order, of two kinds of element:
+
+- a **token**: its kind and its exact spelling, the bytes of the source text it covers, so a changed name, number or string literal is a mismatch even though its kind is the same;
+- a **comment**: its text after the changes `qvfmt` makes to comments, with spaces at its end removed and its tabs expanded from its `//`, which do not depend on where the comment is placed.
+
+The two sequences must be equal, element by element. Because comments are interleaved with the tokens rather than compared as a separate list, a comment that moves across a token, from before a `}` to after it, say, is a mismatch too. Positions are not compared, as reformatting changes them all. The self-check is a function of its own, tested directly with outputs that a faulty printer could produce: a changed spelling of a name, a number and a string literal, a token added, dropped or swapped, a comment moved across a token, and a comment's text changed. Each must be rejected.
 - **TOML.** `qv.toml` is read with the [`toml`](https://crates.io/crates/toml) crate, licensed MIT or Apache-2.0, compatible with Questive's MIT licence, and added to the third-party notices.
 - **Packaging.** `qvfmt` is a second binary of the `questive` crate, `src/bin/qvfmt.rs`, with the formatter itself in the library, and the release workflow bundles it with `qvc` through the shared workflow's `extra-bin-names`.
 
@@ -159,7 +178,7 @@ Each step is a pull request, and each leaves `qvc` unchanged:
 
 1. This design.
 2. The lexer's option to keep comments, with tests showing `qvc`'s results are unchanged.
-3. The formatter, without wrapping, and a minimal `qvfmt` reading files or standard input, with `--check` and the self-check. Tests format every `.qv` file in the repository, check that each is idempotent and still compiles to the same game files, and cover comments, tabs and literals.
+3. The formatter, without wrapping, and a minimal `qvfmt` reading files or standard input, with `--check`, the self-check and its negative tests, and the handling of links. Tests format every `.qv` file in the repository, check that each is idempotent and still compiles to the same game files, and cover comments, tabs and literals, members of objects, rooms and areas interleaved in every order with comments between them, and, in temporary directories, a file named through a symbolic link and through a linked directory (the link kept, its target formatted), a hard-linked file (refused and unchanged), and one file named twice.
 4. Wrapping at the maximum width, with tests at 80, 100 and 120 columns, and for long indivisible tokens, strings, nesting and precedence.
 5. `qv.toml` and `--max-width`, with tests for finding the file, precedence, a missing `[fmt]`, invalid settings, unrelated sections and standard input, in temporary directories.
 6. Packaging and documentation: the release workflow, the README, and the third-party notices.
