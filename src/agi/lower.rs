@@ -514,6 +514,21 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         diagnostics.push(error);
         return Err(diagnostics);
     }
+    // Keyboard shortcuts are designed, and checked, but not generated yet.
+    let keys: Vec<_> = game
+        .areas
+        .iter()
+        .flat_map(|area| &area.on_key)
+        .chain(game.rooms.iter().flat_map(|room| &room.on_key))
+        .collect();
+    if !keys.is_empty() {
+        diagnostics.extend(keys.into_iter().map(|handler| {
+            Diagnostic::error("`on key` is not supported by the AGI backend yet")
+                .with_span(handler.span)
+                .with_note("keyboard shortcuts are designed (#122) but not implemented yet")
+        }));
+        return Err(diagnostics);
+    }
     // Values are checked before storage is allocated, which needs to know
     // which `let` bindings have known values.
     let storage = fold::fold(game, LIMITS).and_then(|folded| {
@@ -2229,6 +2244,7 @@ mod tests {
             bindings: Vec::new(),
             on_draw: Vec::new(),
             on_enter,
+            on_key: Vec::new(),
             locals: Vec::new(),
         }
     }
@@ -4806,6 +4822,22 @@ mod tests {
         assert!(lamp.drawn);
         assert_eq!((lamp.x, lamp.y), (ego.x, ego.y));
         assert_eq!(game.items[3], beach);
+    }
+
+    #[test]
+    fn keys_are_not_generated_yet() {
+        let text = "object ego { location = r; }\n\
+                    area a { on key(F6) {} room r { on key(F2) { print(\"Hi.\"); } } }";
+        let errors = compile(text, &[]).unwrap_err();
+        let found: Vec<_> = errors
+            .iter()
+            .map(|error| {
+                let span = error.span.expect("a span");
+                (error.message.as_str(), &text[span.start..span.end])
+            })
+            .collect();
+        let message = "`on key` is not supported by the AGI backend yet";
+        assert_eq!(found, [(message, "F6"), (message, "F2")]);
     }
 
     #[test]

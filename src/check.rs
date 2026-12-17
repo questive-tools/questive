@@ -21,8 +21,8 @@ use crate::ast::{
 };
 use crate::diagnostic::Diagnostic;
 use crate::game::{
-    self, Area, Branch, Coordinate, Direction, Exit, Frames, Game, Location, Managed, Object,
-    Palette, Position, Resource, Room, Segment, Stmt, Text, Type, Word,
+    self, Area, Branch, Coordinate, Direction, Exit, Frames, Game, Key, KeyHandler, Location,
+    Managed, Object, Palette, Position, Resource, Room, Segment, Stmt, Text, Type, Word,
 };
 use crate::source::Span;
 use scope::Scope;
@@ -367,6 +367,9 @@ enum Owner {
 /// can neither take nor drop.
 fn not_commanded(object: &ObjectDecl, handler: &Handler, owner: Owner) -> Diagnostic {
     let event = handler.event.name.as_str();
+    if event == "key" {
+        return key_in_object(handler);
+    }
     if !matches!(event, "take" | "drop") {
         return Diagnostic::error(format!("unknown event `{event}`"))
             .with_span(handler.event.span)
@@ -397,6 +400,123 @@ fn not_commanded(object: &ObjectDecl, handler: &Handler, owner: Owner) -> Diagno
 
 const ONE_HANDLER_NOTE: &str =
     "a room or area can have one handler for each event in each of its fragments";
+
+/// Reports an `on key` handler in an object.
+fn key_in_object(handler: &Handler) -> Diagnostic {
+    Diagnostic::error("`on key` is not supported in objects")
+        .with_span(handler.on.to(handler.event.span))
+        .with_note(
+            "a room or area handles a key, in every room the player can be in when it is pressed",
+        )
+}
+
+const KEYS_NOTE: &str = "the keys are `F1` to `F10`";
+
+/// Reports the arguments of a handler whose event takes none.
+fn no_args(handler: &Handler, diagnostics: &mut Vec<Diagnostic>) {
+    if let Some(args) = &handler.args {
+        diagnostics.push(
+            Diagnostic::error(format!("`on {}` takes no arguments", handler.event.name))
+                .with_span(args.span)
+                .with_note("only `on key` takes an argument, the key it handles"),
+        );
+    }
+}
+
+/// The key an `on key` handler handles, and where it is written.
+fn handler_key(handler: &Handler) -> Result<(Key, Span), Diagnostic> {
+    let needs = |span| {
+        Diagnostic::error("`on key` needs a key")
+            .with_span(span)
+            .with_note("write the key in parentheses, such as `on key(F6)`")
+            .with_note(KEYS_NOTE)
+    };
+    let Some(args) = &handler.args else {
+        return Err(needs(handler.event.span));
+    };
+    let [value, rest @ ..] = args.values.as_slice() else {
+        return Err(needs(args.span));
+    };
+    if let Some(extra) = rest.first() {
+        return Err(Diagnostic::error("`on key` takes one key")
+            .with_span(extra.span())
+            .with_note("a handler for several keys is written once for each key"));
+    }
+    let Expr::Name(name) = value else {
+        return Err(Diagnostic::error("expected a key name")
+            .with_span(value.span())
+            .with_note("a key is written as its name, such as `on key(F6)`")
+            .with_note(KEYS_NOTE));
+    };
+    match Key::named(&name.name) {
+        Some(key) => Ok((key, name.span)),
+        None => Err(Diagnostic::error(format!("unknown key `{}`", name.name))
+            .with_span(name.span)
+            .with_note(KEYS_NOTE)),
+    }
+}
+
+/// The `on key` handlers of a room or area, as they are collected: for each
+/// key, where it is first handled, and the bodies of its handlers.
+#[derive(Default)]
+struct KeyHandlers(BTreeMap<Key, (Span, Handlers)>);
+
+impl KeyHandlers {
+    /// Checks an `on key` handler of a fragment of `owner`, such as
+    /// "room `beach`", whose body `check` checks. `seen` holds the keys the
+    /// fragment already handles.
+    fn add(
+        &mut self,
+        handler: &Handler,
+        owner: &str,
+        seen: &mut HashMap<Key, Span>,
+        check: impl FnOnce(&mut Vec<Diagnostic>) -> Vec<Stmt>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        let (key, span) = match handler_key(handler) {
+            Ok(key) => key,
+            Err(diagnostic) => {
+                diagnostics.push(diagnostic);
+                return;
+            }
+        };
+        if let Some(&first) = seen.get(&key) {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "{owner} has more than one `on key({})` handler",
+                    key.name()
+                ))
+                .with_span(span)
+                .with_note_at(first, "first handler is here")
+                .with_note(
+                    "a room or area can have one `on key` handler for each key in each of its \
+                     fragments",
+                ),
+            );
+            return;
+        }
+        seen.insert(key, span);
+        let body = check(diagnostics);
+        self.0
+            .entry(key)
+            .or_insert_with(|| (span, Handlers::default()))
+            .1
+            .0
+            .push(body);
+    }
+
+    /// The handlers, in ascending key order.
+    fn into_handlers(self) -> Vec<KeyHandler> {
+        self.0
+            .into_iter()
+            .map(|(key, (span, handlers))| KeyHandler {
+                key,
+                span,
+                body: handlers.into_stmts(),
+            })
+            .collect()
+    }
+}
 
 const START_NOTE: &str = "the game starts in the room named by `ego`'s `location` property";
 
@@ -589,11 +709,25 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
             // all run, in declaration order.
             let mut on_enter = Handlers::default();
             let mut on_exit = Handlers::default();
+            let mut on_key = KeyHandlers::default();
+            let owner = format!("area `{}`", decl.name.name);
             for fragment in &area.fragments {
                 let mut handlers: [Option<Span>; 2] = Default::default();
+                let mut keys = HashMap::new();
                 for handler in &fragment.handlers {
                     let handler_span = handler.on.to(handler.event.span);
                     let event = handler.event.name.as_str();
+                    if event == "key" {
+                        on_key.add(
+                            handler,
+                            &owner,
+                            &mut keys,
+                            |diagnostics| block(&handler.body, &mut scope, &world, diagnostics).0,
+                            &mut diagnostics,
+                        );
+                        continue;
+                    }
+                    no_args(handler, &mut diagnostics);
                     let slot = match event {
                         "enter" => 0,
                         "exit" => 1,
@@ -611,7 +745,9 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                             diagnostics.push(
                                 Diagnostic::error(format!("unknown event `{event}`"))
                                     .with_span(handler.event.span)
-                                    .with_note("areas have `on enter` and `on exit` handlers"),
+                                    .with_note(
+                                        "areas have `on enter`, `on exit` and `on key` handlers",
+                                    ),
                             );
                             continue;
                         }
@@ -640,6 +776,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                 bindings,
                 on_enter: on_enter.into_stmts(),
                 on_exit: on_exit.into_stmts(),
+                on_key: on_key.into_handlers(),
                 locals: scope.locals(),
             }
         })
@@ -718,11 +855,25 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
 
             let mut on_enter = Handlers::default();
             let mut on_draw = Handlers::default();
+            let mut on_key = KeyHandlers::default();
+            let owner = format!("room `{}`", room.name.name);
             for fragment in &merged.fragments {
                 let mut handlers: [Option<Span>; 2] = Default::default();
+                let mut keys = HashMap::new();
                 for handler in &fragment.handlers {
                     let handler_span = handler.on.to(handler.event.span);
                     let event = handler.event.name.as_str();
+                    if event == "key" {
+                        on_key.add(
+                            handler,
+                            &owner,
+                            &mut keys,
+                            |diagnostics| block(&handler.body, &mut scope, &world, diagnostics).0,
+                            &mut diagnostics,
+                        );
+                        continue;
+                    }
+                    no_args(handler, &mut diagnostics);
                     let slot = match event {
                         "enter" => 0,
                         "draw" => 1,
@@ -730,7 +881,9 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                             diagnostics.push(
                                 Diagnostic::error(format!("unknown event `{event}`"))
                                     .with_span(handler.event.span)
-                                    .with_note("rooms have `on enter` and `on draw` handlers"),
+                                    .with_note(
+                                        "rooms have `on enter`, `on draw` and `on key` handlers",
+                                    ),
                             );
                             continue;
                         }
@@ -766,6 +919,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                 bindings,
                 on_draw: on_draw.into_stmts(),
                 on_enter: on_enter.into_stmts(),
+                on_key: on_key.into_handlers(),
                 locals,
             }
         })
@@ -810,6 +964,11 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
             for handler in &fragment.handlers {
                 let handler_span = handler.on.to(handler.event.span);
                 let event = handler.event.name.as_str();
+                if event == "key" {
+                    diagnostics.push(key_in_object(handler));
+                    continue;
+                }
+                no_args(handler, &mut diagnostics);
                 let slot = match event {
                     "take" => 0,
                     "drop" => 1,
@@ -4548,7 +4707,7 @@ mod tests {
             [error(
                 "unknown event `leave`",
                 "leave",
-                &["areas have `on enter` and `on exit` handlers"]
+                &["areas have `on enter`, `on exit` and `on key` handlers"]
             )]
         );
         assert_eq!(
@@ -6272,6 +6431,180 @@ mod tests {
                 "unknown event `exit`",
                 "cannot find function `g`",
             ]
+        );
+    }
+
+    #[test]
+    fn key_handlers() {
+        let game = check_text(&world(
+            "area island { var $n = 0; on key(F8) { $n += 1; } \
+                 room r { var $m = 0; on key(F6) { $m += $n; } on key(F2) { print(\"r\"); } } \
+                 room r { on key(F6) { $m -= 1; } } }",
+        ))
+        .unwrap();
+        let [area] = game.areas.as_slice() else {
+            panic!("expected one area");
+        };
+        let keys = |handlers: &[KeyHandler]| {
+            handlers
+                .iter()
+                .map(|handler| handler.key.name())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(keys(&area.on_key), ["F8"]);
+        assert!(matches!(area.on_key[0].body[..], [Stmt::Assign { .. }]));
+        let room = &game.rooms[0];
+        // In ascending key order, whatever the order they are declared in.
+        assert_eq!(keys(&room.on_key), ["F2", "F6"]);
+        assert!(matches!(room.on_key[0].body[..], [Stmt::Print { .. }]));
+        // Each fragment's handler for a key runs, in order, in a block of
+        // its own.
+        assert!(matches!(
+            room.on_key[1].body[..],
+            [Stmt::Block { .. }, Stmt::Block { .. }]
+        ));
+        // The key is reported where it is first handled.
+        let text = world("room r { on key(F10) {} }");
+        let handler = &check_text(&text).unwrap().rooms[0].on_key[0];
+        assert_eq!(handler.key, Key::named("F10").unwrap());
+        assert_eq!(&text[handler.span.start..handler.span.end], "F10");
+    }
+
+    #[test]
+    fn key_names() {
+        for (name, number) in [("F1", 1), ("F6", 6), ("F10", 10)] {
+            let key = Key::named(name).unwrap();
+            assert_eq!((key.number(), key.name()), (number, name.to_string()));
+        }
+        for name in ["F0", "F11", "F01", "F+1", "f6", "F", "6", "G6"] {
+            assert_eq!(Key::named(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn key_handler_errors() {
+        fn error<'a>(message: &str, at: &'a str, notes: &[&str]) -> (String, &'a str, Vec<String>) {
+            (
+                message.to_string(),
+                at,
+                notes.iter().map(|n| n.to_string()).collect(),
+            )
+        }
+        let room = |handlers: &str| world(&format!("room r {{ {handlers} }}"));
+        let needs = |at| {
+            error(
+                "`on key` needs a key",
+                at,
+                &[
+                    "write the key in parentheses, such as `on key(F6)`",
+                    KEYS_NOTE,
+                ],
+            )
+        };
+        let text = room("on key {}");
+        assert_eq!(explain(&text), [needs("key")]);
+        let text = room("on key() {}");
+        assert_eq!(explain(&text), [needs("()")]);
+        let text = room("on key(F1, F2 + 1) {}");
+        assert_eq!(
+            explain(&text),
+            [error(
+                "`on key` takes one key",
+                "F2 + 1",
+                &["a handler for several keys is written once for each key"]
+            )]
+        );
+        let text = room("on key(\"F1\") {}");
+        assert_eq!(
+            explain(&text),
+            [error(
+                "expected a key name",
+                "\"F1\"",
+                &[
+                    "a key is written as its name, such as `on key(F6)`",
+                    KEYS_NOTE
+                ]
+            )]
+        );
+        for key in ["F11", "f6", "F0", "Enter"] {
+            let text = room(&format!("on key({key}) {{}}"));
+            assert_eq!(
+                explain(&text),
+                [error(&format!("unknown key `{key}`"), key, &[KEYS_NOTE])]
+            );
+        }
+        // One handler for each key in each fragment.
+        let text = room("on key(F6) {} on key(F8) {} on key(F6) {}");
+        let [(message, at, notes)] = explain(&text).try_into().unwrap();
+        assert_eq!(message, "room `r` has more than one `on key(F6)` handler");
+        assert_eq!(at, "F6");
+        assert_eq!(notes[0], "first handler is here");
+        let text = world("area a { on key(F1) {} room r {} on key(F1) {} }");
+        assert_eq!(
+            messages(&text),
+            ["area `a` has more than one `on key(F1)` handler"]
+        );
+        // The body is checked as any other handler's.
+        assert_eq!(
+            messages(&room("on key(F6) { $nope = 1; }")),
+            ["cannot find variable `$nope`"]
+        );
+        // Only `on key` takes arguments.
+        let text = room("on enter(F6) {}");
+        assert_eq!(
+            explain(&text),
+            [error(
+                "`on enter` takes no arguments",
+                "(F6)",
+                &["only `on key` takes an argument, the key it handles"]
+            )]
+        );
+        assert_eq!(
+            messages(&world("area a { on exit() {} room r {} }")),
+            ["`on exit` takes no arguments"]
+        );
+        let text = world(
+            "room r {} object shell { name = \"a shell\"; words = \"shell\"; location = r; \
+             on take(F6) {} }",
+        );
+        assert_eq!(messages(&text), ["`on take` takes no arguments"]);
+        // Objects have no keys.
+        let in_object = |object: &str| {
+            let text = format!("{object} room r {{}}");
+            let notes = [
+                "a room or area handles a key, in every room the player can be in when it is \
+                 pressed",
+            ];
+            assert_eq!(
+                explain(&text),
+                [error(
+                    "`on key` is not supported in objects",
+                    "on key",
+                    &notes
+                )]
+            );
+        };
+        in_object("object ego { location = r; on key(F6) {} }");
+        in_object(
+            "object ego { location = r; } object shell { name = \"a shell\"; \
+             words = \"shell\"; location = r; on key(F6) {} }",
+        );
+        // Unknown events list `on key`.
+        assert_eq!(
+            explain(&room("on look {}")),
+            [error(
+                "unknown event `look`",
+                "look",
+                &["rooms have `on enter`, `on draw` and `on key` handlers"]
+            )]
+        );
+        assert_eq!(
+            explain(&world("area a { on look {} room r {} }")),
+            [error(
+                "unknown event `look`",
+                "look",
+                &["areas have `on enter`, `on exit` and `on key` handlers"]
+            )]
         );
     }
 }

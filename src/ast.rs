@@ -112,13 +112,23 @@ pub struct ResourceDecl {
     pub properties: Vec<Property>,
 }
 
-/// `on EVENT { STATEMENT ... }`
+/// `on EVENT { STATEMENT ... }`, or `on EVENT(ARGUMENT, ...) { ... }`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Handler {
     /// The `on` keyword.
     pub on: Span,
     pub event: Ident,
+    /// The parenthesized arguments, if written, as `on key(F6)` has.
+    pub args: Option<HandlerArgs>,
     pub body: Vec<Stmt>,
+}
+
+/// The arguments of a handler, such as `(F6)` in `on key(F6)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HandlerArgs {
+    pub values: Vec<Expr>,
+    /// From the opening parenthesis to the closing one.
+    pub span: Span,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

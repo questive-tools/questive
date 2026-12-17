@@ -37,8 +37,9 @@
 //! operators.
 
 use crate::ast::{
-    AreaDecl, Assign, BinaryOp, Binding, Block, Branch, Call, Expr, Handler, Ident, If, Item,
-    MethodCall, Modifier, ObjectDecl, Program, Property, ResourceDecl, RoomDecl, Stmt, Use,
+    AreaDecl, Assign, BinaryOp, Binding, Block, Branch, Call, Expr, Handler, HandlerArgs, Ident,
+    If, Item, MethodCall, Modifier, ObjectDecl, Program, Property, ResourceDecl, RoomDecl, Stmt,
+    Use,
 };
 use crate::diagnostic::Diagnostic;
 use crate::lexer::{self, Token, TokenKind};
@@ -420,12 +421,28 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// `on EVENT { STATEMENT ... }`
+    /// `on EVENT { STATEMENT ... }`, or `on EVENT(ARGUMENT, ...) { ... }`.
+    /// The checker says which events take arguments.
     fn handler(&mut self) -> Result<Handler, Diagnostic> {
         let on = self.bump().span;
         let event = self.ident("an event name")?;
+        let args = if self.peek().kind == TokenKind::LParen {
+            let open = self.peek().span;
+            let (values, close) = self.arg_list(true)?;
+            Some(HandlerArgs {
+                values,
+                span: open.to(close),
+            })
+        } else {
+            None
+        };
         let body = self.block()?;
-        Ok(Handler { on, event, body })
+        Ok(Handler {
+            on,
+            event,
+            args,
+            body,
+        })
     }
 
     /// `area NAME { ... }`, which may contain bindings, rooms, other areas
@@ -1365,6 +1382,30 @@ mod tests {
 
     /// Parses `text` and returns its error's message and the text at its
     /// span.
+    #[test]
+    fn handler_arguments() {
+        let text = "room r { on key(F6) {} on enter {} on key() {} }";
+        let program = parse_text(text).unwrap();
+        let Item::Room(room) = &program.items[0] else {
+            panic!("expected a room");
+        };
+        let [key, enter, empty] = room.handlers.as_slice() else {
+            panic!("expected three handlers");
+        };
+        let args = key.args.as_ref().expect("arguments");
+        assert_eq!(&text[args.span.start..args.span.end], "(F6)");
+        assert!(matches!(&args.values[..], [Expr::Name(name)] if name.name == "F6"));
+        assert_eq!(enter.args, None);
+        let args = empty.args.as_ref().expect("arguments");
+        assert_eq!(&text[args.span.start..args.span.end], "()");
+        assert!(args.values.is_empty());
+
+        assert_eq!(
+            error_at("room r { on key(F6 {} }"),
+            ("expected `,` or `)`, found `{`".to_string(), "{")
+        );
+    }
+
     fn error_at(text: &str) -> (String, &str) {
         let error = parse_text(text).unwrap_err();
         let span = error.span.unwrap();

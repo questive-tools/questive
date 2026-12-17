@@ -180,6 +180,9 @@ pub struct Area {
     pub on_enter: Vec<Stmt>,
     /// Statements of the `on exit` handler, run on leaving the area.
     pub on_exit: Vec<Stmt>,
+    /// The keys the area handles, in any room in it or in its nested
+    /// areas.
+    pub on_key: Vec<KeyHandler>,
     /// The bindings declared in the area's handlers and their blocks, in
     /// declaration order.
     pub locals: Vec<Local>,
@@ -207,6 +210,8 @@ pub struct Room {
     pub on_draw: Vec<Stmt>,
     /// Statements of the `on enter` handler, in order.
     pub on_enter: Vec<Stmt>,
+    /// The keys the room handles.
+    pub on_key: Vec<KeyHandler>,
     /// The bindings declared in the room's handlers and their blocks, in
     /// declaration order. Each is initialized by a [`Stmt::Declare`].
     pub locals: Vec<Local>,
@@ -265,6 +270,42 @@ impl Direction {
             Direction::East => "east",
             Direction::West => "west",
         }
+    }
+}
+
+/// The `on key` handlers of a room or area for one key: those of all its
+/// fragments, run in order. A room's or area's are in ascending key order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyHandler {
+    pub key: Key,
+    /// The key's name in the first handler, where problems with the key
+    /// are reported.
+    pub span: Span,
+    /// The statements of every handler for the key, in order.
+    pub body: Vec<Stmt>,
+}
+
+/// A key that `on key` can handle: a function key, `F1` to `F10`. Whether
+/// a target can give it to a game is the target's to say.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Key(u8);
+
+impl Key {
+    /// The key with this name, if there is one.
+    pub fn named(name: &str) -> Option<Key> {
+        let number: u8 = name.strip_prefix('F')?.parse().ok()?;
+        // `F01` and `F+1` are not key names.
+        (name == format!("F{number}") && (1..=10).contains(&number)).then_some(Key(number))
+    }
+
+    /// The function key's number, 1 for `F1`.
+    pub fn number(self) -> u8 {
+        self.0
+    }
+
+    /// The key's name, as written in `on key`.
+    pub fn name(self) -> String {
+        format!("F{}", self.0)
     }
 }
 
