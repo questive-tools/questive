@@ -480,7 +480,7 @@ room dusk {
 - **Ending the moment.** `new.room` ends the logic at once and clears the controllers, so nothing after it runs in that cycle, and logic 0 starts again without the typed line.
 - **The script buffer.** Each visit starts with an empty script buffer, so stepping through rooms any number of times never fills it. The `on exit` handlers a room's logic can run for a move count in the room's script buffer entries like those of its exits, including those reached only from `on take` and `on drop`.
 
-**Status.** `qvc` checks `ego.move_to`, including its position against every cel `ego` can arrive with, but cannot generate it for AGI yet, and reports each use as not supported.
+**Status.** `qvc` compiles `ego.move_to` in `on key` for AGI, tested with the test suite's simulation of the interpreter, but not yet run on 2.936, ScummVM or physical hardware. In `on take` and `on drop` it is checked, but reported as not supported on AGI yet. No example uses it yet.
 
 ### Changing ego's view
 

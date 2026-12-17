@@ -246,6 +246,17 @@ impl Machine {
         }
     }
 
+    /// Presses `keys` in a cycle in which `ego` touches `edge`, as when the
+    /// room has no exit there, then lets the game settle. Returns whether
+    /// the room changed.
+    pub fn press_keys_at_edge(&mut self, keys: &[(u8, u8)], edge: u8) -> bool {
+        self.vars[EGO_EDGE] = edge;
+        let moved = self.press_keys(keys);
+        self.vars[EGO_EDGE] = 0;
+        self.settle();
+        moved
+    }
+
     /// Walks `ego` into `edge`, 1 to 4 for the top, right, bottom and left,
     /// for one cycle, then lets the game settle.
     pub fn walk(&mut self, edge: u8) {
@@ -416,6 +427,17 @@ impl Machine {
                 0x12 => {
                     self.vars[1] = self.vars[0];
                     self.vars[0] = arg(0);
+                    // `ego` arrives at the edge opposite the one it touched
+                    // (`NewRoom` in Sierra's `NEWROOM.C`). The tests' views
+                    // are one pixel wide.
+                    let ego = &mut self.objects[0];
+                    match self.vars[EGO_EDGE] {
+                        1 => ego.y = 167,
+                        2 => ego.x = 0,
+                        3 => ego.y = 37,
+                        4 => ego.x = 159,
+                        _ => {}
+                    }
                     self.vars[EGO_EDGE] = 0;
                     self.flags[NEW_ROOM] = true;
                     self.script.clear();

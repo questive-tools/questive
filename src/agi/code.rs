@@ -69,9 +69,33 @@ const VARS: &[RangeInclusive<u8>] = &[32..=199, 206..=255];
 /// [`VARS`] without [`EGO_VIEW_VAR`].
 const VARS_CHANGING_EGO_VIEW: &[RangeInclusive<u8>] = &[32..=199, 207..=255];
 
+/// The variables Questive may use in a game that moves `ego` to a room
+/// with a position: [`VARS`] without [`ARRIVAL_X_VAR`] and
+/// [`ARRIVAL_Y_VAR`].
+const VARS_PLACING_EGO: &[RangeInclusive<u8>] = &[32..=199, 206..=206, 209..=255];
+
+/// The variables Questive may use in a game that does both.
+const VARS_CHANGING_AND_PLACING_EGO: &[RangeInclusive<u8>] = &[32..=199, 209..=255];
+
 /// The flags Questive may use: all but f0 to f16, which the interpreter
 /// uses, a margin above them, and f200 to f202, which the backend uses.
 const FLAGS: &[RangeInclusive<u8>] = &[32..=199, 203..=255];
+
+/// The flags Questive may use in a game that moves `ego` to a room with a
+/// position: [`FLAGS`] without [`ARRIVAL_FLAG`].
+const FLAGS_PLACING_EGO: &[RangeInclusive<u8>] = &[32..=199, 204..=255];
+
+/// Where `ego.move_to(ROOM, X, Y)` puts `ego`, in a game that has one
+/// (see [`places_ego`]), which is the only kind that reserves them: set
+/// with [`ARRIVAL_FLAG`] just before `new.room`, and used by the entry to
+/// the room, which clears the flag.
+pub const ARRIVAL_X_VAR: u8 = 207;
+pub const ARRIVAL_Y_VAR: u8 = 208;
+pub const ARRIVAL_FLAG: u8 = 203;
+
+/// The edge `ego` touched last, set by the interpreter, which `new.room`
+/// moves it away from.
+pub const EGO_EDGE_VAR: u8 = 2;
 
 /// The number of the room's picture: the one chosen so far while the room
 /// is being prepared, and then the one on the screen. It is saved with the
@@ -92,6 +116,57 @@ pub const EGO: u8 = 0;
 /// it in [`EGO_VIEW_VAR`].
 pub fn changes_ego_view(game: &Game) -> bool {
     !game.ego_views.is_empty()
+}
+
+/// Whether `game` moves `ego` to a room with a position, and so keeps it
+/// in [`ARRIVAL_X_VAR`] and [`ARRIVAL_Y_VAR`] until it arrives.
+pub fn places_ego(game: &Game) -> bool {
+    game.rooms
+        .iter()
+        .flat_map(|room| &room.on_key)
+        .chain(game.areas.iter().flat_map(|area| &area.on_key))
+        .map(|handler| handler.body.as_slice())
+        .chain(
+            game.managed
+                .iter()
+                .flat_map(|object| [&object.on_take, &object.on_drop])
+                .flatten()
+                .map(Vec::as_slice),
+        )
+        .any(|stmts| {
+            let mut found = false;
+            ego_moves(stmts, &mut |_, placed| found |= placed);
+            found
+        })
+}
+
+/// Calls `found` with the room and whether a position is given of every
+/// `ego.move_to` in `stmts`, including those that can never run.
+pub fn ego_moves(stmts: &[Stmt], found: &mut impl FnMut(usize, bool)) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::MoveEgo { room, position, .. } => found(*room, position.is_some()),
+            Stmt::If {
+                branches,
+                otherwise,
+            } => {
+                for branch in branches {
+                    ego_moves(&branch.body, found);
+                }
+                ego_moves(otherwise, found);
+            }
+            Stmt::Block { body } => ego_moves(body, found),
+            Stmt::Print { .. }
+            | Stmt::Quit { .. }
+            | Stmt::Picture { .. }
+            | Stmt::Assign { .. }
+            | Stmt::Declare { .. }
+            | Stmt::Show { .. }
+            | Stmt::Default { .. }
+            | Stmt::Move { .. }
+            | Stmt::SetView { .. } => {}
+        }
+    }
 }
 
 /// The message shown when a program divides by zero.
@@ -136,15 +211,20 @@ impl Pools {
     fn new(game: &Game) -> Self {
         Pools {
             vars: Pool {
-                ranges: if changes_ego_view(game) {
-                    VARS_CHANGING_EGO_VIEW
-                } else {
-                    VARS
+                ranges: match (changes_ego_view(game), places_ego(game)) {
+                    (false, false) => VARS,
+                    (true, false) => VARS_CHANGING_EGO_VIEW,
+                    (false, true) => VARS_PLACING_EGO,
+                    (true, true) => VARS_CHANGING_AND_PLACING_EGO,
                 },
                 used: 0,
             },
             flags: Pool {
-                ranges: FLAGS,
+                ranges: if places_ego(game) {
+                    FLAGS_PLACING_EGO
+                } else {
+                    FLAGS
+                },
                 used: 0,
             },
         }
@@ -435,6 +515,8 @@ pub struct Code<'a> {
     rooms: &'a [u8],
     /// The animated objects showing the game's objects.
     animated: &'a Animated,
+    /// The game and its areas' folded handlers, for leaving the room.
+    world: Option<(&'a Game, &'a Folded)>,
     /// Whether the code is a room's `on draw`, where assigning `picture`
     /// only chooses the picture the room will be shown with.
     drawing: bool,
@@ -480,6 +562,7 @@ impl<'a> Code<'a> {
             views: &[],
             rooms: &[],
             animated: &NO_ANIMATED,
+            world: None,
             drawing: false,
             keying: false,
             default: None,
@@ -512,6 +595,32 @@ impl<'a> Code<'a> {
     pub fn with_animated(mut self, animated: &'a Animated) -> Self {
         self.animated = animated;
         self
+    }
+
+    /// Gives the game and its folded handlers, for leaving the room.
+    pub fn with_world(mut self, game: &'a Game, folded: &'a Folded) -> Self {
+        self.world = Some((game, folded));
+        self
+    }
+
+    /// Generates what a room's logic runs before going to room `target`:
+    /// the `on exit` of each area `target` is not in, innermost first,
+    /// while this room is still shown. `new.room` follows.
+    pub fn leave(&mut self, target: usize, out: &mut Vec<Instr>) {
+        let (game, folded) = self.world.expect("leaving needs the world");
+        let room = self.room.expect("only a room's logic leaves it");
+        let chain = game.chain(game.rooms[room].area);
+        let common = chain
+            .iter()
+            .zip(game.chain(game.rooms[target].area))
+            .take_while(|(a, b)| **a == *b)
+            .count();
+        // `on exit` is not a key handler, and may change the picture.
+        let keying = std::mem::replace(&mut self.keying, false);
+        for &area in chain[common..].iter().rev() {
+            self.area_handler(area, &folded.areas[area].on_exit, out);
+        }
+        self.keying = keying;
     }
 
     /// Code for the built-in commands and the objects' handlers, in the main
@@ -704,8 +813,28 @@ impl<'a> Code<'a> {
                 span,
             } => self.move_object(*object, *to, position.as_ref(), *span, out),
             Stmt::Quit { .. } => out.push(Instr::Quit(1)),
-            // Reported as not supported yet, so never generated.
-            Stmt::MoveEgo { .. } => {}
+            Stmt::MoveEgo { room, position, .. } => {
+                if self.room.is_none() {
+                    // Reported as not supported yet, so never generated.
+                    return;
+                }
+                self.leave(*room, out);
+                // `new.room` would put `ego` at the edge opposite one it
+                // touched, even one without an exit.
+                out.push(Instr::AssignN(EGO_EDGE_VAR, 0));
+                if let Some((x, y)) = position {
+                    let value = |expr: &Expr| match expr {
+                        Expr::Int { digits, .. } => digits.parse().expect("a checked position"),
+                        _ => unreachable!("a position is known"),
+                    };
+                    out.extend([
+                        Instr::AssignN(ARRIVAL_X_VAR, value(x)),
+                        Instr::AssignN(ARRIVAL_Y_VAR, value(y)),
+                        Instr::Set(ARRIVAL_FLAG),
+                    ]);
+                }
+                out.push(Instr::NewRoom(self.rooms[*room]));
+            }
             Stmt::Default { .. } => {
                 let default = self.default.as_ref().expect("`default()` is in a handler");
                 match default.once {
@@ -1978,6 +2107,20 @@ mod tests {
         let flags = all(FLAGS);
         assert!(flags.iter().all(|&f| f > 16 && !(200..=202).contains(&f)));
         assert_eq!(flags.len(), 221);
+        // A game that moves `ego` to a position also reserves where.
+        let arrival = [ARRIVAL_X_VAR, ARRIVAL_Y_VAR];
+        let vars = all(VARS_PLACING_EGO);
+        assert!(vars.iter().all(|&v| v > 26 && !(200..=205).contains(&v)));
+        assert!(vars.iter().all(|v| !arrival.contains(v)));
+        assert_eq!(vars.len(), 216);
+        let vars = all(VARS_CHANGING_AND_PLACING_EGO);
+        assert!(vars.iter().all(|&v| v > 26 && !(200..=206).contains(&v)));
+        assert!(vars.iter().all(|v| !arrival.contains(v)));
+        assert_eq!(vars.len(), 215);
+        let flags = all(FLAGS_PLACING_EGO);
+        assert!(flags.iter().all(|&f| f > 16 && !(200..=202).contains(&f)));
+        assert!(!flags.contains(&ARRIVAL_FLAG));
+        assert_eq!(flags.len(), 220);
     }
 
     #[test]
