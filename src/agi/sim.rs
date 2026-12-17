@@ -206,8 +206,15 @@ impl Machine {
     /// Presses the key with ASCII code `ascii` and scan code `scan`, which
     /// sets the controllers mapped to it for one cycle, and runs the cycle.
     pub fn press(&mut self, ascii: u8, scan: u8) -> bool {
+        self.press_keys(&[(ascii, scan)])
+    }
+
+    /// Presses each key, given by its ASCII and scan codes, in the same
+    /// cycle, as the interpreter does with keys pressed between two cycles,
+    /// and runs the cycle.
+    pub fn press_keys(&mut self, keys: &[(u8, u8)]) -> bool {
         for &[a, s, controller] in &self.keys {
-            if (a, s) == (ascii, scan) {
+            if keys.contains(&(a, s)) {
                 self.controllers[usize::from(controller)] = true;
             }
         }

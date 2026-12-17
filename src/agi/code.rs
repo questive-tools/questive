@@ -438,6 +438,9 @@ pub struct Code<'a> {
     /// Whether the code is a room's `on draw`, where assigning `picture`
     /// only chooses the picture the room will be shown with.
     drawing: bool,
+    /// Whether the code is an `on key` handler, which cannot change the
+    /// picture.
+    keying: bool,
     /// What `default()` runs, in an object's handler.
     default: Option<DefaultAction>,
     /// Whether a local binding in scope did not fit. No code is output
@@ -478,6 +481,7 @@ impl<'a> Code<'a> {
             rooms: &[],
             animated: &NO_ANIMATED,
             drawing: false,
+            keying: false,
             default: None,
             out_of_storage: false,
             messages,
@@ -604,6 +608,17 @@ impl<'a> Code<'a> {
         }
     }
 
+    /// Generates the code of an `on key` handler of area `area`, or of the
+    /// room if `area` is `None`.
+    pub fn key_handler(&mut self, area: Option<usize>, stmts: &[Stmt], out: &mut Vec<Instr>) {
+        self.keying = true;
+        match area {
+            Some(area) => self.area_handler(area, stmts, out),
+            None => self.stmts(stmts, out),
+        }
+        self.keying = false;
+    }
+
     /// Generates the code of a handler of area `area`, whose local bindings
     /// are the area's.
     pub fn area_handler(&mut self, area: usize, stmts: &[Stmt], out: &mut Vec<Instr>) {
@@ -701,6 +716,9 @@ impl<'a> Code<'a> {
                     None => out.extend(default.action.iter().cloned()),
                 }
             }
+            // Reported once, before any code is generated, as an area's
+            // handlers are generated in each of its rooms.
+            Stmt::Picture { .. } if self.keying => {}
             Stmt::Picture { span, .. } if self.room.is_none() => {
                 self.diagnostics.push(
                     Diagnostic::error(
