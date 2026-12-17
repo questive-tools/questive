@@ -62,36 +62,28 @@ use super::lower::{FORMAT_STRINGS, Messages, Piece, check_text, encode, escape, 
 
 /// The variables Questive may use: all but v0 to v26, which the
 /// interpreter uses, a margin above them, and v200 to v205, which the
-/// backend uses.
+/// backend uses. Some games reserve more (see [`reserved`]).
 const VARS: &[RangeInclusive<u8>] = &[32..=199, 206..=255];
-
-/// The variables Questive may use in a game that changes `ego`'s view:
-/// [`VARS`] without [`EGO_VIEW_VAR`].
-const VARS_CHANGING_EGO_VIEW: &[RangeInclusive<u8>] = &[32..=199, 207..=255];
-
-/// The variables Questive may use in a game that moves `ego` to a room
-/// with a position: [`VARS`] without [`ARRIVAL_X_VAR`] and
-/// [`ARRIVAL_Y_VAR`].
-const VARS_PLACING_EGO: &[RangeInclusive<u8>] = &[32..=199, 206..=206, 209..=255];
-
-/// The variables Questive may use in a game that does both.
-const VARS_CHANGING_AND_PLACING_EGO: &[RangeInclusive<u8>] = &[32..=199, 209..=255];
 
 /// The flags Questive may use: all but f0 to f16, which the interpreter
 /// uses, a margin above them, and f200 to f202, which the backend uses.
+/// Some games reserve more (see [`reserved`]).
 const FLAGS: &[RangeInclusive<u8>] = &[32..=199, 203..=255];
-
-/// The flags Questive may use in a game that moves `ego` to a room with a
-/// position: [`FLAGS`] without [`ARRIVAL_FLAG`].
-const FLAGS_PLACING_EGO: &[RangeInclusive<u8>] = &[32..=199, 204..=255];
 
 /// Where `ego.move_to(ROOM, X, Y)` puts `ego`, in a game that has one
 /// (see [`places_ego`]), which is the only kind that reserves them: set
-/// with [`ARRIVAL_FLAG`] just before `new.room`, and used by the entry to
-/// the room, which clears the flag.
+/// with [`ARRIVAL_FLAG`] before `new.room`, and used by the entry to the
+/// room, which clears the flag.
 pub const ARRIVAL_X_VAR: u8 = 207;
 pub const ARRIVAL_Y_VAR: u8 = 208;
 pub const ARRIVAL_FLAG: u8 = 203;
+
+/// The logic number of the room an object's `on take` or `on drop` moves
+/// `ego` to, in a game that has such a move (see [`commands_move_ego`]),
+/// which is the only kind that reserves it. It is set just before logic 0
+/// calls the room's logic again, which clears it at once and leaves for
+/// that room; otherwise it is 0.
+pub const DESTINATION_VAR: u8 = 209;
 
 /// The edge `ego` touched last, set by the interpreter, which `new.room`
 /// moves it away from.
@@ -140,6 +132,21 @@ pub fn places_ego(game: &Game) -> bool {
         })
 }
 
+/// Whether an `on take` or `on drop` of `game` moves `ego` to a room, and
+/// so keeps the room in [`DESTINATION_VAR`] until the room's logic leaves
+/// for it.
+pub fn commands_move_ego(game: &Game) -> bool {
+    game.managed
+        .iter()
+        .flat_map(|object| [&object.on_take, &object.on_drop])
+        .flatten()
+        .any(|stmts| {
+            let mut found = false;
+            ego_moves(stmts, &mut |_, _| found = true);
+            found
+        })
+}
+
 /// Calls `found` with the room and whether a position is given of every
 /// `ego.move_to` in `stmts`, including those that can never run.
 pub fn ego_moves(stmts: &[Stmt], found: &mut impl FnMut(usize, bool)) {
@@ -182,20 +189,40 @@ enum Slot {
 /// The slots of one kind still free, taken in order.
 #[derive(Clone, Copy, Debug)]
 struct Pool {
-    ranges: &'static [RangeInclusive<u8>],
+    /// The slots that may be used, one bit each.
+    slots: [u128; 2],
     /// How many have been taken.
     used: usize,
 }
 
 impl Pool {
+    /// The slots in `ranges` but not in `reserved`.
+    fn new(ranges: &[RangeInclusive<u8>], reserved: &[u8]) -> Self {
+        let mut slots = [0; 2];
+        for slot in ranges.iter().flat_map(|range| range.clone()) {
+            if !reserved.contains(&slot) {
+                slots[usize::from(slot / 128)] |= 1 << (slot % 128);
+            }
+        }
+        Pool { slots, used: 0 }
+    }
+
+    /// Every slot that may be used, in order.
+    fn slots(&self) -> impl Iterator<Item = u8> + '_ {
+        (0..=u8::MAX).filter(|&slot| self.slots[usize::from(slot / 128)] & (1 << (slot % 128)) != 0)
+    }
+
     fn take(&mut self) -> Option<u8> {
-        let slot = self.ranges.iter().flat_map(|r| r.clone()).nth(self.used)?;
+        let slot = self.slots().nth(self.used)?;
         self.used += 1;
         Some(slot)
     }
 
     fn size(&self) -> usize {
-        self.ranges.iter().map(|r| r.len()).sum()
+        self.slots
+            .iter()
+            .map(|bits| bits.count_ones() as usize)
+            .sum()
     }
 }
 
@@ -209,26 +236,29 @@ struct Pools {
 impl Pools {
     /// Every variable and flag the game's bindings may use.
     fn new(game: &Game) -> Self {
+        let (vars, flags) = reserved(game);
         Pools {
-            vars: Pool {
-                ranges: match (changes_ego_view(game), places_ego(game)) {
-                    (false, false) => VARS,
-                    (true, false) => VARS_CHANGING_EGO_VIEW,
-                    (false, true) => VARS_PLACING_EGO,
-                    (true, true) => VARS_CHANGING_AND_PLACING_EGO,
-                },
-                used: 0,
-            },
-            flags: Pool {
-                ranges: if places_ego(game) {
-                    FLAGS_PLACING_EGO
-                } else {
-                    FLAGS
-                },
-                used: 0,
-            },
+            vars: Pool::new(VARS, &vars),
+            flags: Pool::new(FLAGS, &flags),
         }
     }
+}
+
+/// The variables and flags `game` reserves besides those [`VARS`] and
+/// [`FLAGS`] leave out, for what only some games need.
+fn reserved(game: &Game) -> (Vec<u8>, Vec<u8>) {
+    let (mut vars, mut flags) = (Vec::new(), Vec::new());
+    if changes_ego_view(game) {
+        vars.push(EGO_VIEW_VAR);
+    }
+    if places_ego(game) {
+        vars.extend([ARRIVAL_X_VAR, ARRIVAL_Y_VAR]);
+        flags.push(ARRIVAL_FLAG);
+    }
+    if commands_move_ego(game) {
+        vars.push(DESTINATION_VAR);
+    }
+    (vars, flags)
 }
 
 /// The AGI animated objects other than `ego`, numbered from 1 in the order
@@ -814,14 +844,13 @@ impl<'a> Code<'a> {
             } => self.move_object(*object, *to, position.as_ref(), *span, out),
             Stmt::Quit { .. } => out.push(Instr::Quit(1)),
             Stmt::MoveEgo { room, position, .. } => {
-                if self.room.is_none() {
-                    // Reported as not supported yet, so never generated.
-                    return;
+                // In a room's logic, the areas left run their `on exit`
+                // first. `new.room` would put `ego` at the edge opposite
+                // one it touched, even one without an exit.
+                if self.room.is_some() {
+                    self.leave(*room, out);
+                    out.push(Instr::AssignN(EGO_EDGE_VAR, 0));
                 }
-                self.leave(*room, out);
-                // `new.room` would put `ego` at the edge opposite one it
-                // touched, even one without an exit.
-                out.push(Instr::AssignN(EGO_EDGE_VAR, 0));
                 if let Some((x, y)) = position {
                     let value = |expr: &Expr| match expr {
                         Expr::Int { digits, .. } => digits.parse().expect("a checked position"),
@@ -833,7 +862,16 @@ impl<'a> Code<'a> {
                         Instr::Set(ARRIVAL_FLAG),
                     ]);
                 }
-                out.push(Instr::NewRoom(self.rooms[*room]));
+                match self.room {
+                    Some(_) => out.push(Instr::NewRoom(self.rooms[*room])),
+                    // In an object's handler, in logic 0, the room the
+                    // player is in leaves for the destination, with its
+                    // own code for its areas' `on exit`.
+                    None => out.extend([
+                        Instr::AssignN(DESTINATION_VAR, self.rooms[*room]),
+                        Instr::CallV(0),
+                    ]),
+                }
             }
             Stmt::Default { .. } => {
                 let default = self.default.as_ref().expect("`default()` is in a handler");
@@ -1736,6 +1774,15 @@ mod tests {
         );
     }
 
+    /// The game `text` declares, in which every file is a one-pixel view.
+    fn game(text: &str) -> Game {
+        let file = SourceFile::new("t.qv", text);
+        let program = parse_source(file).unwrap();
+        let mut read = |_, _: &str| Ok(vec![1, 1, 1, 0, 0, 7, 0, 1, 3, 0, 1, 1, 0, 0x41, 0]);
+        let (game, diagnostics) = crate::check::check(&program, &mut read);
+        game.unwrap_or_else(|| panic!("{diagnostics:?}"))
+    }
+
     fn allocated(text: &str) -> Result<Storage, Vec<Diagnostic>> {
         let file = SourceFile::new("t.qv", text);
         let program = parse_source(file).unwrap();
@@ -2095,32 +2142,41 @@ mod tests {
 
     #[test]
     fn pools_avoid_reserved_slots() {
-        let all = |ranges: &[RangeInclusive<u8>]| -> Vec<u8> {
-            ranges.iter().flat_map(|r| r.clone()).collect()
+        let pools = |text: &str| {
+            let pools = Pools::new(&game(text));
+            let vars: Vec<u8> = pools.vars.slots().collect();
+            let flags: Vec<u8> = pools.flags.slots().collect();
+            assert_eq!(
+                (vars.len(), flags.len()),
+                (pools.vars.size(), pools.flags.size())
+            );
+            (vars, flags)
         };
-        let vars = all(VARS);
+        let ego = "object ego { location = r; view = v; x = 1; y = 50; } view v { file = \"v\"; }";
+        let (vars, flags) = pools(&format!("{ego} room r {{}}"));
         assert!(vars.iter().all(|&v| v > 26 && !(200..=205).contains(&v)));
         assert_eq!(vars.len(), 218);
-        let vars = all(VARS_CHANGING_EGO_VIEW);
-        assert!(vars.iter().all(|&v| v > 26 && !(200..=206).contains(&v)));
-        assert_eq!(vars.len(), 217);
-        let flags = all(FLAGS);
         assert!(flags.iter().all(|&f| f > 16 && !(200..=202).contains(&f)));
         assert_eq!(flags.len(), 221);
-        // A game that moves `ego` to a position also reserves where.
-        let arrival = [ARRIVAL_X_VAR, ARRIVAL_Y_VAR];
-        let vars = all(VARS_PLACING_EGO);
-        assert!(vars.iter().all(|&v| v > 26 && !(200..=205).contains(&v)));
-        assert!(vars.iter().all(|v| !arrival.contains(v)));
-        assert_eq!(vars.len(), 216);
-        let vars = all(VARS_CHANGING_AND_PLACING_EGO);
-        assert!(vars.iter().all(|&v| v > 26 && !(200..=206).contains(&v)));
-        assert!(vars.iter().all(|v| !arrival.contains(v)));
-        assert_eq!(vars.len(), 215);
-        let flags = all(FLAGS_PLACING_EGO);
-        assert!(flags.iter().all(|&f| f > 16 && !(200..=202).contains(&f)));
+        // Each of these reserves more, alone or together.
+        let changing = "ego.set_view(v);";
+        let placing = "ego.move_to(r, 1, 50);";
+        let moving = "object o { name = \"o\"; words = \"o\"; on take { ego.move_to(r); } }";
+        let (vars, flags) = pools(&format!("{ego} room r {{ on key(F2) {{ {changing} }} }}"));
+        assert_eq!((vars.len(), flags.len()), (217, 221));
+        assert!(!vars.contains(&EGO_VIEW_VAR));
+        let (vars, flags) = pools(&format!("{ego} room r {{ on key(F2) {{ {placing} }} }}"));
+        assert_eq!((vars.len(), flags.len()), (216, 220));
+        assert!(!vars.contains(&ARRIVAL_X_VAR) && !vars.contains(&ARRIVAL_Y_VAR));
         assert!(!flags.contains(&ARRIVAL_FLAG));
-        assert_eq!(flags.len(), 220);
+        let (vars, flags) = pools(&format!("{ego} {moving} room r {{}}"));
+        assert_eq!((vars.len(), flags.len()), (217, 221));
+        assert!(!vars.contains(&DESTINATION_VAR));
+        let (vars, flags) = pools(&format!(
+            "{ego} {moving} room r {{ on key(F2) {{ {changing} {placing} }} }}"
+        ));
+        assert_eq!((vars.len(), flags.len()), (214, 220));
+        assert!(vars.iter().all(|&v| v > 26 && !(200..=209).contains(&v)));
     }
 
     #[test]

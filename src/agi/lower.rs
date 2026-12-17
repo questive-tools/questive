@@ -124,8 +124,8 @@ use crate::game::{
 use crate::source::Span;
 
 use super::code::{
-    self, ARRIVAL_FLAG, ARRIVAL_X_VAR, ARRIVAL_Y_VAR, Code, EGO, EGO_EDGE_VAR, EGO_VIEW_VAR,
-    PICTURE_VAR,
+    self, ARRIVAL_FLAG, ARRIVAL_X_VAR, ARRIVAL_Y_VAR, Code, DESTINATION_VAR, EGO, EGO_EDGE_VAR,
+    EGO_VIEW_VAR, PICTURE_VAR,
 };
 use super::logic::{self, Cond, Instr};
 use super::{v2, view};
@@ -614,7 +614,6 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     }
     for stmts in live_handlers(game, &folded) {
         check_shows(stmts, game, views, &mut diagnostics);
-        unsupported_moves(stmts, &mut diagnostics);
     }
 
     // The views used, by `ego` or another object, numbered in declaration
@@ -875,6 +874,15 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         return Err(diagnostics);
     }
 
+    // The rooms the objects' handlers can move `ego` to, which every
+    // room's logic can leave for.
+    let mut commanded = BTreeSet::new();
+    for stmts in live_handlers(game, &folded) {
+        code::ego_moves(stmts, &mut |target, _| {
+            commanded.insert(target);
+        });
+    }
+
     // Logics are made in the order of their numbers.
     for index in order(&room_numbers) {
         let (room, folded_room) = (&game.rooms[index], &folded.rooms[index]);
@@ -884,6 +892,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         let mut handler = Vec::new();
         let mut exits = Vec::new();
         let mut keys = Vec::new();
+        let mut commanded_moves = Vec::new();
         let shown = {
             let mut code = Code::new(&storage, Some(index), &mut messages, &mut diagnostics)
                 .with_pictures(&numbers)
@@ -940,6 +949,16 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                 code.leave(exit.room, &mut body);
                 body.push(Instr::NewRoom(room_numbers[exit.room]));
                 exits.push(Instr::If(Cond::EqualN(EGO_EDGE_VAR, edge), body));
+            }
+            // An object's handler that moves `ego` calls this logic again
+            // with the destination, first thing, even in the cycle the room
+            // is entered: it leaves for it as an `on key` move would.
+            for &target in &commanded {
+                let number = room_numbers[target];
+                let mut body = vec![Instr::AssignN(DESTINATION_VAR, 0)];
+                code.leave(target, &mut body);
+                body.extend([Instr::AssignN(EGO_EDGE_VAR, 0), Instr::NewRoom(number)]);
+                commanded_moves.push(Instr::If(Cond::EqualN(DESTINATION_VAR, number), body));
             }
             // Each key the room or its areas handle, in ascending order:
             // the areas' handlers, outermost first, then the room's.
@@ -1113,9 +1132,10 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             .map(|&area| picture_changes(&folded.areas[area].on_enter))
             .sum::<usize>()
             + picture_changes(&folded_room.on_enter);
-        // The rooms it can be left for: through its exits, and by its keys'
-        // moves.
+        // The rooms it can be left for: through its exits, by its keys'
+        // moves, and by the objects' handlers' moves.
         let mut targets: Vec<usize> = room.exits.iter().map(|exit| exit.room).collect();
+        targets.extend(&commanded);
         for stmts in chain
             .iter()
             .flat_map(|&area| &folded.areas[area].on_key)
@@ -1197,7 +1217,8 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             );
         }
 
-        let mut code = vec![Instr::If(Cond::IsSet(NEW_ROOM_FLAG), on_enter)];
+        let mut code = commanded_moves;
+        code.push(Instr::If(Cond::IsSet(NEW_ROOM_FLAG), on_enter));
         code.extend(exits);
         code.extend(keys);
         code.push(Instr::Return);
@@ -2023,33 +2044,6 @@ fn check_shows(
             | Stmt::Move { .. }
             | Stmt::MoveEgo { .. }
             | Stmt::SetView { .. } => {}
-        }
-    }
-}
-
-/// Reports each `ego.move_to` in `stmts`, an object's handler, as not
-/// supported yet.
-fn unsupported_moves(stmts: &[Stmt], diagnostics: &mut Vec<Diagnostic>) {
-    for stmt in stmts {
-        match stmt {
-            Stmt::MoveEgo { span, .. } => diagnostics.push(
-                Diagnostic::error(
-                    "`ego.move_to` is not supported in `on take` and `on drop` on AGI yet",
-                )
-                .with_span(*span)
-                .with_note("it can be used in `on key`"),
-            ),
-            Stmt::If {
-                branches,
-                otherwise,
-            } => {
-                for branch in branches {
-                    unsupported_moves(&branch.body, diagnostics);
-                }
-                unsupported_moves(otherwise, diagnostics);
-            }
-            Stmt::Block { body } => unsupported_moves(body, diagnostics),
-            _ => {}
         }
     }
 }
@@ -5243,19 +5237,82 @@ mod tests {
     }
 
     #[test]
-    fn only_keys_move_ego_so_far() {
-        let text = "object ego { location = r; }
-            object pearl { name = \"a pearl\"; words = \"pearl\";
-                on take { if true { ego.move_to(r); } } }
-            room r {}";
-        let errors = compile(text, &[]).unwrap_err();
+    fn commands_move_ego() {
+        // `pearl`'s handlers move `ego` out of the nested areas, after
+        // `default()` or before it, `shell`'s to the room it is in or back
+        // into the areas, and `bell`'s, which is never taken, to its room.
+        let text = "object ego { location = r; view = v; x = 80; y = 140; }
+            view v { file = \"v.agv\"; }
+            object pearl { name = \"a pearl\"; words = \"pearl\"; location = r;
+                on take { default(); ego.move_to(s); print(\"never\"); }
+                on drop { ego.move_to(t, 20, 100); default(); } }
+            object shell { name = \"a shell\"; words = \"shell\"; location = s;
+                on take { default(); ego.move_to(s); }
+                on drop { if ego.has(pearl) { ego.move_to(r); } else { default(); } } }
+            object bell { name = \"a bell\"; words = \"bell\"; location = s;
+                on take { ego.move_to(s); } }
+            area outer {
+                var $n = 1;
+                on exit { print(\"exit outer $n\"); }
+                area inner {
+                    on exit { $n += 1; print(\"exit inner\"); }
+                    room r { on enter { print(\"r\"); } }
+                }
+                room t { on enter { print(\"t $n\"); } }
+            }
+            room s { on enter { print(\"s\"); } }";
+        let resources = compile(text, &[("v.agv", DOT.to_vec())]).unwrap();
+        let mut game = super::super::sim::Machine::with_items(resources.logics, &resources.items)
+            .with_words(&resources.words);
+        game.settle();
+        assert_eq!(game.printed(), ["r"]);
+        let at = |game: &super::super::sim::Machine| (game.objects[0].x, game.objects[0].y);
+        let typed = |game: &mut super::super::sim::Machine, line: &str| {
+            let moved = game.type_line(line);
+            assert!(moved, "{line}: {:?} in {}", game.printed(), game.room());
+            game.settle();
+            game.printed()
+        };
+        // Taking the pearl takes it, then leaves both areas, innermost
+        // first, while `r` is shown; nothing after the move runs.
         assert_eq!(
-            (errors.len(), errors[0].message.as_str()),
-            (
-                1,
-                "`ego.move_to` is not supported in `on take` and `on drop` on AGI yet"
-            )
+            typed(&mut game, "take pearl"),
+            ["Taken.", "exit inner", "exit outer 2", "s"]
         );
+        assert_eq!((game.room(), at(&game)), (3, (80, 140)));
+        assert!(!game.flags[usize::from(ARRIVAL_FLAG)]);
+        assert_eq!(game.vars[usize::from(DESTINATION_VAR)], 0);
+        // Taking the shell moves to the room the player is in, which is a
+        // new visit.
+        assert_eq!(typed(&mut game, "take shell"), ["Taken.", "s"]);
+        // Dropping the shell while carrying the pearl goes back into both
+        // areas, whose bindings start again.
+        assert_eq!(typed(&mut game, "drop shell"), ["r"]);
+        // Dropping the pearl leaves only the inner area, to a position,
+        // before `default()` could run: the pearl is still carried.
+        assert_eq!(typed(&mut game, "drop pearl"), ["exit inner", "t 2"]);
+        assert_eq!((game.room(), at(&game)), (2, (20, 100)));
+        assert!(!game.flags[usize::from(ARRIVAL_FLAG)]);
+        assert_eq!(game.items[1], 255);
+        game.restart();
+        game.settle();
+        assert_eq!(game.printed(), ["r"]);
+        // Saving and restoring after a move.
+        assert_eq!(
+            typed(&mut game, "take pearl"),
+            ["Taken.", "exit inner", "exit outer 2", "s"]
+        );
+        let saved = game.save();
+        game.restart();
+        game.settle();
+        game.printed();
+        game.restore(&saved);
+        assert_eq!((game.room(), at(&game)), (3, (80, 140)));
+        // Going back and forth never fills the script buffer.
+        for _ in 0..100 {
+            assert_eq!(typed(&mut game, "take bell"), ["s"]);
+        }
+        assert!(game.most_script <= 50);
     }
 
     #[test]
@@ -5308,6 +5365,13 @@ mod tests {
         let files = [("p.agp", BLACK_PICTURE.to_vec())];
         assert!(compile(&game("on key(F2) { ego.move_to(t); }"), &files).is_ok());
         let errors = compile(&game("on key(F2) { ego.move_to(s); }"), &files).unwrap_err();
+        assert_eq!(
+            errors[0].message,
+            "room `r` may change its picture too many times for AGI"
+        );
+        // So do an object's handler's moves, from any room.
+        let object = "object o { name = \"o\"; words = \"o\"; on take { ego.move_to(s); } }";
+        let errors = compile(&format!("{object} {}", game("")), &files).unwrap_err();
         assert_eq!(
             errors[0].message,
             "room `r` may change its picture too many times for AGI"

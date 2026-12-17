@@ -372,7 +372,7 @@ Integers are the interpreter's unsigned 8-bit values, 0 to 255. Every compile-ti
 
 ## Bindings
 
-Integer bindings are variables and boolean bindings are flags (see `src/agi/code.rs`). They are allocated in declaration order from v32 to v199 and v206 to v255, and f32 to f199 and f203 to f255. That leaves out what the interpreter uses (v0 to v26 and f0 to f16, with a margin up to 31) and the backend's own bookkeeping (v200 to v205 and f200 to f202, v206 in a game that changes `ego`'s view, see [Changing ego's view](#changing-egos-view), and v207, v208 and f203 in a game that moves `ego` to a position, see [Moving ego to a room](#moving-ego-to-a-room)). The positions of managed objects with views come first, two variables for each (see [Placed objects](#placed-objects)), then the global bindings, then every area's bindings, each area's after the last, in declaration order, except those of an area with no rooms, which is never entered. Area bindings keep their slots for the whole game. So every area's bindings count against the slots, together, even those of areas whose lifetimes never overlap, such as sibling areas, or areas in different parts of the game: the language gives them separate lifetimes, but the current allocator does not use that. Letting areas that are never active at the same time share slots is an optimization left for later. Only one room's bindings are live at a time, so every room's bindings start where the areas' end. A binding declared in a handler or a block, including an area's handler, takes the next free slot when its declaration's code is generated, after the room's bindings and the locals still live, or, in an object's handler, after the bindings of the room with the most (see [Object handlers](#object-handlers)), and gives it back at the end of its block, so sibling blocks reuse the same slots. A shadowed binding keeps its slot. Temporaries are allocated after the live locals. Saving and restoring cannot observe a local: a handler runs within one interpreter cycle, the save and restore keys are only handled between cycles, and each declaration initializes its binding every time it runs. A `let` binding with a known value has no storage: its uses are replaced by its value. A `let` whose value is worked out at run time, from a `var`, has storage like a `var`, which is set when it is initialized and never assigned again. If the slots run out, the first binding or expression that does not fit is an error.
+Integer bindings are variables and boolean bindings are flags (see `src/agi/code.rs`). They are allocated in declaration order from v32 to v199 and v206 to v255, and f32 to f199 and f203 to f255. That leaves out what the interpreter uses (v0 to v26 and f0 to f16, with a margin up to 31) and the backend's own bookkeeping (v200 to v205 and f200 to f202, v206 in a game that changes `ego`'s view, see [Changing ego's view](#changing-egos-view), v207, v208 and f203 in a game that moves `ego` to a position, and v209 in a game whose objects' handlers move `ego`, see [Moving ego to a room](#moving-ego-to-a-room)). The positions of managed objects with views come first, two variables for each (see [Placed objects](#placed-objects)), then the global bindings, then every area's bindings, each area's after the last, in declaration order, except those of an area with no rooms, which is never entered. Area bindings keep their slots for the whole game. So every area's bindings count against the slots, together, even those of areas whose lifetimes never overlap, such as sibling areas, or areas in different parts of the game: the language gives them separate lifetimes, but the current allocator does not use that. Letting areas that are never active at the same time share slots is an optimization left for later. Only one room's bindings are live at a time, so every room's bindings start where the areas' end. A binding declared in a handler or a block, including an area's handler, takes the next free slot when its declaration's code is generated, after the room's bindings and the locals still live, or, in an object's handler, after the bindings of the room with the most (see [Object handlers](#object-handlers)), and gives it back at the end of its block, so sibling blocks reuse the same slots. A shadowed binding keeps its slot. Temporaries are allocated after the live locals. Saving and restoring cannot observe a local: a handler runs within one interpreter cycle, the save and restore keys are only handled between cycles, and each declaration initializes its binding every time it runs. A `let` binding with a known value has no storage: its uses are replaced by its value. A `let` whose value is worked out at run time, from a `var`, has storage like a `var`, which is set when it is initialized and never assigned again. If the slots run out, the first binding or expression that does not fit is an error.
 
 Global bindings are initialized in logic 0, in the first cycle of a new game, before `new.room`. A restart clears the flags, including f200, so they are initialized again. A room's bindings are initialized when the new room flag is set, which includes entering the room from itself, after its picture and `ego` are shown and its newly entered areas' bindings are initialized and their `on enter` handlers have run, and before its own `on enter` runs (see [Areas](#areas)).
 
@@ -617,7 +617,31 @@ Without a position, `ego` arrives where it is. With one, every room's entry, in 
 
 `new.room` ends the logic, and the cycle's other keys, and logic 0's commands, are not handled: its rescan starts logic 0 again with the controllers cleared and without the typed line. It keeps `ego`'s loop, cel and direction, and `set.view` on entry keeps the loop and cel if the view has them (`NewRoom` in Sierra's `NEWROOM.C`, `SetView` in `VIEW.C`), so `ego` arrives facing the same way, and walking on if it was. Each room starts with an empty script buffer, so moving between rooms any number of times never fills it. Each room counts the picture changes of the `on exit` handlers its keys' moves can run in its script buffer entries, as for its exits (see [Changing pictures](#changing-pictures)).
 
-`ego.move_to` in an object's `on take` or `on drop` is not supported yet, and is an error.
+In an object's `on take` or `on drop`, which run in logic 0 after the room's logic, in whichever room the player is in, the move sets `v209` to the destination's logic number, and the position as above if it has one, and calls the room's logic again:
+
+```text
+assignn(v207, 10);      // ego.move_to(ROOM, 10, 100) only
+assignn(v208, 100);
+set(f203);
+assignn(v209, ROOM);
+call.v(v0);             // leaves for ROOM, and does not return
+```
+
+In a game with such a move, each room's logic starts, before its entry code, by testing `v209` against each room the objects' handlers can move `ego` to, and leaves for it as a key's move does, with the room's own code for its areas' `on exit` while the room is still shown:
+
+```text
+if (equaln(v209, ROOM)) {
+    assignn(v209, 0);
+    ...                 // leave areas (see Areas)
+    assignn(v2, 0);
+    new.room(ROOM);
+}
+if (isset(f5)) {
+    ...                 // the entry code
+}
+```
+
+The test comes first so that a command typed in the cycle the room is entered, while `f5` is set, does not run the entry code again. `new.room` ends both logics, and logic 0's other commands are not handled. `v209` is 0 at any other time, so a game is never saved with it set. Each room counts the picture changes of the `on exit` handlers these moves can run in its script buffer entries, as for its exits. `v209` is reserved only in a game whose objects' handlers move `ego` (see [Bindings](#bindings)).
 
 ## Limits
 
@@ -632,7 +656,6 @@ These produce compilation errors:
 - A room whose logic exceeds 64 KiB, or a logic 0 that does, with the global bindings' initializers, the built-in commands and the objects' handlers.
 - A picture change in an object's `on take` or `on drop` (see [Object handlers](#object-handlers)), or in an `on key` handler (see [Keyboard shortcuts](#keyboard-shortcuts)).
 - An `on key` handler for F5, F7 or F9, the standard controls' keys (see [Keyboard shortcuts](#keyboard-shortcuts)).
-- `ego.move_to` in an object's `on take` or `on drop`, which is not supported yet (see [Moving ego to a room](#moving-ego-to-a-room)).
 - A position given to `ego.move_to` that some cel `ego` can arrive with would not fit at, on the screen and below the horizon (see [Moving ego to a room](#moving-ego-to-a-room)).
 - Game data larger than one volume file (1 MiB). Splitting data across volumes is not supported yet.
 - An invalid picture or view, or one larger than 65,535 bytes (see [Pictures](#pictures) and [Views](#views)).
