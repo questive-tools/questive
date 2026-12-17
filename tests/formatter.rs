@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use questive::agi::OutputFile;
+use questive::config;
 use questive::formatter::{DEFAULT_MAX_WIDTH, format_source};
 use questive::load::{Host, Main};
 use questive::{FsHost, FsResources, Report};
@@ -27,9 +28,28 @@ fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// Formats source text, which must succeed.
-fn format(name: &str, text: &str) -> String {
-    let (formatted, report) = format_source(name, text.as_bytes(), DEFAULT_MAX_WIDTH);
+/// The width the file at `file` is formatted to, from its `qv.toml` as
+/// `qvfmt` finds it, such as the tutorial's 80 columns.
+fn width(file: &Path) -> usize {
+    let dir = fs::canonicalize(file)
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let Some(path) = config::find(&dir)
+        .unwrap_or_else(|(path, error)| panic!("cannot read `{}`: {error}", path.display()))
+    else {
+        return DEFAULT_MAX_WIDTH;
+    };
+    let name = path.display().to_string();
+    config::fmt_max_width(&name, &fs::read(&path).unwrap())
+        .unwrap_or_else(|report| panic!("{}", report.render()))
+        .unwrap_or(DEFAULT_MAX_WIDTH)
+}
+
+/// Formats the source text of the file at `file`, which must succeed.
+fn format(file: &Path, name: &str, text: &str) -> String {
+    let (formatted, report) = format_source(name, text.as_bytes(), width(file));
     formatted.unwrap_or_else(|| panic!("{}", report.render()))
 }
 
@@ -46,7 +66,8 @@ impl Host for Sources {
             return Ok((identity, bytes));
         }
         let text = String::from_utf8(bytes).unwrap();
-        Ok((identity, format(path, &text).into_bytes()))
+        let formatted = format(&identity, path, &text);
+        Ok((identity, formatted.into_bytes()))
     }
 }
 
@@ -57,7 +78,7 @@ fn compile(path: &Path, formatted: bool) -> (Option<Vec<OutputFile>>, Report) {
     let text = fs::read_to_string(&identity).unwrap();
     let name = path.display().to_string();
     let bytes = if formatted {
-        format(&name, &text)
+        format(&identity, &name, &text)
     } else {
         text
     };
@@ -83,8 +104,8 @@ fn repository_sources_format_to_the_same_games() {
     for path in &found {
         let text = fs::read_to_string(path).unwrap();
         let name = path.display().to_string();
-        let once = format(&name, &text);
-        assert_eq!(format(&name, &once), once, "{name} is not idempotent");
+        let once = format(path, &name, &text);
+        assert_eq!(format(path, &name, &once), once, "{name} is not idempotent");
 
         // A file that compiles on its own is a game's main file: imported
         // files are compiled through it.

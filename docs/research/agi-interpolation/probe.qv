@@ -2,7 +2,9 @@
 // qvc as any game is (see agi-interpolation.md, "Compiled interpolation").
 // Each message is labelled with a letter and says what it should show.
 
-object ego { location = probe; }
+object ego {
+    location = probe;
+}
 
 var $n = 7;
 var $big = 255;

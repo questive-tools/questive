@@ -1,6 +1,6 @@
 # qvfmt: the Questive source formatter
 
-**Status.** Design for #136, with directories as inputs (#157), partly implemented. `qvfmt` formats files and standard input, with `--check`, as described here, wrapping lines to the width set by `--max-width` or `qv.toml`, and searches the directories it is given. Formatting the repository's own sources and checking them in CI are still to come. `qvfmt` is a tooling detour, not a language feature: it changes nothing `qvc` accepts or produces, and it is tracked outside the roadmap's milestones.
+**Status.** Design for #136, with directories as inputs (#157), partly implemented. `qvfmt` formats files and standard input, with `--check`, as described here, wrapping lines to the width set by `--max-width` or `qv.toml`, and searches the directories it is given. The repository's own sources are formatted; checking them in CI is still to come. `qvfmt` is a tooling detour, not a language feature: it changes nothing `qvc` accepts or produces, and it is tracked outside the roadmap's milestones.
 
 `qvfmt` rewrites Questive source in one canonical style, so that every game's source looks the same however it was typed. It ships alongside `qvc`, from the same crate and at the same version, and supports exactly the language that version of `qvc` does.
 
@@ -155,7 +155,7 @@ max_width = 120
 
 Further settings, such as indentation or brace placement, are deliberately not planned: one style, everywhere, is the point. A new setting would need a concrete case and a design decision of its own.
 
-The tutorial will use 80 columns, through a `qv.toml` in `docs/tutorial`; games with longer lines, like the examples, can choose a wider limit.
+The tutorial uses 80 columns, through a `qv.toml` in `docs/tutorial`; games with longer lines, like the examples, can choose a wider limit.
 
 ## Command line
 
