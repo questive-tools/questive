@@ -480,7 +480,7 @@ room dusk {
 - **Ending the moment.** `new.room` ends the logic at once and clears the controllers, so nothing after it runs in that cycle, and logic 0 starts again without the typed line.
 - **The script buffer.** Each visit starts with an empty script buffer, so stepping through rooms any number of times never fills it. The `on exit` handlers a room's logic can run for a move count in the room's script buffer entries like those of its exits, including those reached only from `on take` and `on drop`.
 
-**Status.** Implemented for AGI 2, and tested with Sierra's interpreter 2.936 and with ScummVM, but not yet on physical hardware. [Postcards from the island](examples/postcards/README.md) is an example.
+**Status.** Implemented for AGI 2, and tested with Sierra's interpreter 2.936, with ScummVM and on physical hardware (see [agi-backend.md](agi-backend.md#physical-hardware)). [Postcards from the island](examples/postcards/README.md) is an example.
 
 ### Changing ego's view
 
