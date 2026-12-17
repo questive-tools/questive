@@ -1,6 +1,6 @@
 # qvfmt: the Questive source formatter
 
-**Status.** Design for #136, with directories as inputs (#157), not yet implemented. `qvfmt` is a tooling detour, not a language feature: it changes nothing `qvc` accepts or produces, and it is tracked outside the roadmap's milestones.
+**Status.** Design for #136, with directories as inputs (#157), partly implemented. `qvfmt` formats files and standard input, with `--check`, as described here, but does not yet wrap long lines, read `qv.toml` or take `--max-width`, or search directories: naming one is an error for now. `qvfmt` is a tooling detour, not a language feature: it changes nothing `qvc` accepts or produces, and it is tracked outside the roadmap's milestones.
 
 `qvfmt` rewrites Questive source in one canonical style, so that every game's source looks the same however it was typed. It ships alongside `qvc`, from the same crate and at the same version, and supports exactly the language that version of `qvc` does.
 
@@ -179,6 +179,7 @@ A directory on the command line is searched for source files, in all its subdire
 - **Self-check.** See [The self-check](#the-self-check).
 - **TOML.** `qv.toml` is read with the [`toml`](https://crates.io/crates/toml) crate, licensed MIT or Apache-2.0, compatible with Questive's MIT licence, and added to the third-party notices.
 - **Searching directories.** The search uses the [`ignore`](https://crates.io/crates/ignore) crate, from ripgrep, licensed Unlicense or MIT, with its own ignore files and its `.rgignore` support turned off, so only git's rules apply. It and its dependencies are added to the third-party notices under MIT, or MIT or Apache-2.0.
+- **Hard links on Windows.** Stable Rust gives a file's number of hard links only on Unix, so on Windows `qvfmt` reads it from the file's handle, as `GetFileInformationByHandle` gives it, through the [`winapi-util`](https://crates.io/crates/winapi-util) crate, licensed Unlicense or MIT, a Windows-only dependency.
 - **Packaging.** `qvfmt` is a second binary of the `questive` crate, `src/bin/qvfmt.rs`, with the formatter itself in the library, and the release workflow bundles it with `qvc` through the shared workflow's `extra-bin-names`.
 
 ### The self-check

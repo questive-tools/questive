@@ -29,10 +29,8 @@ fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
 
 /// Formats source text, which must succeed.
 fn format(name: &str, text: &str) -> String {
-    match format_source(name, text.as_bytes()) {
-        Ok(formatted) => formatted.text,
-        Err(report) => panic!("{}", report.render()),
-    }
+    let (formatted, report) = format_source(name, text.as_bytes());
+    formatted.unwrap_or_else(|| panic!("{}", report.render()))
 }
 
 /// Reads source files from disk, formatted if `formatted` is set.

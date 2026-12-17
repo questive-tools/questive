@@ -1,0 +1,324 @@
+//! Runs `qvfmt` on files in temporary directories and on standard input.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, SystemTime};
+
+const MESSY: &str = "room r{on enter{print(\"Hi\");}}\n";
+const TIDY: &str = "room r {\n    on enter {\n        print(\"Hi\");\n    }\n}\n";
+
+fn qvfmt(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_qvfmt"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .expect("run qvfmt")
+}
+
+/// Runs `qvfmt` with `input` on standard input.
+fn qvfmt_stdin(args: &[&str], input: &[u8]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_qvfmt"))
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run qvfmt");
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// A fresh, empty directory for a test.
+fn test_dir(test: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("qvfmt")
+        .join(test);
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Writes `contents` to `name` in `dir`, dated an hour ago, so that a
+/// rewrite would change its modification time.
+fn write(dir: &Path, name: &str, contents: &str) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, contents).unwrap();
+    let old = SystemTime::now() - Duration::from_secs(3600);
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    path
+}
+
+fn read(path: &Path) -> String {
+    fs::read_to_string(path).unwrap()
+}
+
+fn modified(path: &Path) -> SystemTime {
+    fs::metadata(path).unwrap().modified().unwrap()
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// The names in a directory, sorted, to show no temporary file is left.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn version_and_help() {
+    let dir = test_dir("version");
+    let out = qvfmt(&dir, &["--version"]);
+    assert!(out.status.success());
+    let expected = format!("qvfmt {}\n", env!("CARGO_PKG_VERSION"));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), expected);
+    let out = qvfmt(&dir, &["--help"]);
+    let help = String::from_utf8_lossy(&out.stdout);
+    assert!(help.contains("Usage: qvfmt [OPTIONS] [FILES]..."), "{help}");
+    assert!(help.contains("--check"), "{help}");
+    assert!(help.contains("--stdin-path <PATH>"), "{help}");
+}
+
+#[test]
+fn formats_files_in_place() {
+    let dir = test_dir("in-place");
+    let messy = write(&dir, "messy.qv", MESSY);
+    let tidy = write(&dir, "tidy.qv", TIDY);
+    let before = modified(&tidy);
+    let out = qvfmt(&dir, &["messy.qv", "tidy.qv"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(out.stdout.is_empty() && out.stderr.is_empty());
+    assert_eq!(read(&messy), TIDY);
+    // A file already formatted is not written.
+    assert_eq!(read(&tidy), TIDY);
+    assert_eq!(modified(&tidy), before);
+    assert_eq!(names(&dir), ["messy.qv", "tidy.qv"]);
+}
+
+#[test]
+fn byte_order_marks_and_line_endings_are_dropped() {
+    let dir = test_dir("bom");
+    let path = dir.join("bom.qv");
+    fs::write(&path, "\u{feff}room r {}\r\n").unwrap();
+    let out = qvfmt(&dir, &["bom.qv"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(read(&path), "room r {}\n");
+}
+
+#[test]
+fn check_reports_without_writing() {
+    let dir = test_dir("check");
+    let messy = write(&dir, "messy.qv", MESSY);
+    write(&dir, "tidy.qv", TIDY);
+    let before = modified(&messy);
+    let out = qvfmt(&dir, &["--check", "messy.qv", "tidy.qv"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert_eq!(stderr(&out), "`messy.qv` is not formatted\n");
+    assert_eq!(read(&messy), MESSY);
+    assert_eq!(modified(&messy), before);
+
+    let out = qvfmt(&dir, &["--check", "tidy.qv"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stderr.is_empty());
+
+    // After formatting, the check passes.
+    assert_eq!(qvfmt(&dir, &["messy.qv"]).status.code(), Some(0));
+    assert_eq!(
+        qvfmt(&dir, &["--check", "messy.qv", "tidy.qv"])
+            .status
+            .code(),
+        Some(0)
+    );
+}
+
+#[test]
+fn tabs_in_strings_are_kept_and_fail_the_check() {
+    let dir = test_dir("tabs");
+    let path = write(&dir, "tab.qv", "picture p {\tfile = \"a\tb.agp\"; }\n");
+    let out = qvfmt(&dir, &["tab.qv"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(stderr(&out).contains("warning: tab in a string literal"));
+    assert!(stderr(&out).contains("tab.qv:1:22"), "{}", stderr(&out));
+    assert_eq!(read(&path), "picture p {\n    file = \"a\tb.agp\";\n}\n");
+    // The file is formatted as far as it can be, but is not canonical.
+    let out = qvfmt(&dir, &["--check", "tab.qv"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("`tab.qv` is not formatted"));
+}
+
+#[test]
+fn errors_leave_files_unchanged_and_others_formatted() {
+    let dir = test_dir("errors");
+    let bad = write(&dir, "bad.qv", "room r {{\n");
+    let messy = write(&dir, "messy.qv", MESSY);
+    let out = qvfmt(&dir, &["bad.qv", "missing.qv", "messy.qv"]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = stderr(&out);
+    assert!(err.contains("bad.qv:1:9"), "{err}");
+    assert!(err.contains("error: cannot read `missing.qv`"), "{err}");
+    assert_eq!(read(&bad), "room r {{\n");
+    assert_eq!(read(&messy), TIDY);
+    // An error outranks a file that is not formatted.
+    write(&dir, "messy.qv", MESSY);
+    let out = qvfmt(&dir, &["--check", "messy.qv", "bad.qv"]);
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn directories_are_not_formatted_yet() {
+    let dir = test_dir("directory");
+    fs::create_dir(dir.join("world")).unwrap();
+    let out = qvfmt(&dir, &["world"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("error: `world` is a directory"));
+}
+
+#[test]
+fn standard_input_to_standard_output() {
+    let out = qvfmt_stdin(&[], MESSY.as_bytes());
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), TIDY);
+    assert!(out.stderr.is_empty());
+
+    // With `--check`, nothing is written to standard output.
+    let out = qvfmt_stdin(&["--check"], MESSY.as_bytes());
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert_eq!(stderr(&out), "`<stdin>` is not formatted\n");
+    let out = qvfmt_stdin(&["--check"], TIDY.as_bytes());
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout.is_empty() && out.stderr.is_empty());
+
+    // An error writes nothing to standard output, and `--stdin-path` names
+    // the input, which need not exist.
+    let out = qvfmt_stdin(&["--stdin-path", "world/caves.qv"], b"room r {");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert!(
+        stderr(&out).contains("world/caves.qv:1:9"),
+        "{}",
+        stderr(&out)
+    );
+
+    // `--stdin-path` is only for standard input.
+    let out = qvfmt_stdin(&["--stdin-path", "a.qv", "b.qv"], b"");
+    assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn the_same_file_twice_is_formatted_once() {
+    let dir = test_dir("twice");
+    write(&dir, "messy.qv", MESSY);
+    let out = qvfmt(&dir, &["--check", "messy.qv", "./messy.qv", "messy.qv"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(stderr(&out), "`messy.qv` is not formatted\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn permissions_are_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = test_dir("permissions");
+    let path = write(&dir, "messy.qv", MESSY);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+    assert_eq!(qvfmt(&dir, &["messy.qv"]).status.code(), Some(0));
+    assert_eq!(read(&path), TIDY);
+    let mode = fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o640);
+}
+
+#[cfg(unix)]
+#[test]
+fn private_files_stay_private_under_a_permissive_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = test_dir("umask");
+    let path = write(&dir, "secret.qv", MESSY);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    // With no umask, a new file would be readable by everyone unless qvfmt
+    // creates it privately.
+    let out = Command::new("sh")
+        .current_dir(&dir)
+        .args(["-c", "umask 000 && exec \"$0\" \"$@\""])
+        .arg(env!("CARGO_BIN_EXE_qvfmt"))
+        .arg("secret.qv")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(read(&path), TIDY);
+    let mode = fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    assert_eq!(names(&dir), ["secret.qv"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn symbolic_links_are_kept_and_their_targets_formatted() {
+    use std::os::unix::fs::symlink;
+    let dir = test_dir("links");
+    fs::create_dir(dir.join("real")).unwrap();
+    let target = write(&dir.join("real"), "game.qv", MESSY);
+    // A link to the file, and a link to its directory.
+    symlink("real/game.qv", dir.join("link.qv")).unwrap();
+    symlink("real", dir.join("linked")).unwrap();
+
+    let out = qvfmt(&dir, &["--check", "link.qv", "linked/game.qv"]);
+    assert_eq!(out.status.code(), Some(1));
+    // Both names reach one file, which is reported once, by the name given.
+    assert_eq!(stderr(&out), "`link.qv` is not formatted\n");
+
+    let out = qvfmt(&dir, &["link.qv"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(read(&target), TIDY);
+    let link = fs::symlink_metadata(dir.join("link.qv")).unwrap();
+    assert!(link.file_type().is_symlink());
+    assert_eq!(
+        fs::read_link(dir.join("link.qv")).unwrap(),
+        Path::new("real/game.qv")
+    );
+    assert_eq!(names(&dir.join("real")), ["game.qv"]);
+
+    write(&dir.join("real"), "game.qv", MESSY);
+    let out = qvfmt(&dir, &["linked/game.qv"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(read(&target), TIDY);
+    assert!(
+        fs::symlink_metadata(dir.join("linked"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[test]
+fn hard_linked_files_are_not_rewritten() {
+    let dir = test_dir("hard-links");
+    let path = write(&dir, "game.qv", MESSY);
+    fs::hard_link(&path, dir.join("other.qv")).unwrap();
+    let out = qvfmt(&dir, &["game.qv"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("error: cannot rewrite `game.qv`, which has 2 hard links"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(read(&path), MESSY);
+    assert_eq!(read(&dir.join("other.qv")), MESSY);
+    // It can still be checked.
+    assert_eq!(qvfmt(&dir, &["--check", "game.qv"]).status.code(), Some(1));
+    // A hard-linked file that is already formatted is no error.
+    fs::write(&path, TIDY).unwrap();
+    assert_eq!(qvfmt(&dir, &["game.qv"]).status.code(), Some(0));
+}

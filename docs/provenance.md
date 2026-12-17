@@ -4,17 +4,18 @@ Questive's own code and documentation are MIT licensed ([LICENSE](../LICENSE)). 
 
 ## Dependencies
 
-`qvc` is built from Rust crates listed in `Cargo.lock`. Only runtime dependencies (`[dependencies]`) are compiled into the executable, but crates that generate code in it, such as `clap_derive` and the `syn` family, are treated the same way. Development dependencies are not distributed and are not listed.
+`qvc` and `qvfmt` are built from Rust crates listed in `Cargo.lock`. Only runtime dependencies (`[dependencies]`, and those for a particular platform) are compiled into the executables, but crates that generate code in it, such as `clap_derive` and the `syn` family, are treated the same way. Development dependencies are not distributed and are not listed.
 
 | Crate | Purpose | License |
 |---|---|---|
 | `clap` | Command-line argument parsing | MIT OR Apache-2.0 |
 | `png` | Reading the PNG frames of views declared with `directory` | MIT OR Apache-2.0 |
 | `unicode-width` | Terminal display width for diagnostic underlines | MIT OR Apache-2.0 |
+| `winapi-util` | On Windows only, counting a file's hard links, so `qvfmt` does not rewrite a file with several | Unlicense OR MIT |
 
 The table lists direct dependencies only; [THIRD-PARTY-NOTICES.txt](../THIRD-PARTY-NOTICES.txt) lists every crate in the build.
 
-A dependency's license must be compatible with distributing `qvc` under the MIT license. `about.toml` lists the accepted licenses in order of preference: `MIT`, `Apache-2.0` and `Unicode-3.0`. Where a crate offers a choice, the first accepted license is used, so dual-licensed crates are distributed under MIT. Adding a crate with any other license requires extending that list in the same pull request, with the reason recorded here.
+A dependency's license must be compatible with distributing `qvc` and `qvfmt` under the MIT license. `about.toml` lists the accepted licenses in order of preference: `MIT`, `Apache-2.0` and `Unicode-3.0`. Where a crate offers a choice, the first accepted license is used, so dual-licensed crates are distributed under MIT. Adding a crate with any other license requires extending that list in the same pull request, with the reason recorded here.
 
 ## Third-party notices
 

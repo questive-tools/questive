@@ -5,15 +5,23 @@ edition = "2024"
 description = "Compiler for the Questive adventure game language"
 repository = "https://github.com/questive-tools/questive"
 license = "MIT"
+default-run = "qvc"
 
 [[bin]]
 name = "qvc"
 path = "src/main.rs"
 
+[[bin]]
+name = "qvfmt"
+path = "src/bin/qvfmt.rs"
+
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 png = { version = "0.18.1", default-features = false }
 unicode-width = "0.2.3"
+
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1.11"
 
 [dev-dependencies]
 flate2 = "1"
