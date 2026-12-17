@@ -113,6 +113,15 @@ The maximum width, 100 columns by default (see [Configuration](#configuration)),
    {
    ```
 
+   An empty block keeps the `else` or `else if` after it on its line, so one line can hold several conditions, as in `if $a {} else if $b {}`. Each is wrapped on its own, never as one expression across the others. A heading follows the one before on its line if they fit together; if not, the one before ends before its `{}`, which goes on a line of its own, as a broken condition's `{` does, and the next heading follows it there:
+
+   ```text
+   if $first || $second
+   {} else if $third
+       && $fourth
+   {}
+   ```
+
 The parts produced by a break are formatted by the same rules, so a broken argument that is still too long is broken again inside. A line is broken only if every line that results fits; otherwise it is left as it is, however long. So a long string literal, a long name, an expression in parentheses, which is not broken inside, or a line whose breaks would still leave a part too long stays whole. `qvfmt` never splits or changes a string literal, so a long `print` stays one line.
 
 Only a whole statement or heading is wrapped. A comment after it is not counted in its width, and stays after its last line. A statement that a comment already breaks across lines (see [Comments](#comments)) is left as it is.
