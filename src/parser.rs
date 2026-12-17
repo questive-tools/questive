@@ -145,6 +145,12 @@ fn binary_op(kind: TokenKind) -> Option<(usize, BinaryOp)> {
     })
 }
 
+/// The precedence of a binary operator token, from 0 for the lowest, for
+/// tools that lay out expressions.
+pub(crate) fn binary_precedence(kind: TokenKind) -> Option<usize> {
+    binary_op(kind).map(|(level, _)| level)
+}
+
 /// Assignment operators, with the operator a compound assignment applies.
 const ASSIGNMENTS: &[(TokenKind, Option<BinaryOp>)] = &[
     (TokenKind::Eq, None),

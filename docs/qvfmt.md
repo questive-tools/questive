@@ -1,6 +1,6 @@
 # qvfmt: the Questive source formatter
 
-**Status.** Design for #136, with directories as inputs (#157), partly implemented. `qvfmt` formats files and standard input, with `--check`, as described here, but does not yet wrap long lines, read `qv.toml` or take `--max-width`, or search directories: naming one is an error for now. `qvfmt` is a tooling detour, not a language feature: it changes nothing `qvc` accepts or produces, and it is tracked outside the roadmap's milestones.
+**Status.** Design for #136, with directories as inputs (#157), partly implemented. `qvfmt` formats files and standard input, with `--check`, as described here, wrapping lines at 100 columns, but does not yet read `qv.toml` or take `--max-width`, or search directories: naming one is an error for now. `qvfmt` is a tooling detour, not a language feature: it changes nothing `qvc` accepts or produces, and it is tracked outside the roadmap's milestones.
 
 `qvfmt` rewrites Questive source in one canonical style, so that every game's source looks the same however it was typed. It ships alongside `qvc`, from the same crate and at the same version, and supports exactly the language that version of `qvc` does.
 
@@ -72,9 +72,9 @@ The output is UTF-8 without a byte-order mark, with LF line endings, whatever th
 
 ### Wrapping long lines
 
-The maximum width, 100 columns by default (see [Configuration](#configuration)), is a target, not a limit. Columns are counted in Unicode scalar values, as the compiler's diagnostics count them. A line that would be longer is broken, at the first of these places that makes it fit:
+The maximum width, 100 columns by default (see [Configuration](#configuration)), is a target, not a limit. Columns are counted in Unicode scalar values, as the compiler's diagnostics count them, including the indentation. A statement or a heading, such as `on key(F2) {` or `if CONDITION {`, that would be longer is broken in one of these ways:
 
-1. **A list in parentheses**: a call's arguments, a method call's or a handler's. Each item goes on its own line, indented one level more than the line that opened the list, and the `)` goes on a line of its own at that line's indentation. There is no trailing comma, as the grammar does not accept one.
+1. **A list in parentheses**: a call's arguments, a method call's or a handler's, when the line has no binary operator outside parentheses and only one such list. Each item goes on its own line, indented one level more than the line that opened the list, and the `)` goes on a line of its own at that line's indentation. There is no trailing comma, as the grammar does not accept one.
 
    ```text
    // With max_width = 32:
@@ -85,8 +85,17 @@ The maximum width, 100 columns by default (see [Configuration](#configuration)),
    );
    ```
 
+   A list whose only item is a string literal, such as a `print`'s message, is never broken, so that every message reads the same, however long.
+
 2. **A property's list of values**: likewise, one value per line, with the `;` after the last.
-3. **A binary expression**: before the operators of its lowest-precedence level, with each continuation line indented one level more than the first. An `if`'s condition is broken the same way.
+
+   ```text
+   words =
+       "shell",
+       "seashell";
+   ```
+
+3. **A binary expression**: before the operators of its lowest-precedence level outside parentheses, with each continuation line indented one level more than the first. An `if`'s condition is broken the same way. A line with such an operator is broken here rather than at an argument list, so that `if lamp.lit(beach, cove) && $raining {` is broken before the `&&`.
 
    ```text
    if $tide_is_out && $lantern_lit && $visits_to_the_caves > 2
@@ -94,9 +103,19 @@ The maximum width, 100 columns by default (see [Configuration](#configuration)),
    {
    ```
 
-   When a condition is broken, its `{` stands on its own line at the `if`'s indentation, so the body is easy to tell apart from the condition.
+   When a condition is broken, its `{` stands on its own line at the `if`'s indentation, so the body is easy to tell apart from the condition. If the first operand is still too long, it is broken at its own operators, with its continuations one level further in than the others, so that the layout shows the precedence:
 
-The parts produced by a break are formatted by the same rules, so a broken argument that is still too long is broken again inside. Anything that cannot be broken is left as it is, however long: a string literal, a name, or a line whose only breaks would still leave it too long. `qvfmt` never splits or changes a string literal, so a long `print` stays one line.
+   ```text
+   if $tide_is_out
+           && $lantern_lit
+           && $visits_to_the_caves > 2
+       || $has_rope && $knows_the_way
+   {
+   ```
+
+The parts produced by a break are formatted by the same rules, so a broken argument that is still too long is broken again inside. A line is broken only if every line that results fits; otherwise it is left as it is, however long. So a long string literal, a long name, an expression in parentheses, which is not broken inside, or a line whose breaks would still leave a part too long stays whole. `qvfmt` never splits or changes a string literal, so a long `print` stays one line.
+
+Only a whole statement or heading is wrapped. A comment after it is not counted in its width, and stays after its last line. A statement that a comment already breaks across lines (see [Comments](#comments)) is left as it is.
 
 ### Comments
 

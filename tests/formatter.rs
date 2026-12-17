@@ -7,7 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use questive::agi::OutputFile;
-use questive::formatter::format_source;
+use questive::formatter::{DEFAULT_MAX_WIDTH, format_source};
 use questive::load::{Host, Main};
 use questive::{FsHost, FsResources, Report};
 
@@ -29,7 +29,7 @@ fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
 
 /// Formats source text, which must succeed.
 fn format(name: &str, text: &str) -> String {
-    let (formatted, report) = format_source(name, text.as_bytes());
+    let (formatted, report) = format_source(name, text.as_bytes(), DEFAULT_MAX_WIDTH);
     formatted.unwrap_or_else(|| panic!("{}", report.render()))
 }
 
