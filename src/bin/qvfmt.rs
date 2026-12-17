@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use questive::diagnostic::escape;
-use questive::formatter::format_source;
+use questive::formatter::{DEFAULT_MAX_WIDTH, format_source};
 
 /// The Questive source formatter. Rewrites source files in the canonical
 /// style; with no files, formats standard input to standard output.
@@ -80,7 +80,7 @@ fn run(cli: &Cli) -> Outcome {
 /// Returns the formatted text, if any, and whether it is canonical: the
 /// same as the input, with no tab in a string literal.
 fn format(name: &str, bytes: &[u8]) -> (Option<String>, bool) {
-    let (text, report) = format_source(name, bytes);
+    let (text, report) = format_source(name, bytes, DEFAULT_MAX_WIDTH);
     if !report.diagnostics.is_empty() {
         eprint!("{}", report.render());
     }
