@@ -285,7 +285,7 @@ impl<'a> Printer<'a> {
                 .last()
                 .is_some_and(|piece| matches!(piece.kind, Semi | LBrace | RBrace));
         let lines = if whole {
-            wrap(&line, self.line_level, self.max_width)
+            wrap_headings(&line, self.line_level, self.max_width)
                 .unwrap_or_else(|| vec![(self.line_level, line)])
         } else {
             vec![(self.line_level, line)]
@@ -456,6 +456,57 @@ fn depths(pieces: &[Piece]) -> Vec<usize> {
             at
         })
         .collect()
+}
+
+/// Breaks a line into lines that each fit in `max_width` columns, as
+/// [`wrap`] does, but each heading of it on its own: a line may hold
+/// several, as in `if $a {} else if $b {}`, and one heading's condition is
+/// never broken as though it went on into the next's.
+///
+/// Each heading after the first follows the line the one before ended,
+/// with its `{}`, if they fit together. If they do not, a heading that was
+/// whole is broken before its `{}`, which goes on a line of its own, as a
+/// broken heading's does, and the next heading follows it there.
+fn wrap_headings<'a>(
+    pieces: &[Piece<'a>],
+    level: usize,
+    max_width: usize,
+) -> Option<Vec<Line<'a>>> {
+    // Each heading ends at its `{}`; the last may end in a `{` or `;`.
+    let mut headings = pieces
+        .split_inclusive(|piece| piece.kind == LBrace)
+        .peekable();
+    let mut lines = Vec::new();
+    // The line the last heading ended, which the next may follow on, and
+    // whether that heading is whole on it.
+    let mut open: Vec<Piece<'a>> = Vec::new();
+    let mut whole = false;
+    while let Some(heading) = headings.next() {
+        let mut current = open.clone();
+        current.extend_from_slice(heading);
+        if whole && !fits(&current, level, max_width) {
+            let (brace, before) = open.split_last()?;
+            lines.push((level, before.to_vec()));
+            current = vec![*brace];
+            current.extend_from_slice(heading);
+        }
+        let mut wrapped = wrap(&current, level, max_width)?;
+        if headings.peek().is_none() {
+            lines.append(&mut wrapped);
+            break;
+        }
+        // Only a line at the heading's level, ending in its `{}`, is
+        // followed by the next heading.
+        match wrapped.pop() {
+            Some((at, last)) if at == level => {
+                whole = wrapped.is_empty();
+                lines.append(&mut wrapped);
+                open = last;
+            }
+            _ => return None,
+        }
+    }
+    Some(lines)
 }
 
 /// Breaks a statement or heading into lines that each fit in `max_width`
@@ -849,6 +900,48 @@ mod tests {
                 "        if lamp.lit(beach, cove)\n            && $raining_hard_now\n        {\n            \
                  quit();\n        }\n"
             )
+        );
+    }
+
+    #[test]
+    fn each_heading_of_a_line_is_wrapped_on_its_own() {
+        // An empty block keeps the `else if` after it on its line, but
+        // each condition is broken only at its own operators: `||` in the
+        // first, `&&` in the second, not one expression across both.
+        let chain = "if $first || $second {} else if $third && $fourth {}\n";
+        assert_eq!(
+            fmt_at(40, &in_handler(chain)),
+            in_handler("        if $first || $second\n        {} else if $third && $fourth {}\n")
+        );
+        assert_eq!(
+            fmt_at(30, &in_handler(chain)),
+            in_handler(
+                "        if $first\n            || $second\n        {} else if $third\n            \
+                 && $fourth\n        {}\n"
+            )
+        );
+        // Precedences differing the other way, and a last block that is
+        // not empty.
+        let chain = "if $first && $second || $third {} \
+                     else if $third || $fourth && $first {} else { quit(); }\n";
+        assert_eq!(
+            fmt_at(40, &in_handler(chain)),
+            in_handler(
+                "        if $first && $second\n            || $third\n        {} else if $third\n            \
+                 || $fourth && $first\n        {} else {\n            quit();\n        }\n"
+            )
+        );
+        // Headings that fit together stay together.
+        let chain = "if $first {} else if $second {} else if $third {} else {}\n";
+        assert_eq!(
+            fmt_at(60, &in_handler(chain)),
+            in_handler(
+                "        if $first {} else if $second {} else if $third\n        {} else {}\n"
+            )
+        );
+        assert_eq!(
+            fmt_at(100, &in_handler(chain)),
+            in_handler(&format!("        {chain}"))
         );
     }
 
