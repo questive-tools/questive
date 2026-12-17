@@ -1,6 +1,6 @@
 # qvfmt: the Questive source formatter
 
-**Status.** Design for #136, not yet implemented. `qvfmt` is a tooling detour, not a language feature: it changes nothing `qvc` accepts or produces, and it is tracked outside the roadmap's milestones.
+**Status.** Design for #136, with directories as inputs (#157), not yet implemented. `qvfmt` is a tooling detour, not a language feature: it changes nothing `qvc` accepts or produces, and it is tracked outside the roadmap's milestones.
 
 `qvfmt` rewrites Questive source in one canonical style, so that every game's source looks the same however it was typed. It ships alongside `qvc`, from the same crate and at the same version, and supports exactly the language that version of `qvc` does.
 
@@ -132,16 +132,19 @@ The tutorial will use 80 columns, through a `qv.toml` in `docs/tutorial`; games 
 
 ```sh
 qvfmt game.qv world/*.qv            # format files in place
-qvfmt --check game.qv               # report files that are not formatted
+qvfmt .                             # every .qv file under this directory
+qvfmt --check .                     # report files that are not formatted
+qvfmt docs/tutorial demo game.qv    # directories and files together
 qvfmt --max-width 120 game.qv       # override qv.toml
 qvfmt < game.qv > formatted.qv      # standard input to standard output
 qvfmt --stdin-path world/caves.qv < caves.qv
 ```
 
-- **Files.** Each file named is formatted in place, as described in [Files and links](#files-and-links). A file whose formatting is unchanged is not written, so its modification time stays. Imports are not followed: only the files named are formatted, and naming a directory is an error.
+- **Files.** Each file named is formatted in place, as described in [Files and links](#files-and-links). A file whose formatting is unchanged is not written, so its modification time stays. Imports are not followed: only the files named, and those found in the directories named, are formatted.
+- **Directories.** Each directory named is searched for source files, in all its subdirectories, as described in [Directories](#directories).
 - **Standard input.** With no file names, `qvfmt` reads standard input and writes the formatted source to standard output, and nothing else; diagnostics always go to standard error. `--stdin-path PATH` gives the path used to find `qv.toml` and shown in diagnostics; the file need not exist.
 - **`--check`.** Nothing is written. Each file that formatting would change, or that has a tab in a string literal, is named on standard error. With standard input, nothing is written to standard output.
-- **Several files.** Each file is handled on its own: an error in one is reported, leaves that file unchanged, and does not stop the others.
+- **Several files.** Each file, named or found, is handled on its own: an error in one is reported, leaves that file unchanged, and does not stop the others.
 - **Exit status.** 0 when every file was formatted or, with `--check`, was already canonical; 1 when `--check` found a file to format, and no file had an error; 2 when any file or configuration had an error, or for a usage error.
 - **Diagnostics** look like `qvc`'s, with the file, line, column and source line.
 
@@ -152,7 +155,20 @@ qvfmt --stdin-path world/caves.qv < caves.qv
 - **Symbolic links.** A file named through a symbolic link, or through a directory that is one, is resolved to its canonical path first. That path decides which `qv.toml` applies, and it is the file rewritten: the link itself is left as it is and still points to the formatted file. Diagnostics name the file as it was given on the command line.
 - **Replacing a file.** The formatted source is written to a new temporary file in the canonical file's directory, which then replaces the canonical file by renaming, so an interrupted run leaves either the old file or the new one, never part of each. The file's permissions are kept. If the temporary file cannot be created or renamed, the file is left unchanged and the error reported.
 - **Hard links.** Renaming over a file with more than one hard link would separate it from its other names, which would keep the old source. `qvfmt` therefore refuses to rewrite such a file, reporting how many links it has, and leaves it unchanged. `--check` still checks it, and standard input and output can format it by hand.
-- **The same file twice.** Names that reach the same canonical file, through links or by being repeated, format it once.
+- **The same file twice.** Names that reach the same canonical file, through links or by being repeated, format it once. So do overlapping inputs, such as a directory and a file or subdirectory inside it, and the file is handled at its first appearance in the order below.
+
+### Directories
+
+A directory on the command line is searched for source files, in all its subdirectories, without any option to ask for it. This is how a project, or the repository's CI, checks all its source with one command, `qvfmt --check .`, and a newly added file is included without listing it.
+
+- **Source files.** A regular file whose name ends in `.qv`, the extension `use` adds, is formatted. Any other file is ignored, and nothing found is followed through its `use` imports.
+- **Ignored files.** Inside a git repository, the search skips whatever git itself ignores: the patterns in the `.gitignore` files of the searched directory, of its subdirectories and of its parents up to the repository's top, in `.git/info/exclude`, and in the user's global excludes file. A game's build output and Cargo's `target` directory are usually ignored there already, and the Questive repository's `target/tmp` holds many `.qv` files written by its tests, some deliberately invalid, which `qvfmt --check .` must not see. Outside a git repository, nothing is skipped for this reason. No other ignore files are read, and `qv.toml` has no setting for it.
+- **Hidden entries.** A directory or file whose name starts with `.`, such as `.git` or `.github`, is skipped.
+- **Symbolic links.** A symbolic link found in the search is skipped, whether it points to a directory or a file. Not entering linked directories means the search cannot loop or leave the tree it was given; a linked file is formatted when its target is in the tree, and otherwise can be named explicitly.
+- **Named paths.** These rules apply only to what a search finds. A file or directory named on the command line is always used, even if it is hidden or ignored, and a symbolic link named there is followed, as [Files and links](#files-and-links) describes; within a named directory, the rules apply to what it contains.
+- **Order.** Inputs are handled in the order given on the command line. In each directory, files and subdirectories are visited in order of their names, compared byte by byte, with each subdirectory searched where its name falls, so the order does not depend on the filesystem.
+- **Configuration.** Each file found uses its own nearest `qv.toml`, with `--max-width` winning over it, exactly as a file named on the command line does.
+- **Errors.** A directory or entry that cannot be read, or an ignore file that cannot be read, is an error naming its path, with exit status 2, as for any other error; the search goes on with the rest. A directory with no source files in it is not an error.
 
 ## How it is built
 
@@ -160,6 +176,9 @@ qvfmt --stdin-path world/caves.qv < caves.qv
 - **Source order.** Several declarations keep their members in separate lists in the syntax tree: an object its properties and handlers, a room its properties, bindings and handlers, and an area its items (bindings, rooms and nested areas) and handlers. Every declaration's members are printed through one function that merges its lists by the position where each member starts, so they come out in the order they were written, with the comments between them in place. A declaration added to the language later uses the same function, and the self-check would catch one that did not, as any reordering changes the token sequence.
 - **Printing.** The formatter walks the syntax tree in that order. Tokens come from the tree, and literals are copied from the source text by their spans, never rebuilt from their values. Each comment is emitted before the first token that follows it, so a comment cannot be lost wherever it sits, even between the parts of an expression.
 - **Self-check.** See [The self-check](#the-self-check).
+- **TOML.** `qv.toml` is read with the [`toml`](https://crates.io/crates/toml) crate, licensed MIT or Apache-2.0, compatible with Questive's MIT licence, and added to the third-party notices.
+- **Searching directories.** The search uses the [`ignore`](https://crates.io/crates/ignore) crate, from ripgrep, licensed Unlicense or MIT, with its own ignore files and its `.rgignore` support turned off, so only git's rules apply. It and its dependencies are added to the third-party notices under MIT, or MIT or Apache-2.0.
+- **Packaging.** `qvfmt` is a second binary of the `questive` crate, `src/bin/qvfmt.rs`, with the formatter itself in the library, and the release workflow bundles it with `qvc` through the shared workflow's `extra-bin-names`.
 
 ### The self-check
 
@@ -169,8 +188,6 @@ Both the input and the output are lexed, keeping comments, into one sequence eac
 - a **comment**: its text after the changes `qvfmt` makes to comments, with spaces at its end removed and its tabs expanded from its `//`, which do not depend on where the comment is placed.
 
 The two sequences must be equal, element by element. Because comments are interleaved with the tokens rather than compared as a separate list, a comment that moves across a token, from before a `}` to after it, say, is a mismatch too. Positions are not compared, as reformatting changes them all. The self-check is a function of its own, tested directly with outputs that a faulty printer could produce: a changed spelling of a name, a number and a string literal, a token added, dropped or swapped, a comment moved across a token, and a comment's text changed. Each must be rejected.
-- **TOML.** `qv.toml` is read with the [`toml`](https://crates.io/crates/toml) crate, licensed MIT or Apache-2.0, compatible with Questive's MIT licence, and added to the third-party notices.
-- **Packaging.** `qvfmt` is a second binary of the `questive` crate, `src/bin/qvfmt.rs`, with the formatter itself in the library, and the release workflow bundles it with `qvc` through the shared workflow's `extra-bin-names`.
 
 ## Plan
 
@@ -182,5 +199,9 @@ Each step is a pull request, and each leaves `qvc` unchanged:
 4. Wrapping at the maximum width, with tests at 80, 100 and 120 columns, and for long indivisible tokens, strings, nesting and precedence.
 5. `qv.toml` and `--max-width`, with tests for finding the file, precedence, a missing `[fmt]`, invalid settings, unrelated sections and standard input, in temporary directories.
 6. Packaging and documentation: the release workflow, the README, and the third-party notices.
+7. Directories as inputs (#157), with tests in temporary directories, some inside a git repository made for the test: nested directories, mixed and overlapping inputs, only `.qv` files chosen, the order of discovery, ignored and hidden entries skipped but used when named, symbolic links to files and directories skipped, a link to a parent directory not looping, each file's own `qv.toml`, an unreadable directory reported, and unchanged files not rewritten. A misformatted file deep in a tree makes `--check` fail without writing anything, and after formatting the tree, `--check` passes.
 
-Formatting the repository's own examples and tutorial, and checking formatting in CI, comes once the formatter is stable, as separate pull requests, apart from the implementation. The examples' READMEs show their games' source, which `tests/examples.rs` compares with the files, so each README is updated with its file.
+Then, once the formatter is stable, two more pull requests, apart from the implementation:
+
+8. Formatting the repository's own Questive source, with a `qv.toml` in `docs/tutorial` giving 80 columns, and the examples at the default of 100. The examples' and chapters' READMEs show their games' source, which the tests compare with the files, so each README listing is updated with its file. Only formatting changes.
+9. A CI step that builds `qvfmt` from the checkout and runs `cargo run --bin qvfmt -- --check .` at the repository's top, so CI fails on any source that is not canonical or that `qvfmt` reports an error for, including a new file, without the workflow naming any. CI never rewrites source.
