@@ -178,15 +178,6 @@ fn errors_leave_files_unchanged_and_others_formatted() {
 }
 
 #[test]
-fn directories_are_not_formatted_yet() {
-    let dir = test_dir("directory");
-    fs::create_dir(dir.join("world")).unwrap();
-    let out = qvfmt(&dir, &["world"]);
-    assert_eq!(out.status.code(), Some(2));
-    assert!(stderr(&out).contains("error: `world` is a directory"));
-}
-
-#[test]
 fn standard_input_to_standard_output() {
     let out = qvfmt_stdin(&[], MESSY.as_bytes());
     assert_eq!(out.status.code(), Some(0));
@@ -483,4 +474,250 @@ fn a_linked_file_uses_its_targets_qv_toml() {
     let out = qvfmt(&dir, &["link.qv"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert_eq!(read(&target), LONG_AT_40);
+}
+
+/// Runs `qvfmt` in `dir` with a home directory of its own, `dir/home`, so
+/// that the user's global git excludes do not apply.
+fn qvfmt_home(dir: &Path, args: &[&str]) -> Output {
+    qvfmt_home_at(dir, &dir.join("home"), args)
+}
+
+/// Runs `qvfmt` in `dir` with the home directory `home`.
+fn qvfmt_home_at(dir: &Path, home: &Path, args: &[&str]) -> Output {
+    fs::create_dir_all(home.join("git")).unwrap();
+    Command::new(env!("CARGO_BIN_EXE_qvfmt"))
+        .current_dir(dir)
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("XDG_CONFIG_HOME", home)
+        .args(args)
+        .output()
+        .expect("run qvfmt")
+}
+
+/// A fresh directory for a test that is a git repository of its own, as
+/// far as `qvfmt` can tell.
+fn repository(test: &str) -> PathBuf {
+    let dir = test_dir(test);
+    fs::create_dir_all(dir.join(".git/info")).unwrap();
+    dir
+}
+
+/// The files `--check` names as not formatted, in order.
+fn unformatted(out: &Output) -> Vec<String> {
+    stderr(out)
+        .lines()
+        .filter_map(|line| line.strip_suffix("` is not formatted"))
+        .map(|line| line.trim_start_matches('`').replace('\\', "/"))
+        .collect()
+}
+
+#[test]
+fn directories_are_searched() {
+    let dir = repository("search");
+    for sub in ["game/world/deep", "game/art", "empty"] {
+        fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    write(&dir.join("game"), "main.qv", MESSY);
+    write(&dir.join("game"), "b.qv", MESSY);
+    write(&dir.join("game/world"), "a.qv", MESSY);
+    write(&dir.join("game/world/deep"), "z.qv", MESSY);
+    let tidy = write(&dir.join("game/world"), "tidy.qv", TIDY);
+    // Only `.qv` files are source.
+    write(&dir.join("game/art"), "notes.txt", MESSY);
+    write(&dir.join("game/art"), "picture.qv.bak", MESSY);
+    write(&dir.join("game/art"), "UPPER.QV", MESSY);
+
+    let out = qvfmt_home(&dir, &["--check", "game"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    // In order of names, with each directory where its name falls.
+    assert_eq!(
+        unformatted(&out),
+        [
+            "game/b.qv",
+            "game/main.qv",
+            "game/world/a.qv",
+            "game/world/deep/z.qv"
+        ]
+    );
+
+    let before = modified(&tidy);
+    let out = qvfmt_home(&dir, &["game", "empty"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(read(&dir.join("game/world/deep/z.qv")), TIDY);
+    assert_eq!(read(&dir.join("game/art/notes.txt")), MESSY);
+    assert_eq!(read(&dir.join("game/art/UPPER.QV")), MESSY);
+    assert_eq!(modified(&tidy), before);
+    let out = qvfmt_home(&dir, &["--check", "."]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    // `.` names its files without `./`.
+    write(&dir.join("game"), "main.qv", MESSY);
+    assert_eq!(
+        unformatted(&qvfmt_home(&dir, &["--check", "."])),
+        ["game/main.qv"]
+    );
+}
+
+#[test]
+fn overlapping_inputs_are_handled_once() {
+    let dir = repository("overlap");
+    fs::create_dir_all(dir.join("game/world")).unwrap();
+    write(&dir.join("game"), "main.qv", MESSY);
+    write(&dir.join("game/world"), "caves.qv", MESSY);
+    let out = qvfmt_home(
+        &dir,
+        &[
+            "--check",
+            "game/world/caves.qv",
+            "game",
+            "game/world",
+            "./game",
+        ],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    // Each file once, at its first appearance.
+    assert_eq!(unformatted(&out), ["game/world/caves.qv", "game/main.qv"]);
+}
+
+#[test]
+fn what_git_ignores_is_skipped() {
+    let dir = repository("ignored");
+    for sub in ["build", "game/generated", "game/scratch", "home/git"] {
+        fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    write(&dir, ".gitignore", "/build/\n*.gen.qv\n");
+    write(&dir.join("game"), ".gitignore", "generated/\n");
+    write(&dir.join(".git/info"), "exclude", "scratch/\n");
+    write(&dir.join("home/git"), "ignore", "*.mine.qv\n");
+    write(&dir, "main.qv", MESSY);
+    for path in [
+        "build/out.qv",
+        "game/tables.gen.qv",
+        "game/generated/x.qv",
+        "game/scratch/y.qv",
+        "game/notes.mine.qv",
+    ] {
+        write(&dir, path, MESSY);
+    }
+    let out = qvfmt_home(&dir, &["--check", "."]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(unformatted(&out), ["main.qv"]);
+    // Starting below the top of the repository, its `.gitignore` still
+    // applies.
+    let out = qvfmt_home_at(&dir.join("game"), &dir.join("home"), &["--check", "."]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+
+    // A file or directory named on the command line is used, even if it is
+    // ignored, and so is what is in a named directory.
+    let out = qvfmt_home(
+        &dir,
+        &["--check", "game/tables.gen.qv", "build", "game/generated"],
+    );
+    assert_eq!(
+        unformatted(&out),
+        ["game/tables.gen.qv", "build/out.qv", "game/generated/x.qv"]
+    );
+}
+
+#[test]
+fn ignore_files_apply_only_in_a_git_repository() {
+    // Outside the project's own repository, in the system's directory for
+    // temporary files.
+    let dir = std::env::temp_dir().join(format!("qvfmt-no-git-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("build")).unwrap();
+    write(&dir, ".gitignore", "build/\n");
+    write(&dir.join("build"), "out.qv", MESSY);
+    let out = qvfmt_home(&dir, &["--check", "."]);
+    let found = unformatted(&out);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(found, ["build/out.qv"]);
+}
+
+#[test]
+fn hidden_entries_are_skipped_unless_named() {
+    let dir = repository("hidden");
+    fs::create_dir_all(dir.join(".backup")).unwrap();
+    write(&dir.join(".backup"), "old.qv", MESSY);
+    write(&dir, ".draft.qv", MESSY);
+    write(&dir, "main.qv", MESSY);
+    let out = qvfmt_home(&dir, &["--check", "."]);
+    assert_eq!(unformatted(&out), ["main.qv"]);
+    let out = qvfmt_home(&dir, &["--check", ".backup", ".draft.qv"]);
+    assert_eq!(unformatted(&out), [".backup/old.qv", ".draft.qv"]);
+}
+
+#[test]
+fn each_file_found_uses_its_own_qv_toml() {
+    let dir = repository("found-config");
+    fs::create_dir_all(dir.join("narrow")).unwrap();
+    write(&dir.join("narrow"), "qv.toml", "[fmt]\nmax_width = 40\n");
+    let narrow = write(&dir.join("narrow"), "game.qv", LONG);
+    let wide = write(&dir, "game.qv", LONG);
+    let out = qvfmt_home(&dir, &["."]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(read(&narrow), LONG_AT_40);
+    assert_eq!(read(&wide), LONG);
+}
+
+#[test]
+fn a_misformatted_file_deep_in_a_tree_fails_the_check() {
+    let dir = repository("deep-check");
+    fs::create_dir_all(dir.join("a/b/c/d")).unwrap();
+    write(&dir.join("a"), "top.qv", TIDY);
+    let deep = write(&dir.join("a/b/c/d"), "deep.qv", MESSY);
+    let before = modified(&deep);
+    let out = qvfmt_home(&dir, &["--check", "."]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(unformatted(&out), ["a/b/c/d/deep.qv"]);
+    assert_eq!(read(&deep), MESSY);
+    assert_eq!(modified(&deep), before);
+    assert_eq!(qvfmt_home(&dir, &["."]).status.code(), Some(0));
+    assert_eq!(qvfmt_home(&dir, &["--check", "."]).status.code(), Some(0));
+}
+
+#[cfg(unix)]
+#[test]
+fn symbolic_links_found_are_skipped() {
+    use std::os::unix::fs::symlink;
+    let dir = repository("found-links");
+    fs::create_dir_all(dir.join("game")).unwrap();
+    fs::create_dir_all(dir.join("outside")).unwrap();
+    write(&dir.join("game"), "main.qv", MESSY);
+    write(&dir.join("outside"), "far.qv", MESSY);
+    // Links to a file in the tree, a file and a directory outside it, and
+    // a parent directory, which would loop if it were followed.
+    symlink("main.qv", dir.join("game/again.qv")).unwrap();
+    symlink("../outside/far.qv", dir.join("game/far.qv")).unwrap();
+    symlink("../outside", dir.join("game/away")).unwrap();
+    symlink("..", dir.join("game/up")).unwrap();
+    let out = qvfmt_home(&dir, &["--check", "game"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert_eq!(unformatted(&out), ["game/main.qv"]);
+    // A link named on the command line, to a directory, is followed.
+    symlink("outside", dir.join("linked")).unwrap();
+    let out = qvfmt_home(&dir, &["--check", "linked"]);
+    assert_eq!(unformatted(&out), ["linked/far.qv"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_directories_are_errors() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = repository("unreadable");
+    fs::create_dir_all(dir.join("locked")).unwrap();
+    write(&dir.join("locked"), "secret.qv", MESSY);
+    let open = write(&dir, "open.qv", MESSY);
+    fs::set_permissions(dir.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+    // Someone who can read anything, such as root, is not stopped.
+    let readable = fs::read_dir(dir.join("locked")).is_ok();
+    let out = qvfmt_home(&dir, &["."]);
+    fs::set_permissions(dir.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+    if readable {
+        return;
+    }
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("locked"), "{}", stderr(&out));
+    // The search goes on past it.
+    assert_eq!(read(&open), TIDY);
 }

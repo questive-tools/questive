@@ -34,7 +34,8 @@ struct Cli {
     #[arg(long, value_name = "PATH", conflicts_with = "files")]
     stdin_path: Option<PathBuf>,
 
-    /// Questive source files to format in place
+    /// Questive source files to format in place, and directories to search
+    /// for them
     files: Vec<PathBuf>,
 }
 
@@ -86,9 +87,65 @@ fn run(cli: &Cli) -> Outcome {
     let mut seen = HashSet::new();
     let mut worst = Outcome::Done;
     for path in &cli.files {
-        worst = worst.max(format_path(cli, path, &mut seen, &mut widths));
+        let outcome = if fs::metadata(path).is_ok_and(|m| m.is_dir()) {
+            let mut outcome = Outcome::Done;
+            for found in search(path) {
+                outcome = outcome.max(match found {
+                    Ok(file) => format_path(cli, &file, &mut seen, &mut widths),
+                    Err(error) => {
+                        eprintln!("error: {}", escape(&error.to_string()));
+                        Outcome::Failed
+                    }
+                });
+            }
+            outcome
+        } else {
+            format_path(cli, path, &mut seen, &mut widths)
+        };
+        worst = worst.max(outcome);
     }
     worst
+}
+
+/// The Questive source files in the directory `dir` and all its
+/// subdirectories, in order of their names, and an error for each entry or
+/// ignore file that cannot be read. What git ignores, inside a git
+/// repository, hidden entries and symbolic links are skipped; `dir` itself
+/// is searched even if it is one of them.
+fn search(dir: &Path) -> impl Iterator<Item = Result<PathBuf, ignore::Error>> {
+    ignore::WalkBuilder::new(dir)
+        .hidden(true)
+        .parents(true)
+        // Only git's ignore rules, never `.ignore` files.
+        .ignore(false)
+        .git_ignore(true)
+        .git_exclude(true)
+        .git_global(true)
+        .require_git(true)
+        .follow_links(false)
+        .sort_by_file_name(|a, b| a.cmp(b))
+        .build()
+        .filter_map(|entry| {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => return Some(Err(error)),
+            };
+            if let Some(error) = entry.error() {
+                return Some(Err(error.clone()));
+            }
+            let file_type = entry.file_type()?;
+            let source = entry.depth() > 0
+                && file_type.is_file()
+                && entry.path().extension().is_some_and(|e| e == "qv");
+            // Files found from `.` are shown as `world/caves.qv`, not
+            // `./world/caves.qv`.
+            let path = entry.into_path();
+            let path = match path.strip_prefix(".") {
+                Ok(rest) => rest.to_path_buf(),
+                Err(_) => path,
+            };
+            source.then_some(Ok(path))
+        })
 }
 
 /// The width each input is formatted to.
@@ -253,14 +310,6 @@ fn format_path(
         Ok(metadata) => metadata,
         Err(e) => return error("read", e),
     };
-    if metadata.is_dir() {
-        eprintln!(
-            "error: `{shown}` is a directory\n  \
-             = note: name the source files in it; formatting whole directories is not \
-             supported yet"
-        );
-        return Outcome::Failed;
-    }
     if !metadata.is_file() {
         eprintln!("error: `{shown}` is not a regular file");
         return Outcome::Failed;

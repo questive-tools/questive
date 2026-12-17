@@ -1,6 +1,6 @@
 # qvfmt: the Questive source formatter
 
-**Status.** Design for #136, with directories as inputs (#157), partly implemented. `qvfmt` formats files and standard input, with `--check`, as described here, wrapping lines to the width set by `--max-width` or `qv.toml`, but does not yet search directories: naming one is an error for now. `qvfmt` is a tooling detour, not a language feature: it changes nothing `qvc` accepts or produces, and it is tracked outside the roadmap's milestones.
+**Status.** Design for #136, with directories as inputs (#157), partly implemented. `qvfmt` formats files and standard input, with `--check`, as described here, wrapping lines to the width set by `--max-width` or `qv.toml`, and searches the directories it is given. Formatting the repository's own sources and checking them in CI are still to come. `qvfmt` is a tooling detour, not a language feature: it changes nothing `qvc` accepts or produces, and it is tracked outside the roadmap's milestones.
 
 `qvfmt` rewrites Questive source in one canonical style, so that every game's source looks the same however it was typed. It ships alongside `qvc`, from the same crate and at the same version, and supports exactly the language that version of `qvc` does.
 
@@ -183,11 +183,12 @@ A directory on the command line is searched for source files, in all its subdire
 
 - **Source files.** A regular file whose name ends in `.qv`, the extension `use` adds, is formatted. Any other file is ignored, and nothing found is followed through its `use` imports.
 - **Ignored files.** Inside a git repository, the search skips whatever git itself ignores: the patterns in the `.gitignore` files of the searched directory, of its subdirectories and of its parents up to the repository's top, in `.git/info/exclude`, and in the user's global excludes file. A game's build output and Cargo's `target` directory are usually ignored there already, and the Questive repository's `target/tmp` holds many `.qv` files written by its tests, some deliberately invalid, which `qvfmt --check .` must not see. Outside a git repository, nothing is skipped for this reason. No other ignore files are read, and `qv.toml` has no setting for it.
-- **Hidden entries.** A directory or file whose name starts with `.`, such as `.git` or `.github`, is skipped.
+- **Hidden entries.** A directory or file whose name starts with `.`, such as `.git` or `.github`, is skipped, and so, on Windows, is one with the hidden attribute.
 - **Symbolic links.** A symbolic link found in the search is skipped, whether it points to a directory or a file. Not entering linked directories means the search cannot loop or leave the tree it was given; a linked file is formatted when its target is in the tree, and otherwise can be named explicitly.
 - **Named paths.** These rules apply only to what a search finds. A file or directory named on the command line is always used, even if it is hidden or ignored, and a symbolic link named there is followed, as [Files and links](#files-and-links) describes; within a named directory, the rules apply to what it contains.
 - **Order.** Inputs are handled in the order given on the command line. In each directory, files and subdirectories are visited in order of their names, compared byte by byte, with each subdirectory searched where its name falls, so the order does not depend on the filesystem.
 - **Configuration.** Each file found uses its own nearest `qv.toml`, with `--max-width` winning over it, exactly as a file named on the command line does.
+- **Names.** A file found is named by the directory given followed by its path in it, so `qvfmt game` shows `game/world/caves.qv`, and `qvfmt .` shows `world/caves.qv`, without the `./`.
 - **Errors.** A directory or entry that cannot be read, or an ignore file that cannot be read, is an error naming its path, with exit status 2, as for any other error; the search goes on with the rest. A directory with no source files in it is not an error.
 
 ## How it is built
