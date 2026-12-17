@@ -1,0 +1,167 @@
+# qvfmt: the Questive source formatter
+
+**Status.** Design for #136, not yet implemented. `qvfmt` is a tooling detour, not a language feature: it changes nothing `qvc` accepts or produces, and it is tracked outside the roadmap's milestones.
+
+`qvfmt` rewrites Questive source in one canonical style, so that every game's source looks the same however it was typed. It ships alongside `qvc`, from the same crate and at the same version, and supports exactly the language that version of `qvc` does.
+
+`qvc` keeps accepting any valid source, whatever its whitespace, including indentation with tabs. The conventions in [Source conventions](DESIGN.md#source-conventions) are a style, which `qvfmt` applies, not rules the compiler enforces. The naming conventions there (`$snake_case`, `PascalCase` and so on) are beyond a formatter, which never renames anything; a future `qvlint` may check them.
+
+## What qvfmt guarantees
+
+- **Only layout changes.** The output has exactly the tokens of the input, in the same order, with every name, number and string literal byte for byte as written. Only the whitespace between tokens changes, and the comments' indentation and tabs (see [Comments](#comments)). Declaration and statement order is kept, and so are parentheses, including redundant ones: `$a + ($b * $c)` stays as written.
+- **It checks itself.** Before writing anything, `qvfmt` lexes its own output and compares it with the input: the tokens must be identical, and so must the comments apart from the changes described below. A mismatch is an internal error, reported without writing, rather than a changed program.
+- **Deterministic and idempotent.** The output depends only on the input and the maximum width, and formatting it again changes nothing.
+- **Valid input only.** A file that does not lex and parse is reported with the compiler's own diagnostic and left unchanged. `qvfmt` checks syntax only: a file with, say, an unknown name or a type error is still formatted, as `qvfmt` never resolves names or imports.
+
+## Canonical style
+
+```text
+// The keeper's boat.
+area island {
+    var $visits = 0;
+
+    on key(F3) {
+        ego.move_to(beach, 40, 150);
+    }
+
+    room beach {
+        picture = beach_picture;
+        east = cove;
+
+        on enter {
+            $visits += 1;
+            if $visits == 1 {
+                print("The keeper steps off his boat.");
+            } else {
+                print("Back on the beach again.");
+            }
+        }
+    }
+}
+```
+
+### Indentation and braces
+
+- Each level of nesting is indented four spaces. The output never contains a tab outside a string literal (see [Tabs](#tabs)).
+- An opening brace ends the line that starts its declaration, handler, `if` or block, after one space: `room beach {`, `on key(F3) {`, `if $visits == 1 {`. A standalone block's `{` stands on its own line.
+- A closing brace stands on its own line, at the indentation of the line that opened it. `else` and `else if` follow it on the same line: `} else if $tide > 2 {`, `} else {`.
+- An empty body is written `{}`, as in `on enter {}` or `room hut {}`.
+
+### One thing per line
+
+Each property, binding, handler, statement, `use` and declaration starts a new line. A property with several values stays on one line when it fits: `words = "shell", "seashell";`.
+
+### Spaces
+
+- One space either side of `=`, compound assignments such as `+=`, and every binary operator: `$a + $b * 2`, `$tide >= 3 && !$raining`.
+- No space after `!`: `!$raining`.
+- One space after each comma and none before it: `ego.move_to(beach, 40, 150)`.
+- No space inside parentheses, before `(` in a call or handler argument list, or around `.` and `::`: `print("Hi")`, `on key(F6)`, `gull.show(36, 60)`, `use world::caves;`.
+- No space before `;`.
+- Keywords and modifiers are separated by one space: `unmanaged object gull`, `var $x = 1;`.
+
+### Blank lines
+
+- A run of blank lines between two things in the same block or at the top level becomes one blank line, and a single blank line is kept. `qvfmt` adds no blank lines of its own, so the author's grouping survives.
+- Blank lines directly after an opening brace or before a closing brace are removed, and so are those at the start and end of the file.
+- The file ends with exactly one line feed, and no line ends with spaces.
+
+### Line endings and encoding
+
+The output is UTF-8 without a byte-order mark, with LF line endings, whatever the input used. `qvc` accepts both, and one canonical form keeps diffs clean.
+
+### Wrapping long lines
+
+The maximum width, 100 columns by default (see [Configuration](#configuration)), is a target, not a limit. Columns are counted in Unicode scalar values, as the compiler's diagnostics count them. A line that would be longer is broken, at the first of these places that makes it fit:
+
+1. **A list in parentheses**: a call's arguments, a method call's or a handler's. Each item goes on its own line, indented one level more than the line that opened the list, and the `)` goes on a line of its own at that line's indentation. There is no trailing comma, as the grammar does not accept one.
+
+   ```text
+   // With max_width = 32:
+   ego.move_to(
+       underground_pool,
+       110,
+       150
+   );
+   ```
+
+2. **A property's list of values**: likewise, one value per line, with the `;` after the last.
+3. **A binary expression**: before the operators of its lowest-precedence level, with each continuation line indented one level more than the first. An `if`'s condition is broken the same way.
+
+   ```text
+   if $tide_is_out && $lantern_lit && $visits_to_the_caves > 2
+       || $has_rope && $knows_the_way
+   {
+   ```
+
+   When a condition is broken, its `{` stands on its own line at the `if`'s indentation, so the body is easy to tell apart from the condition.
+
+The parts produced by a break are formatted by the same rules, so a broken argument that is still too long is broken again inside. Anything that cannot be broken is left as it is, however long: a string literal, a name, or a line whose only breaks would still leave it too long. `qvfmt` never splits or changes a string literal, so a long `print` stays one line.
+
+### Comments
+
+- A comment on its own line is indented like the next line of code at the same level; at the end of a block, like the block's contents.
+- A comment after code on the same line stays there, one space after the code. Alignment between such comments on neighbouring lines is not kept.
+- A comment's text is kept as written, except that spaces at the end of it are removed and each tab is replaced by spaces up to the next multiple of four columns, counted from the comment's `//`. The comment's own alignment therefore survives it being moved to another indentation. Comments are never reflowed or rewrapped, and a long comment line is left long.
+
+### Tabs
+
+- Tabs used as whitespace between tokens, including indentation, are replaced by the canonical layout.
+- Tabs in comments are expanded to spaces, as described in [Comments](#comments).
+- A tab inside a string literal is part of the program, so `qvfmt` keeps it and warns at its position that the output still contains a tab. The rest of the file is formatted and written as usual, but `qvfmt --check` reports the file as not canonical, so a tab in a string never passes a check. A tab in a message is already an error on AGI; one in a resource path, such as a picture's `file`, is not.
+
+## Configuration
+
+Formatting is configured in `qv.toml`, a project file meant to be shared with future tools, each in a section of its own. `qvfmt` reads only the `[fmt]` section, and `max_width` is its only setting:
+
+```toml
+[fmt]
+max_width = 120
+```
+
+- **`max_width`** is an integer from 40 to 1000, 100 by default.
+- **Finding the file.** `qvfmt` looks for `qv.toml` in the directory of the file it formats, then in each parent directory up to the root, and uses the first one it finds. For standard input it starts at the directory of `--stdin-path` if given, and otherwise at the current directory. Only the nearest `qv.toml` counts: one without a `[fmt]` section gives the default width, and settings are never merged from several files. Files formatted in one run each use their own nearest `qv.toml`.
+- **Precedence.** `--max-width` on the command line wins over `qv.toml`, which wins over the default.
+- **Errors.** A `qv.toml` that is not valid TOML, a `[fmt]` that is not a table, an unknown key in `[fmt]`, and a `max_width` that is not an integer from 40 to 1000 are errors, giving the file and, where TOML provides one, the line and column. A file formatted under such a configuration is left unchanged. Other sections and their keys are ignored, so tools added later can use the same file.
+
+Further settings, such as indentation or brace placement, are deliberately not planned: one style, everywhere, is the point. A new setting would need a concrete case and a design decision of its own.
+
+The tutorial will use 80 columns, through a `qv.toml` in `docs/tutorial`; games with longer lines, like the examples, can choose a wider limit.
+
+## Command line
+
+```sh
+qvfmt game.qv world/*.qv            # format files in place
+qvfmt --check game.qv               # report files that are not formatted
+qvfmt --max-width 120 game.qv       # override qv.toml
+qvfmt < game.qv > formatted.qv      # standard input to standard output
+qvfmt --stdin-path world/caves.qv < caves.qv
+```
+
+- **Files.** Each file named is formatted in place. A file whose formatting is unchanged is not written, so its modification time stays. A changed file is written to a temporary file in the same directory, which then replaces it, so an interrupted run leaves either the old file or the new one. Its permissions are kept. Imports are not followed: only the files named are formatted, and naming a directory is an error.
+- **Standard input.** With no file names, `qvfmt` reads standard input and writes the formatted source to standard output, and nothing else; diagnostics always go to standard error. `--stdin-path PATH` gives the path used to find `qv.toml` and shown in diagnostics; the file need not exist.
+- **`--check`.** Nothing is written. Each file that formatting would change, or that has a tab in a string literal, is named on standard error. With standard input, nothing is written to standard output.
+- **Several files.** Each file is handled on its own: an error in one is reported, leaves that file unchanged, and does not stop the others.
+- **Exit status.** 0 when every file was formatted or, with `--check`, was already canonical; 1 when `--check` found a file to format, and no file had an error; 2 when any file or configuration had an error, or for a usage error.
+- **Diagnostics** look like `qvc`'s, with the file, line, column and source line.
+
+## How it is built
+
+- **Shared front end.** `qvfmt` uses the compiler's own lexer and parser, so it accepts exactly what `qvc` accepts. The lexer gains an option to return the comments it now skips, with their spans; `qvc` does not use it, and its behaviour is unchanged.
+- **Printing.** The formatter walks the syntax tree in source order. A room's properties, bindings and handlers are kept in separate lists, so they are merged by their spans to recover the order they were written in. Tokens come from the tree, and literals are copied from the source text by their spans, never rebuilt from their values. Each comment is emitted before the first token that follows it, so a comment cannot be lost wherever it sits, even between the parts of an expression.
+- **Self-check.** After printing, the output is lexed again and compared with the input, as described in [What qvfmt guarantees](#what-qvfmt-guarantees).
+- **TOML.** `qv.toml` is read with the [`toml`](https://crates.io/crates/toml) crate, licensed MIT or Apache-2.0, compatible with Questive's MIT licence, and added to the third-party notices.
+- **Packaging.** `qvfmt` is a second binary of the `questive` crate, `src/bin/qvfmt.rs`, with the formatter itself in the library, and the release workflow bundles it with `qvc` through the shared workflow's `extra-bin-names`.
+
+## Plan
+
+Each step is a pull request, and each leaves `qvc` unchanged:
+
+1. This design.
+2. The lexer's option to keep comments, with tests showing `qvc`'s results are unchanged.
+3. The formatter, without wrapping, and a minimal `qvfmt` reading files or standard input, with `--check` and the self-check. Tests format every `.qv` file in the repository, check that each is idempotent and still compiles to the same game files, and cover comments, tabs and literals.
+4. Wrapping at the maximum width, with tests at 80, 100 and 120 columns, and for long indivisible tokens, strings, nesting and precedence.
+5. `qv.toml` and `--max-width`, with tests for finding the file, precedence, a missing `[fmt]`, invalid settings, unrelated sections and standard input, in temporary directories.
+6. Packaging and documentation: the release workflow, the README, and the third-party notices.
+
+Formatting the repository's own examples and tutorial, and checking formatting in CI, comes once the formatter is stable, as separate pull requests, apart from the implementation. The examples' READMEs show their games' source, which `tests/examples.rs` compares with the files, so each README is updated with its file.

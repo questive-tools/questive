@@ -51,7 +51,7 @@ Source uses four spaces for indentation, not tabs. Whitespace and line breaks ar
 - Named objects, rooms, areas, properties, functions, methods, actions, and resources: `snake_case`.
 - Classes and types: `PascalCase`.
 
-A future formatter should implement these conventions. Whether stylistic deviations are diagnosed by the compiler or a formatter/linter remains open.
+The formatter [`qvfmt`](qvfmt.md) applies the layout conventions; the compiler accepts any valid layout and does not diagnose stylistic deviations. Whether a future linter checks the naming conventions remains open.
 
 ### Source encoding and text repertoire
 
