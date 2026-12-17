@@ -643,6 +643,15 @@ if (isset(f5)) {
 
 The test comes first so that a command typed in the cycle the room is entered, while `f5` is set, does not run the entry code again. `new.room` ends both logics, and logic 0's other commands are not handled. `v209` is 0 at any other time, so a game is never saved with it set. Each room counts the picture changes of the `on exit` handlers these moves can run in its script buffer entries, as for its exits. `v209` is reserved only in a game whose objects' handlers move `ego` (see [Bindings](#bindings)).
 
+[Postcards from the island](examples/postcards/README.md) is a runnable example. It was run on interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, with ScummVM using the original save and load dialogs, with the same results on both:
+
+- F2 stepped through the four rooms and back to the beach, each with its own picture, with `ego` where it stood. Entering the caves printed their `on enter` message, and leaving them their `on exit` message over the pool, before the beach was shown.
+- Pressed while `ego` walked, F2 moved it without stopping it, facing the same way. Walking left into the cave mouth's left edge, which has no exit, and pressing F2 put `ego` at the pool's left edge, not its right: the move cleared `v2`. On the beach, the same arrived at the cove's left edge still walking, and the cove's west exit took `ego` back to the beach at its right edge, as walking there does.
+- F3 put `ego` by the boat from the pool, and again from the beach, which was entered afresh.
+- Taking the shell printed `Taken.` and the handler's message, then the caves' `on exit` message, and arrived on the beach with `ego` where it stood in the pool and the shell in the inventory.
+- Restoring a game saved on the beach after moving to the cove brought back the beach, and restarting gave back the starting position and an empty inventory.
+- At XT speed, with DOSBox-X's `cycles=300`, the moves and their messages came in the same order. The new picture is copied to the screen visibly, as on any room change at that speed.
+
 ## Limits
 
 These produce compilation errors:
