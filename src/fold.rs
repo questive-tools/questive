@@ -54,6 +54,8 @@ pub struct FoldedArea {
     pub bindings: Vec<Binding>,
     pub on_enter: Vec<Stmt>,
     pub on_exit: Vec<Stmt>,
+    /// The bodies of the area's `on key` handlers, in the same order.
+    pub on_key: Vec<Vec<Stmt>>,
     /// The area's local bindings, unchanged.
     pub locals: Vec<Local>,
 }
@@ -63,6 +65,8 @@ pub struct FoldedRoom {
     pub bindings: Vec<Binding>,
     pub on_draw: Vec<Stmt>,
     pub on_enter: Vec<Stmt>,
+    /// The bodies of the room's `on key` handlers, in the same order.
+    pub on_key: Vec<Vec<Stmt>>,
     /// The room's local bindings, unchanged.
     pub locals: Vec<Local>,
 }
@@ -109,10 +113,16 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
                 .collect();
             let on_enter = folder.stmts(&area.on_enter);
             let on_exit = folder.stmts(&area.on_exit);
+            let on_key = area
+                .on_key
+                .iter()
+                .map(|handler| folder.stmts(&handler.body))
+                .collect();
             FoldedArea {
                 bindings,
                 on_enter,
                 on_exit,
+                on_key,
                 locals: area.locals.clone(),
             }
         })
@@ -143,10 +153,16 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
             folder.draw_uses(&room.on_draw);
             let on_draw = folder.stmts(&room.on_draw);
             let on_enter = folder.stmts(&room.on_enter);
+            let on_key = room
+                .on_key
+                .iter()
+                .map(|handler| folder.stmts(&handler.body))
+                .collect();
             FoldedRoom {
                 bindings,
                 on_draw,
                 on_enter,
+                on_key,
                 locals: room.locals.clone(),
             }
         })
@@ -661,6 +677,32 @@ mod tests {
 
     /// The errors from folding, each as its message, the text at its span,
     /// its label and its notes.
+    #[test]
+    fn key_handlers_are_folded() {
+        let (_, result) = folded(
+            "let $two = 2;",
+            "on key(F6) { var $a = $two + 1; } on key(F2) {}",
+        );
+        let room = &result.unwrap().rooms[0];
+        // In the room's key order: F2, then F6.
+        let [f2, f6] = room.on_key.as_slice() else {
+            panic!("expected two key handlers");
+        };
+        assert!(f2.is_empty());
+        let [Stmt::Declare { value, .. }] = f6.as_slice() else {
+            panic!("unexpected statements: {f6:?}");
+        };
+        assert!(
+            matches!(value, Expr::Int { digits, .. } if digits == "3"),
+            "{value:?}"
+        );
+        let zero = |at: &str| ("division by zero".to_string(), at.to_string(), None, vec![]);
+        assert_eq!(
+            errors("var $x = 1;", "on key(F6) { $x = $x / 0; }"),
+            [zero("0")]
+        );
+    }
+
     fn errors(items: &str, room: &str) -> Vec<(String, String, Option<String>, Vec<String>)> {
         let (text, result) = folded(items, room);
         result
