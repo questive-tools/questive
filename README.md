@@ -63,9 +63,10 @@ Before submitting changes, run:
 cargo fmt --all
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-features
+cargo run --bin qvfmt -- --check .
 ```
 
-CI runs the same checks on every pull request. Releases are published automatically when the version in `Cargo.toml` changes on `main`.
+CI runs the same checks on every pull request; if `qvfmt` reports a `.qv` file as not formatted, run `cargo run --bin qvfmt -- .` to format it. Releases are published automatically when the version in `Cargo.toml` changes on `main`.
 
 ## License
 

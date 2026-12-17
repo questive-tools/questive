@@ -1,6 +1,6 @@
 # qvfmt: the Questive source formatter
 
-**Status.** Design for #136, with directories as inputs (#157), partly implemented. `qvfmt` formats files and standard input, with `--check`, as described here, wrapping lines to the width set by `--max-width` or `qv.toml`, and searches the directories it is given. The repository's own sources are formatted; checking them in CI is still to come. `qvfmt` is a tooling detour, not a language feature: it changes nothing `qvc` accepts or produces, and it is tracked outside the roadmap's milestones.
+**Status.** Design for #136, with directories as inputs (#157), implemented. `qvfmt` formats files and standard input, with `--check`, as described here, wrapping lines to the width set by `--max-width` or `qv.toml`, and searches the directories it is given. The repository's own sources are formatted, and CI's "Questive formatting" job checks them with `qvfmt --check .`. `qvfmt` is a tooling detour, not a language feature: it changes nothing `qvc` accepts or produces, and it is tracked outside the roadmap's milestones.
 
 `qvfmt` rewrites Questive source in one canonical style, so that every game's source looks the same however it was typed. It ships alongside `qvc`, from the same crate and at the same version, and supports exactly the language that version of `qvc` does.
 

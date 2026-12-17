@@ -41,6 +41,16 @@ jobs:
             exit 1
           }
 
+  formatting:
+    name: Questive formatting
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # Every .qv file in the repository, found by qvfmt itself, must be in
+      # the canonical style; nothing is rewritten. Run `qvfmt .` to fix it.
+      - name: Check Questive source with qvfmt
+        run: cargo run --locked --bin qvfmt -- --check .
 
   tutorial:
     name: Tutorial games
