@@ -123,7 +123,10 @@ use crate::game::{
 };
 use crate::source::Span;
 
-use super::code::{self, Code, EGO, EGO_VIEW_VAR, PICTURE_VAR};
+use super::code::{
+    self, ARRIVAL_FLAG, ARRIVAL_X_VAR, ARRIVAL_Y_VAR, Code, EGO, EGO_EDGE_VAR, EGO_VIEW_VAR,
+    PICTURE_VAR,
+};
 use super::logic::{self, Cond, Instr};
 use super::{v2, view};
 
@@ -134,10 +137,6 @@ const ROOM_VAR: u8 = 0;
 /// The room number before the last `new.room`, which sets it: 0 when the
 /// game starts or restarts, as the main logic is logic 0.
 const PREVIOUS_ROOM_VAR: u8 = 1;
-/// The edge `ego` has just walked into, during the cycle it does so: 1 for
-/// the top (or the horizon), 2 the right, 3 the bottom and 4 the left, as
-/// in Sierra's `MOVEOBJS.C`; otherwise 0.
-const EGO_EDGE_VAR: u8 = 2;
 /// The interpreter's delay between cycles, in twentieths of a second. It
 /// starts at 0, the fastest speed.
 const SPEED_VAR: u8 = 10;
@@ -615,6 +614,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     }
     for stmts in live_handlers(game, &folded) {
         check_shows(stmts, game, views, &mut diagnostics);
+        unsupported_moves(stmts, &mut diagnostics);
     }
 
     // The views used, by `ego` or another object, numbered in declaration
@@ -688,6 +688,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     // A game that changes `ego`'s view keeps it in a variable, which starts
     // as the declared view, as restarting does.
     let ego_given = code::changes_ego_view(game);
+    let places_ego = code::places_ego(game);
     if let (true, Some((view, _, _))) = (ego_given, ego) {
         new_game.push(Instr::AssignN(EGO_VIEW_VAR, view));
     }
@@ -888,7 +889,8 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                 .with_pictures(&numbers)
                 .with_views(&view_numbers)
                 .with_rooms(&room_numbers)
-                .with_animated(&animated);
+                .with_animated(&animated)
+                .with_world(game, &folded);
             // Each area the room is in is newly entered unless the previous
             // room was in it too. Every newly entered area initializes its
             // bindings, outermost first, and the room's `on draw` chooses
@@ -934,16 +936,8 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                     Direction::South => 3,
                     Direction::West => 4,
                 };
-                let target = game.chain(game.rooms[exit.room].area);
-                let common = chain
-                    .iter()
-                    .zip(&target)
-                    .take_while(|(a, b)| a == b)
-                    .count();
                 let mut body = Vec::new();
-                for &area in chain[common..].iter().rev() {
-                    code.area_handler(area, &folded.areas[area].on_exit, &mut body);
-                }
+                code.leave(exit.room, &mut body);
                 body.push(Instr::NewRoom(room_numbers[exit.room]));
                 exits.push(Instr::If(Cond::EqualN(EGO_EDGE_VAR, edge), body));
             }
@@ -1013,8 +1007,20 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                     Cond::IsSet(PLACE_EGO_FLAG),
                     vec![Instr::Reset(PLACE_EGO_FLAG), Instr::Position(EGO, x, y)],
                 ),
-                Instr::Draw(EGO),
             ]);
+            // A move with a position, once its room's `on draw` has chosen
+            // the view `ego` arrives with. The flag is cleared at once, so
+            // that no later entry uses the position.
+            if places_ego {
+                on_enter.push(Instr::If(
+                    Cond::IsSet(ARRIVAL_FLAG),
+                    vec![
+                        Instr::Reset(ARRIVAL_FLAG),
+                        Instr::PositionV(EGO, ARRIVAL_X_VAR, ARRIVAL_Y_VAR),
+                    ],
+                ));
+            }
+            on_enter.push(Instr::Draw(EGO));
         }
         // Every managed object that can be in the room is set up, so that
         // moving or dropping it here draws it at once, and the ones here
@@ -1107,11 +1113,20 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             .map(|&area| picture_changes(&folded.areas[area].on_enter))
             .sum::<usize>()
             + picture_changes(&folded_room.on_enter);
-        let leaving = room
-            .exits
+        // The rooms it can be left for: through its exits, and by its keys'
+        // moves.
+        let mut targets: Vec<usize> = room.exits.iter().map(|exit| exit.room).collect();
+        for stmts in chain
             .iter()
-            .map(|exit| {
-                let target = game.chain(game.rooms[exit.room].area);
+            .flat_map(|&area| &folded.areas[area].on_key)
+            .chain(&folded_room.on_key)
+        {
+            code::ego_moves(stmts, &mut |target, _| targets.push(target));
+        }
+        let leaving = targets
+            .iter()
+            .map(|&target| {
+                let target = game.chain(game.rooms[target].area);
                 let common = chain
                     .iter()
                     .zip(&target)
@@ -1995,15 +2010,10 @@ fn check_shows(
                 check_shows(otherwise, game, views, diagnostics);
             }
             Stmt::Block { body } => check_shows(body, game, views, diagnostics),
-            Stmt::MoveEgo { position, span, .. } => {
-                if let Some((x, y)) = position {
-                    diagnostics.extend(arrival_position(game, views, x, y));
-                }
-                // Until the AGI backend generates it.
-                diagnostics.push(
-                    Diagnostic::error("`ego.move_to` is not supported on AGI yet").with_span(*span),
-                );
-            }
+            Stmt::MoveEgo {
+                position: Some((x, y)),
+                ..
+            } => diagnostics.extend(arrival_position(game, views, x, y)),
             Stmt::Print { .. }
             | Stmt::Quit { .. }
             | Stmt::Assign { .. }
@@ -2011,7 +2021,35 @@ fn check_shows(
             | Stmt::Picture { .. }
             | Stmt::Default { .. }
             | Stmt::Move { .. }
+            | Stmt::MoveEgo { .. }
             | Stmt::SetView { .. } => {}
+        }
+    }
+}
+
+/// Reports each `ego.move_to` in `stmts`, an object's handler, as not
+/// supported yet.
+fn unsupported_moves(stmts: &[Stmt], diagnostics: &mut Vec<Diagnostic>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::MoveEgo { span, .. } => diagnostics.push(
+                Diagnostic::error(
+                    "`ego.move_to` is not supported in `on take` and `on drop` on AGI yet",
+                )
+                .with_span(*span)
+                .with_note("it can be used in `on key`"),
+            ),
+            Stmt::If {
+                branches,
+                otherwise,
+            } => {
+                for branch in branches {
+                    unsupported_moves(&branch.body, diagnostics);
+                }
+                unsupported_moves(otherwise, diagnostics);
+            }
+            Stmt::Block { body } => unsupported_moves(body, diagnostics),
+            _ => {}
         }
     }
 }
@@ -5056,6 +5094,7 @@ mod tests {
 
     /// The scan codes of F2, F6, F8 and F10.
     const F2: (u8, u8) = (0, 60);
+    const F3: (u8, u8) = (0, 61);
     const F6: (u8, u8) = (0, 64);
     const F8: (u8, u8) = (0, 66);
     const F10: (u8, u8) = (0, 68);
@@ -5124,6 +5163,158 @@ mod tests {
     }
 
     #[test]
+    fn keys_move_ego() {
+        let text = "object ego { location = r; view = v; x = 80; y = 140; }
+            view v { file = \"v.agv\"; }
+            area a {
+                var $n = 0;
+                on exit { print(\"exit a $n\"); }
+                on key(F2) { $n += 1; ego.move_to(s); print(\"never\"); }
+                room r {
+                    east = s;
+                    on enter { print(\"r\"); }
+                    on key(F2) { print(\"never r\"); }
+                    on key(F6) { ego.move_to(t); }
+                }
+                room t { on enter { print(\"t $n\"); } }
+            }
+            room s {
+                on enter { print(\"s\"); }
+                on key(F2) { ego.move_to(r); }
+                on key(F3) { ego.move_to(s, 30, 120); }
+            }";
+        let resources = compile(text, &[("v.agv", DOT.to_vec())]).unwrap();
+        let mut game = super::super::sim::Machine::new(resources.logics);
+        game.settle();
+        assert_eq!(game.printed(), ["r"]);
+        let at = |game: &super::super::sim::Machine| (game.objects[0].x, game.objects[0].y);
+        let moved = |game: &mut super::super::sim::Machine, keys: &[(u8, u8)]| {
+            assert!(game.press_keys(keys));
+            game.settle();
+            game.printed()
+        };
+        // Leaving the area runs its `on exit`, and nothing after the move
+        // runs: not the rest of the handler, nor the room's. `ego` keeps
+        // its position.
+        assert_eq!(moved(&mut game, &[F2]), ["exit a 1", "s"]);
+        assert_eq!((game.room(), at(&game)), (3, (80, 140)));
+        // Moving to the room the player is in is a new visit, here to a
+        // position, which is used once.
+        assert_eq!(moved(&mut game, &[F3]), ["s"]);
+        assert_eq!((game.room(), at(&game)), (3, (30, 120)));
+        assert!(!game.flags[usize::from(ARRIVAL_FLAG)]);
+        // Entering the area again initializes its bindings again, and `ego`
+        // keeps the position it was given.
+        assert_eq!(moved(&mut game, &[F2]), ["r"]);
+        assert_eq!((game.room(), at(&game)), (1, (30, 120)));
+        // Within the area, no area handler runs.
+        assert_eq!(moved(&mut game, &[F6]), ["t 0"]);
+        // Saving, restoring and restarting.
+        let saved = game.save();
+        game.restart();
+        assert_eq!(game.printed(), ["r"]);
+        assert_eq!((game.room(), at(&game)), (1, (80, 140)));
+        game.restore(&saved);
+        assert_eq!((game.room(), at(&game)), (2, (30, 120)));
+        // An exit still puts `ego` at the opposite edge.
+        assert_eq!(moved(&mut game, &[F2]), ["exit a 1", "s"]);
+        assert_eq!(moved(&mut game, &[F2]), ["r"]);
+        game.walk(2);
+        assert_eq!(game.printed(), ["exit a 0", "s"]);
+        assert_eq!(at(&game), (0, 120));
+        // A move does not, even if `ego` touched an edge without an exit
+        // in the same cycle.
+        assert_eq!(moved(&mut game, &[F3]), ["s"]);
+        assert!(game.press_keys_at_edge(&[F2], 4));
+        assert_eq!(game.printed(), ["r"]);
+        assert_eq!((game.room(), at(&game)), (1, (30, 120)));
+        // Of keys pressed together, the first to move `ego` ends the rest:
+        // F2 moves it, and F3 does not move it again.
+        assert_eq!(moved(&mut game, &[F2]), ["exit a 1", "s"]);
+        assert_eq!(moved(&mut game, &[F2, F3]), ["r"]);
+        assert_eq!((game.room(), at(&game)), (1, (30, 120)));
+        // Going back and forth never fills the script buffer.
+        for _ in 0..100 {
+            moved(&mut game, &[F2]);
+            moved(&mut game, &[F3]);
+            moved(&mut game, &[F2]);
+        }
+        assert!(game.most_script <= 50);
+    }
+
+    #[test]
+    fn only_keys_move_ego_so_far() {
+        let text = "object ego { location = r; }
+            object pearl { name = \"a pearl\"; words = \"pearl\";
+                on take { if true { ego.move_to(r); } } }
+            room r {}";
+        let errors = compile(text, &[]).unwrap_err();
+        assert_eq!(
+            (errors.len(), errors[0].message.as_str()),
+            (
+                1,
+                "`ego.move_to` is not supported in `on take` and `on drop` on AGI yet"
+            )
+        );
+    }
+
+    #[test]
+    fn places_ego_only_when_a_move_gives_a_position() {
+        let game = |key: &str| {
+            format!(
+                "object ego {{ location = r; view = v; x = 80; y = 140; }}\n\
+                 view v {{ file = \"v.agv\"; }} room r {{ on key(F2) {{ {key} }} }}"
+            )
+        };
+        let files = [("v.agv", DOT.to_vec())];
+        // The arrival position is tested on entry only in a game that may
+        // give one.
+        let test = [Instr::If(
+            Cond::IsSet(ARRIVAL_FLAG),
+            vec![
+                Instr::Reset(ARRIVAL_FLAG),
+                Instr::PositionV(EGO, ARRIVAL_X_VAR, ARRIVAL_Y_VAR),
+            ],
+        )];
+        let logic = |key: &str| compile(&game(key), &files).unwrap().logics[1].clone();
+        assert!(!contains(&logic("ego.move_to(r);"), &test));
+        let placing = logic("ego.move_to(r, 10, 100);");
+        assert!(contains(&placing, &test));
+        // `v2` is cleared just before `new.room`, after the position.
+        assert!(contains(
+            &placing,
+            &[
+                Instr::AssignN(EGO_EDGE_VAR, 0),
+                Instr::AssignN(ARRIVAL_X_VAR, 10),
+                Instr::AssignN(ARRIVAL_Y_VAR, 100),
+                Instr::Set(ARRIVAL_FLAG),
+                Instr::NewRoom(1),
+            ]
+        ));
+    }
+
+    #[test]
+    fn moves_count_their_exit_handlers_picture_changes() {
+        // An area's `on exit` changes the picture 16 times, which a visit
+        // to `r` can only afford if it never runs there.
+        let changes = "picture = p; ".repeat(16);
+        let game = |key: &str| {
+            format!(
+                "object ego {{ location = r; }} picture p {{ file = \"p.agp\"; }}\n\
+                 area a {{ on exit {{ {changes} }} room r {{ {key} }} room t {{}} }}\n\
+                 room s {{}}"
+            )
+        };
+        let files = [("p.agp", BLACK_PICTURE.to_vec())];
+        assert!(compile(&game("on key(F2) { ego.move_to(t); }"), &files).is_ok());
+        let errors = compile(&game("on key(F2) { ego.move_to(s); }"), &files).unwrap_err();
+        assert_eq!(
+            errors[0].message,
+            "room `r` may change its picture too many times for AGI"
+        );
+    }
+
+    #[test]
     fn keys_show_and_move_objects() {
         // A room sets up the objects its keys' handlers show or move to it,
         // so that they can be drawn.
@@ -5169,24 +5360,19 @@ mod tests {
             )
         };
         let errors = |text: &str| -> Vec<(String, Option<String>, Vec<String>)> {
-            compile(text, &files)
-                .unwrap_err()
-                .into_iter()
-                .map(|e| {
-                    (
-                        e.message,
-                        e.label,
-                        e.notes.into_iter().map(|n| n.message).collect(),
-                    )
-                })
-                .collect()
-        };
-        let unsupported = || {
-            (
-                "`ego.move_to` is not supported on AGI yet".to_string(),
-                None,
-                Vec::new(),
-            )
+            match compile(text, &files) {
+                Ok(_) => Vec::new(),
+                Err(errors) => errors
+                    .into_iter()
+                    .map(|e| {
+                        (
+                            e.message,
+                            e.label,
+                            e.notes.into_iter().map(|n| n.message).collect(),
+                        )
+                    })
+                    .collect(),
+            }
         };
         // Cel 0 fits at column 155, but cel 1 does not, and nor does it
         // fit at row 50.
@@ -5217,16 +5403,12 @@ mod tests {
                             .to_string(),
                     ]
                 ),
-                unsupported(),
             ]
         );
         // The limits, which a view given anywhere narrows.
-        assert_eq!(
-            errors(&game("ego.move_to(r, 150, 167);", false)),
-            [unsupported()]
-        );
+        assert!(errors(&game("ego.move_to(r, 150, 167);", false)).is_empty());
         let found = errors(&game("ego.move_to(r, 150, 59);", true));
-        assert_eq!(found.len(), 2);
+        assert_eq!(found.len(), 1);
         assert_eq!(found[0].1.as_deref(), Some("must be from 0 to 148"));
         assert!(found[0].2[1].ends_with("cel 0 of loop 0 of view `wide` is 12 pixels wide"));
         // Above the horizon, for a short enough `ego`.
