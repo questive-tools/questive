@@ -468,6 +468,98 @@ fn standard_input_finds_qv_toml_from_its_path() {
     // With it, from its directory, whether or not the file exists.
     assert_eq!(run(&dir, &["--stdin-path", "game/new.qv"]), LONG_AT_40);
     assert_eq!(run(&dir.join("game"), &["--stdin-path", "../new.qv"]), LONG);
+    // A file in directories not yet made finds its project's `qv.toml`,
+    // wherever it is run from.
+    fs::create_dir_all(dir.join("elsewhere")).unwrap();
+    let new = dir.join("game/new/rooms/beach.qv");
+    let new = new.to_str().unwrap();
+    assert_eq!(run(&dir, &["--stdin-path", new]), LONG_AT_40);
+    assert_eq!(
+        run(&dir.join("elsewhere"), &["--stdin-path", new]),
+        LONG_AT_40
+    );
+    assert_eq!(
+        run(&dir, &["--stdin-path", "game/new/rooms/beach.qv"]),
+        LONG_AT_40
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_qv_toml_that_cannot_be_read_is_an_error() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = test_dir("unreadable-config");
+    fs::create_dir_all(dir.join("game/locked")).unwrap();
+    write(&dir, "qv.toml", "[fmt]\nmax_width = 120\n");
+    write(
+        &dir.join("game/locked"),
+        "real.toml",
+        "[fmt]\nmax_width = 40\n",
+    );
+    symlink("locked/real.toml", dir.join("game/qv.toml")).unwrap();
+    let one = write(&dir.join("game"), "one.qv", MESSY);
+    let two = write(&dir.join("game"), "two.qv", MESSY);
+    let locked = dir.join("game/locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    // Someone who can read anything, such as root, is not stopped.
+    let reachable = fs::metadata(dir.join("game/qv.toml")).is_ok();
+    let out = qvfmt(&dir, &["game/one.qv", "game/two.qv"]);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    if reachable {
+        return;
+    }
+    // Not passed over for the `qv.toml` above it: an error, reported once,
+    // and the files under it are left unchanged.
+    assert_eq!(out.status.code(), Some(2));
+    let err = stderr(&out);
+    assert_eq!(
+        err.matches("cannot read `game/qv.toml`").count(),
+        1,
+        "{err}"
+    );
+    assert!(err.contains("`game/one.qv` is left unchanged"), "{err}");
+    assert!(err.contains("`game/two.qv` is left unchanged"), "{err}");
+    assert_eq!(read(&one), MESSY);
+    assert_eq!(read(&two), MESSY);
+
+    // A broken link is an error too.
+    fs::remove_file(dir.join("game/qv.toml")).unwrap();
+    symlink("nowhere.toml", dir.join("game/qv.toml")).unwrap();
+    let out = qvfmt(&dir, &["--check", "game/one.qv"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("cannot read `game/qv.toml`"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_stdin_path_that_cannot_be_looked_at_is_an_error() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = test_dir("stdin-unreadable");
+    fs::create_dir_all(dir.join("locked")).unwrap();
+    write(&dir, "qv.toml", "[fmt]\nmax_width = 40\n");
+    fs::set_permissions(dir.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+    let reachable = fs::read_dir(dir.join("locked")).is_ok();
+    let out = Command::new(env!("CARGO_BIN_EXE_qvfmt"))
+        .current_dir(&dir)
+        .args(["--stdin-path", "locked/new/beach.qv"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    fs::set_permissions(dir.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+    if reachable {
+        return;
+    }
+    // Not the current directory's `qv.toml` in its place.
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("cannot look for `qv.toml` from"),
+        "{}",
+        stderr(&out)
+    );
 }
 
 #[cfg(unix)]
