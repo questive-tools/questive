@@ -30,7 +30,7 @@ qvc hello.qv -o hello       # compile to AGI 2 game files in hello/
 qvc --check hello.qv        # report errors without writing files (or -c)
 ```
 
-`qvfmt` formats source files in place, in the style described in [the formatter's documentation](docs/qvfmt.md):
+`qvfmt` formats source files in place, in the style described in [the formatter's documentation](https://github.com/questive-tools/questive/blob/main/docs/qvfmt.md):
 
 ```sh
 qvfmt hello.qv world/*.qv   # format files in place
