@@ -1,12 +1,13 @@
 //! `qvfmt`, the Questive source formatter (see `docs/qvfmt.md`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::Parser;
+use questive::config;
 use questive::diagnostic::escape;
 use questive::formatter::{DEFAULT_MAX_WIDTH, format_source};
 
@@ -19,7 +20,17 @@ struct Cli {
     #[arg(long)]
     check: bool,
 
-    /// The path standard input is shown as in messages
+    /// The width to wrap lines to, instead of the one in `qv.toml`
+    #[arg(
+        long,
+        value_name = "COLUMNS",
+        value_parser = clap::value_parser!(u16)
+            .range(config::MIN_MAX_WIDTH as i64..=config::MAX_MAX_WIDTH as i64),
+    )]
+    max_width: Option<u16>,
+
+    /// The path standard input is shown as in messages, and from which
+    /// `qv.toml` is looked for
     #[arg(long, value_name = "PATH", conflicts_with = "files")]
     stdin_path: Option<PathBuf>,
 
@@ -65,22 +76,106 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: &Cli) -> Outcome {
+    let mut widths = Widths {
+        given: cli.max_width.map(usize::from),
+        files: HashMap::new(),
+    };
     if cli.files.is_empty() {
-        return format_stdin(cli);
+        return format_stdin(cli, &mut widths);
     }
     let mut seen = HashSet::new();
     let mut worst = Outcome::Done;
     for path in &cli.files {
-        worst = worst.max(format_path(cli, path, &mut seen));
+        worst = worst.max(format_path(cli, path, &mut seen, &mut widths));
     }
     worst
 }
 
-/// Formats the bytes of an input named `name`, reporting its diagnostics.
-/// Returns the formatted text, if any, and whether it is canonical: the
-/// same as the input, with no tab in a string literal.
-fn format(name: &str, bytes: &[u8]) -> (Option<String>, bool) {
-    let (text, report) = format_source(name, bytes, DEFAULT_MAX_WIDTH);
+/// The width each input is formatted to.
+struct Widths {
+    /// The width given with `--max-width`, which wins over `qv.toml`.
+    given: Option<usize>,
+    /// The width each `qv.toml` read so far gives, by its path, or `None`
+    /// if it has errors, which have been reported.
+    files: HashMap<PathBuf, Option<usize>>,
+}
+
+impl Widths {
+    /// The width for an input named `name` whose `qv.toml` is looked for
+    /// from the directory `dir`, which must be canonical, or `None` if that
+    /// `qv.toml` cannot be read or has errors. The errors in a `qv.toml`
+    /// are reported once, however many inputs use it.
+    fn for_input(&mut self, name: &str, dir: &Path) -> Option<usize> {
+        if let Some(width) = self.given {
+            return Some(width);
+        }
+        let Some(path) = config::find(dir) else {
+            return Some(DEFAULT_MAX_WIDTH);
+        };
+        let width = *self.files.entry(path.clone()).or_insert_with(|| {
+            let shown = shown_path(&path);
+            match fs::read(&path) {
+                Ok(bytes) => match config::fmt_max_width(&shown, &bytes) {
+                    Ok(width) => Some(width.unwrap_or(DEFAULT_MAX_WIDTH)),
+                    Err(report) => {
+                        eprint!("{}", report.render());
+                        None
+                    }
+                },
+                Err(error) => {
+                    eprintln!("error: cannot read `{}`: {error}", escape(&shown));
+                    None
+                }
+            }
+        });
+        if width.is_none() {
+            eprintln!(
+                "error: `{}` is left unchanged, as `{}` has errors",
+                escape(name),
+                escape(&shown_path(&path))
+            );
+        }
+        width
+    }
+}
+
+/// A path as messages show it: relative to the current directory if it is
+/// in it, and otherwise whole.
+fn shown_path(path: &Path) -> String {
+    let relative = std::env::current_dir()
+        .and_then(fs::canonicalize)
+        .ok()
+        .and_then(|cwd| path.strip_prefix(cwd).ok().map(Path::to_path_buf));
+    relative
+        .unwrap_or_else(|| path.to_path_buf())
+        .display()
+        .to_string()
+}
+
+/// The canonical directory from which standard input's `qv.toml` is looked
+/// for: that of `--stdin-path`, following symbolic links as far as the path
+/// exists, or else the current directory.
+fn stdin_dir(path: Option<&Path>) -> io::Result<PathBuf> {
+    let cwd = fs::canonicalize(std::env::current_dir()?)?;
+    let Some(path) = path else {
+        return Ok(cwd);
+    };
+    let path = cwd.join(path);
+    if let Ok(file) = fs::canonicalize(&path) {
+        return Ok(file.parent().map_or(cwd, Path::to_path_buf));
+    }
+    Ok(path
+        .parent()
+        .and_then(|dir| fs::canonicalize(dir).ok())
+        .unwrap_or(cwd))
+}
+
+/// Formats the bytes of an input named `name` to `width` columns,
+/// reporting its diagnostics. Returns the formatted text, if any, and
+/// whether it is canonical: the same as the input, with no tab in a string
+/// literal.
+fn format(name: &str, bytes: &[u8], width: usize) -> (Option<String>, bool) {
+    let (text, report) = format_source(name, bytes, width);
     if !report.diagnostics.is_empty() {
         eprint!("{}", report.render());
     }
@@ -90,7 +185,7 @@ fn format(name: &str, bytes: &[u8]) -> (Option<String>, bool) {
     (text, canonical)
 }
 
-fn format_stdin(cli: &Cli) -> Outcome {
+fn format_stdin(cli: &Cli, widths: &mut Widths) -> Outcome {
     let name = cli
         .stdin_path
         .as_ref()
@@ -100,7 +195,17 @@ fn format_stdin(cli: &Cli) -> Outcome {
         eprintln!("error: cannot read standard input: {error}");
         return Outcome::Failed;
     }
-    let (Some(text), canonical) = format(&name, &bytes) else {
+    let dir = match stdin_dir(cli.stdin_path.as_deref()) {
+        Ok(dir) => dir,
+        Err(error) => {
+            eprintln!("error: cannot find the current directory: {error}");
+            return Outcome::Failed;
+        }
+    };
+    let Some(width) = widths.for_input(&name, &dir) else {
+        return Outcome::Failed;
+    };
+    let (Some(text), canonical) = format(&name, &bytes, width) else {
         return Outcome::Failed;
     };
     if cli.check {
@@ -123,7 +228,12 @@ fn format_stdin(cli: &Cli) -> Outcome {
 
 /// Formats the file at `path`, as it was named on the command line, unless
 /// its canonical path is in `seen`.
-fn format_path(cli: &Cli, path: &Path, seen: &mut HashSet<PathBuf>) -> Outcome {
+fn format_path(
+    cli: &Cli,
+    path: &Path,
+    seen: &mut HashSet<PathBuf>,
+    widths: &mut Widths,
+) -> Outcome {
     let name = path.display().to_string();
     let shown = escape(&name);
     let error = |what: &str, error: io::Error| {
@@ -159,7 +269,12 @@ fn format_path(cli: &Cli, path: &Path, seen: &mut HashSet<PathBuf>) -> Outcome {
         Ok(bytes) => bytes,
         Err(e) => return error("read", e),
     };
-    let (Some(text), canonical) = format(&name, &bytes) else {
+    // The canonical file's directory decides which `qv.toml` applies.
+    let dir = file.parent().unwrap_or(Path::new("/"));
+    let Some(width) = widths.for_input(&name, dir) else {
+        return Outcome::Failed;
+    };
+    let (Some(text), canonical) = format(&name, &bytes, width) else {
         return Outcome::Failed;
     };
 

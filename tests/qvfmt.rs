@@ -322,3 +322,165 @@ fn hard_linked_files_are_not_rewritten() {
     fs::write(&path, TIDY).unwrap();
     assert_eq!(qvfmt(&dir, &["game.qv"]).status.code(), Some(0));
 }
+
+/// A statement 48 columns wide in its handler, wrapped at 40 but not at
+/// the default width.
+const LONG: &str =
+    "room r {\n    on enter {\n        ego.move_to(underground_pool, 110, 150);\n    }\n}\n";
+const LONG_AT_40: &str = "room r {\n    on enter {\n        ego.move_to(\n            \
+                          underground_pool,\n            110,\n            150\n        );\n    \
+                          }\n}\n";
+
+#[test]
+fn the_nearest_qv_toml_sets_the_width() {
+    let dir = test_dir("config");
+    fs::create_dir_all(dir.join("game/world")).unwrap();
+    fs::create_dir_all(dir.join("other")).unwrap();
+    write(
+        &dir.join("game"),
+        "qv.toml",
+        "[fmt]\nmax_width = 40\n\n[lint]\nanything = 1\n",
+    );
+    // A `qv.toml` without `[fmt]` gives the default, not its parent's.
+    write(&dir.join("other"), "qv.toml", "[build]\nx = 1\n");
+    let top = write(&dir.join("game"), "top.qv", LONG);
+    let nested = write(&dir.join("game/world"), "nested.qv", LONG);
+    let other = write(&dir.join("other"), "other.qv", LONG);
+    let out = qvfmt(
+        &dir,
+        &["game/top.qv", "game/world/nested.qv", "other/other.qv"],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(read(&top), LONG_AT_40);
+    assert_eq!(read(&nested), LONG_AT_40);
+    assert_eq!(read(&other), LONG);
+    // `--check` uses the same widths.
+    assert_eq!(
+        qvfmt(&dir, &["--check", "game/top.qv", "other/other.qv"])
+            .status
+            .code(),
+        Some(0)
+    );
+}
+
+#[test]
+fn max_width_wins_over_qv_toml() {
+    let dir = test_dir("max-width");
+    write(&dir, "qv.toml", "[fmt]\nmax_width = 120\n");
+    let path = write(&dir, "game.qv", LONG);
+    let out = qvfmt(&dir, &["--max-width", "40", "game.qv"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(read(&path), LONG_AT_40);
+    // With `--max-width`, `qv.toml` is not read, even if it has errors.
+    write(&dir, "qv.toml", "[fmt]\nmax_width = 7\n");
+    write(&dir, "game.qv", LONG);
+    let out = qvfmt(&dir, &["--max-width", "40", "game.qv"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    // The width given must be from 40 to 1000.
+    for width in ["39", "1001", "wide"] {
+        let out = qvfmt(&dir, &["--max-width", width, "game.qv"]);
+        assert_eq!(out.status.code(), Some(2), "{width}");
+    }
+    assert_eq!(
+        qvfmt(&dir, &["--max-width", "1000", "game.qv"])
+            .status
+            .code(),
+        Some(0)
+    );
+}
+
+#[test]
+fn errors_in_qv_toml_leave_files_unchanged() {
+    let dir = test_dir("bad-config");
+    fs::create_dir(dir.join("bad")).unwrap();
+    write(
+        &dir.join("bad"),
+        "qv.toml",
+        "[fmt]\nmax_width = 7\nindent = 2\n",
+    );
+    let one = write(&dir.join("bad"), "one.qv", MESSY);
+    let two = write(&dir.join("bad"), "two.qv", MESSY);
+    let fine = write(&dir, "fine.qv", MESSY);
+    let out = qvfmt(&dir, &["bad/one.qv", "bad/two.qv", "fine.qv"]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = stderr(&out);
+    // The file's errors are reported once, at their places, and each file
+    // that would use it is named.
+    assert_eq!(
+        err.matches("`max_width` must be from 40 to 1000").count(),
+        1,
+        "{err}"
+    );
+    // The file is shown by its path from the current directory, with the
+    // platform's separator.
+    let config = Path::new("bad").join("qv.toml").display().to_string();
+    assert!(err.contains(&format!("{config}:2:13")), "{err}");
+    assert!(err.contains("unknown setting `indent` in `[fmt]`"), "{err}");
+    assert!(err.contains(&format!("{config}:3:1")), "{err}");
+    assert!(
+        err.contains(&format!(
+            "error: `bad/one.qv` is left unchanged, as `{config}` has errors"
+        )),
+        "{err}"
+    );
+    assert!(err.contains("`bad/two.qv` is left unchanged"), "{err}");
+    assert_eq!(read(&one), MESSY);
+    assert_eq!(read(&two), MESSY);
+    assert_eq!(read(&fine), TIDY);
+    // Invalid TOML.
+    write(&dir.join("bad"), "qv.toml", "[fmt\n");
+    let out = qvfmt(&dir, &["--check", "bad/one.qv"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("is not valid TOML"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn standard_input_finds_qv_toml_from_its_path() {
+    let dir = test_dir("stdin-config");
+    fs::create_dir(dir.join("game")).unwrap();
+    write(&dir.join("game"), "qv.toml", "[fmt]\nmax_width = 40\n");
+    let run = |cwd: &Path, args: &[&str]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_qvfmt"))
+            .current_dir(cwd)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(LONG.as_bytes())
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    // Without `--stdin-path`, from the current directory.
+    assert_eq!(run(&dir, &[]), LONG);
+    assert_eq!(run(&dir.join("game"), &[]), LONG_AT_40);
+    // With it, from its directory, whether or not the file exists.
+    assert_eq!(run(&dir, &["--stdin-path", "game/new.qv"]), LONG_AT_40);
+    assert_eq!(run(&dir.join("game"), &["--stdin-path", "../new.qv"]), LONG);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_file_uses_its_targets_qv_toml() {
+    use std::os::unix::fs::symlink;
+    let dir = test_dir("link-config");
+    fs::create_dir(dir.join("real")).unwrap();
+    write(&dir.join("real"), "qv.toml", "[fmt]\nmax_width = 40\n");
+    let target = write(&dir.join("real"), "game.qv", LONG);
+    write(&dir, "qv.toml", "[fmt]\nmax_width = 120\n");
+    symlink("real/game.qv", dir.join("link.qv")).unwrap();
+    let out = qvfmt(&dir, &["link.qv"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(read(&target), LONG_AT_40);
+}

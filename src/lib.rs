@@ -9,6 +9,7 @@
 pub mod agi;
 pub mod ast;
 pub mod check;
+pub mod config;
 pub mod diagnostic;
 pub mod fold;
 pub mod formatter;
