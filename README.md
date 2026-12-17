@@ -17,13 +17,13 @@ Questive is in early development. `qvc` compiles games of rooms that show a back
 
 Point-and-click authoring is outside the project's scope.
 
-See [the design document](docs/DESIGN.md) for goals, architectural principles and the initial roadmap. The language syntax and command-line interface are not yet stable.
+See [the design document](https://github.com/questive-tools/questive/blob/main/docs/DESIGN.md) for goals, architectural principles and the initial roadmap. The language syntax and command-line interface are not yet stable.
 
 A future website is planned at `questive.wdlabs.com`.
 
 ## Usage
 
-Start with [the tutorial](docs/tutorial/README.md), which builds and plays a complete Hello World game, then begins an adventure on an island of rooms to walk between.
+Start with [the tutorial](https://github.com/questive-tools/questive/blob/main/docs/tutorial/README.md), which builds and plays a complete Hello World game, then begins an adventure on an island of rooms to walk between.
 
 ```sh
 qvc hello.qv -o hello       # compile to AGI 2 game files in hello/
@@ -43,7 +43,7 @@ A directory is searched for `.qv` files in all its subdirectories, skipping hidd
 
 `qvc` refuses to replace existing game files in the output directory, comparing names without regard to case, and writes nothing in that case. Use `--force` (`-f`) to replace them. Other files in the directory, such as an interpreter's, are always kept.
 
-The output contains game data only. To play it, copy in the files of an AGI 2 interpreter, or open the directory in [ScummVM](https://www.scummvm.org/). Interpreter files are not part of Questive; see [the AGI backend](docs/agi-backend.md).
+The output contains game data only. To play it, copy in the files of an AGI 2 interpreter, or open the directory in [ScummVM](https://www.scummvm.org/). Interpreter files are not part of Questive; see [the AGI backend](https://github.com/questive-tools/questive/blob/main/docs/agi-backend.md).
 
 ## Building
 
@@ -70,4 +70,4 @@ CI runs the same checks on every pull request; if `qvfmt` reports a `.qv` file a
 
 ## License
 
-Questive is available under the [MIT License](LICENSE). Release packages also include [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), the licenses of the Rust crates `qvc` and `qvfmt` are built with; [docs/provenance.md](docs/provenance.md) explains how it is maintained.
+Questive is available under the [MIT License](LICENSE). Release packages also include [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), the licenses of the Rust crates `qvc` and `qvfmt` are built with; [docs/provenance.md](https://github.com/questive-tools/questive/blob/main/docs/provenance.md) explains how it is maintained.
