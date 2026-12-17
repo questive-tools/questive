@@ -29,7 +29,7 @@ fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
 
 /// Formats source text, which must succeed.
 fn format(name: &str, text: &str) -> String {
-    match format_source(name, text) {
+    match format_source(name, text.as_bytes()) {
         Ok(formatted) => formatted.text,
         Err(report) => panic!("{}", report.render()),
     }

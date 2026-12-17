@@ -11,7 +11,7 @@
 use crate::diagnostic::{Diagnostic, Report};
 use crate::lexer::{self, TokenKind};
 use crate::parser;
-use crate::source::{FileId, Local, SourceFile, SourceMap};
+use crate::source::{DecodeError, FileId, Local, SourceFile, SourceMap};
 
 /// Spaces per level of indentation.
 const INDENT: usize = 4;
@@ -70,10 +70,14 @@ pub fn format_file(files: &SourceMap, file: FileId) -> Result<Formatted, Diagnos
     Ok(Formatted { text, warnings })
 }
 
-/// Formats source text, as [`format_file`] does, naming it `name` in
-/// diagnostics. An error is reported with the source, ready to render.
-pub fn format_source(name: &str, text: &str) -> Result<Formatted, Report> {
-    let files = SourceMap::from(SourceFile::new(name, text));
+/// Formats the bytes of a source file, as [`format_file`] does, naming it
+/// `name` in diagnostics. The bytes are decoded as the compiler decodes
+/// them, so a byte-order mark is ignored, and is not in the output, and
+/// invalid UTF-8 is an error at its first invalid byte. An error is
+/// reported with the source, ready to render.
+pub fn format_source(name: &str, bytes: &[u8]) -> Result<Formatted, Report> {
+    let file = SourceFile::decode(name, bytes).map_err(DecodeError::into_report)?;
+    let files = SourceMap::from(file);
     format_file(&files, files.main_id()).map_err(|diagnostic| Report::new(files, vec![diagnostic]))
 }
 
@@ -196,7 +200,8 @@ impl<'a> Printer<'a> {
                         }
                         _ => None,
                     };
-                    self.token(kind, range, gap, close);
+                    let after = self.elements.get(i + 1).copied();
+                    self.token(kind, range, gap, close, after);
                 }
             }
             i += 1;
@@ -251,10 +256,23 @@ impl<'a> Printer<'a> {
     }
 
     /// Prints a token, or, if `close` is the `}` that directly follows a
-    /// `{`, an empty block.
-    fn token(&mut self, kind: TokenKind, range: Local, gap: &str, close: Option<Local>) {
+    /// `{`, an empty block. `after` is the element that follows it.
+    fn token(
+        &mut self,
+        kind: TokenKind,
+        range: Local,
+        gap: &str,
+        close: Option<Local>,
+        after: Option<Element>,
+    ) {
         let text = &self.text[range.start..range.end];
         let empty_block = close.is_some();
+        if kind == TokenKind::LBrace {
+            // A `{` ends its heading, so on a line of its own, after a
+            // comment, it is at the heading's indentation, not a
+            // continuation's, like its `}`.
+            self.inside = false;
+        }
         if kind == TokenKind::RBrace {
             self.depth -= 1;
             self.inside = false;
@@ -286,7 +304,7 @@ impl<'a> Printer<'a> {
             }
             TokenKind::RBrace | TokenKind::LBrace => {
                 self.inside = false;
-                self.next = if self.next_is_else(close.unwrap_or(range)) {
+                self.next = if self.is_else(after) {
                     Break::Space
                 } else {
                     Break::Line
@@ -303,14 +321,10 @@ impl<'a> Printer<'a> {
         }
     }
 
-    /// Whether the next element after the token ending at `range` is the
-    /// keyword `else`, which follows a closing brace on its line.
-    fn next_is_else(&self, range: Local) -> bool {
-        let next = self
-            .elements
-            .iter()
-            .find(|element| element.range().start >= range.end);
-        matches!(next, Some(&Element::Token(TokenKind::Ident, r))
+    /// Whether `element` is the keyword `else`, which follows a closing
+    /// brace on its line. A comment between them keeps `else` on the next.
+    fn is_else(&self, element: Option<Element>) -> bool {
+        matches!(element, Some(Element::Token(TokenKind::Ident, r))
             if &self.text[r.start..r.end] == "else")
     }
 
@@ -382,10 +396,12 @@ mod tests {
 
     /// Formats `text`, which must succeed without warnings.
     fn fmt(text: &str) -> String {
-        let formatted =
-            format_source("t.qv", text).unwrap_or_else(|report| panic!("{}", report.render()));
+        let formatted = format_source("t.qv", text.as_bytes())
+            .unwrap_or_else(|report| panic!("{}", report.render()));
         assert!(formatted.warnings.is_empty(), "{:?}", formatted.warnings);
-        let again = format_source("t.qv", &formatted.text).unwrap().text;
+        let again = format_source("t.qv", formatted.text.as_bytes())
+            .unwrap()
+            .text;
         assert_eq!(again, formatted.text, "formatting is not idempotent");
         formatted.text
     }
@@ -561,7 +577,7 @@ mod tests {
 
     #[test]
     fn tabs_in_strings_are_kept_with_a_warning() {
-        let formatted = format_source("t.qv", "picture p {\tfile = \"a\tb\t.agp\"; }").unwrap();
+        let formatted = format_source("t.qv", b"picture p {\tfile = \"a\tb\t.agp\"; }").unwrap();
         assert_eq!(
             formatted.text,
             "picture p {\n    file = \"a\tb\t.agp\";\n}\n"
@@ -596,7 +612,62 @@ mod tests {
     #[test]
     fn invalid_source_is_an_error() {
         for text in ["room r {", "room \"x", "var $x = 07;", "room r { x = ; }"] {
-            assert!(format_source("t.qv", text).is_err(), "{text}");
+            assert!(format_source("t.qv", text.as_bytes()).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn byte_order_marks_and_invalid_utf8() {
+        // A byte-order mark is ignored, as the compiler ignores it, and the
+        // output has none.
+        let formatted = format_source("t.qv", b"\xEF\xBB\xBFroom  r {}\r\n").unwrap();
+        assert_eq!(formatted.text, "room r {}\n");
+        // Diagnostics are placed as the compiler places them, after the
+        // mark.
+        let report = format_source("t.qv", b"\xEF\xBB\xBFroom r {").unwrap_err();
+        assert_eq!(report.diagnostics[0].span.unwrap().start, 8);
+        assert!(report.render().contains("t.qv:1:9"), "{}", report.render());
+        // Invalid UTF-8 is an error at its first invalid byte.
+        let report = format_source("t.qv", b"room r {\n  \xFFx }").unwrap_err();
+        assert_eq!(report.diagnostics[0].message, "source is not valid UTF-8");
+        assert!(report.render().contains("t.qv:2:3"), "{}", report.render());
+    }
+
+    #[test]
+    fn braces_after_comments_stay_with_their_headings() {
+        // A comment that puts a `{` on a line of its own leaves it at the
+        // indentation of what it opens, with the body one level in.
+        let cases = [
+            (
+                "room r { on enter { if $visits == 1 // First visit.\n{ print(\"Hello.\"); } } }",
+                "room r {\n    on enter {\n        if $visits == 1 // First visit.\n        {\n            \
+                 print(\"Hello.\");\n        }\n    }\n}\n",
+            ),
+            (
+                "room r { on enter { if $a // A.\n{} else // B.\n{} } }",
+                "room r {\n    on enter {\n        if $a // A.\n        {} else // B.\n        \
+                 {}\n    }\n}\n",
+            ),
+            (
+                "room r // The room.\n{ x = 1; }",
+                "room r // The room.\n{\n    x = 1;\n}\n",
+            ),
+            ("room r // The room.\n{}", "room r // The room.\n{}\n"),
+            (
+                "area a { on key(F2) // Next.\n{ quit(); } }",
+                "area a {\n    on key(F2) // Next.\n    {\n        quit();\n    }\n}\n",
+            ),
+            (
+                "area a { on enter // Hi.\n{} }",
+                "area a {\n    on enter // Hi.\n    {}\n}\n",
+            ),
+            (
+                "area a { room r\n// The room.\n{} }",
+                "area a {\n    room r\n        // The room.\n    {}\n}\n",
+            ),
+        ];
+        for (input, output) in cases {
+            assert_eq!(fmt(input), output, "{input}");
         }
     }
 
