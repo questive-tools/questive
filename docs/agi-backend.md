@@ -587,6 +587,13 @@ These are errors:
 - **F5, F7 and F9**, which save, restore and restart the game. A game can handle F1 to F4, F6, F8 and F10.
 - **Changing the picture**, as in an object's handlers: each picture change takes 3 of the interpreter's 50 script buffer entries until the player leaves the room, and a key can be pressed any number of times in one visit. It is reported once for each assignment, even in an area's handler, which is generated in each of its rooms.
 
+[Keyboard shortcuts](examples/keyboard-shortcuts/README.md) is a runnable example. It was run on interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, with ScummVM using the original save and load dialogs, with the same results on both:
+
+- F6, the area's key, changed `ego` from the keeper to the gull, the crab and the keeper again, on the shore and in the cove. Pressed while `ego` walked, it changed the view without stopping it, and the view was kept from room to room.
+- F8 printed the shore's three tide messages in turn, and the cove's one message each time. Back on the shore, the tide started again from out, as the room's binding was initialized again.
+- Saving as the crab in the cove, changing to the keeper and restoring showed the crab again, and the keys worked as before. Restarting gave the keeper back, with F6 going on to the gull.
+- F5, F7 and F9 saved, restored and restarted the game as before.
+
 ## Limits
 
 These produce compilation errors:
