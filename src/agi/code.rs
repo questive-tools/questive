@@ -704,6 +704,8 @@ impl<'a> Code<'a> {
                 span,
             } => self.move_object(*object, *to, position.as_ref(), *span, out),
             Stmt::Quit { .. } => out.push(Instr::Quit(1)),
+            // Reported as not supported yet, so never generated.
+            Stmt::MoveEgo { .. } => {}
             Stmt::Default { .. } => {
                 let default = self.default.as_ref().expect("`default()` is in a handler");
                 match default.once {
@@ -1138,6 +1140,7 @@ impl<'a> Code<'a> {
                 | Stmt::Picture { .. }
                 | Stmt::Default { .. }
                 | Stmt::Move { .. }
+                | Stmt::MoveEgo { .. }
                 | Stmt::SetView { .. } => {}
             }
         }

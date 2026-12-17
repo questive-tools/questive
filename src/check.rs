@@ -120,6 +120,9 @@ struct World<'a> {
     /// Whether the statements are in an object's `on take` or `on drop`,
     /// where `default()` runs the command's default action.
     commanding: bool,
+    /// The event of the handler the statements are in, such as `"enter"`,
+    /// which says whether `ego.move_to` can be used.
+    event: &'static str,
 }
 
 /// Reads resource files and lists directories of frames, given the span of
@@ -680,6 +683,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
         ego_drawn,
         drawing: false,
         commanding: false,
+        event: "",
     };
     let ego = match ego {
         Some(ego) => check_ego(ego, &names, &mut views, &mut diagnostics),
@@ -722,7 +726,13 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                             handler,
                             &owner,
                             &mut keys,
-                            |diagnostics| block(&handler.body, &mut scope, &world, diagnostics).0,
+                            |diagnostics| {
+                                let world = World {
+                                    event: "key",
+                                    ..world
+                                };
+                                block(&handler.body, &mut scope, &world, diagnostics).0
+                            },
                             &mut diagnostics,
                         );
                         continue;
@@ -765,6 +775,10 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                         continue;
                     }
                     handlers[slot] = Some(handler_span);
+                    let world = World {
+                        event: if slot == 0 { "enter" } else { "exit" },
+                        ..world
+                    };
                     let body = block(&handler.body, &mut scope, &world, &mut diagnostics).0;
                     [&mut on_enter, &mut on_exit][slot].0.push(body);
                 }
@@ -868,7 +882,13 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                             handler,
                             &owner,
                             &mut keys,
-                            |diagnostics| block(&handler.body, &mut scope, &world, diagnostics).0,
+                            |diagnostics| {
+                                let world = World {
+                                    event: "key",
+                                    ..world
+                                };
+                                block(&handler.body, &mut scope, &world, diagnostics).0
+                            },
                             &mut diagnostics,
                         );
                         continue;
@@ -902,6 +922,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                     }
                     let world = World {
                         drawing: slot == 1,
+                        event: if slot == 1 { "draw" } else { "enter" },
                         ..world
                     };
                     handlers[slot] = Some(handler_span);
@@ -1008,6 +1029,10 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                         .with_note(why),
                     );
                 }
+                let world = World {
+                    event: if slot == 0 { "take" } else { "drop" },
+                    ..world
+                };
                 let body = block(&handler.body, &mut scope, &world, &mut diagnostics).0;
                 [&mut on_take, &mut on_drop][slot]
                     .get_or_insert_default()
@@ -2356,8 +2381,8 @@ fn call_statement(
 
 /// The methods, for notes about a method that cannot be found.
 const METHODS_NOTE: &str = "the methods are `show`, on unmanaged objects, `move_to`, `remove`, \
-                            `is_in` and `is_nowhere`, on managed objects, and `ego.has` and \
-                            `ego.set_view`";
+                            `is_in` and `is_nowhere`, on managed objects, and `ego.has`, \
+                            `ego.move_to` and `ego.set_view`";
 
 fn unknown_method(call: &MethodCall) -> Diagnostic {
     Diagnostic::error(format!("cannot find method `{}`", call.method.name))
@@ -2410,7 +2435,8 @@ fn managed_object(
                  always in the current room"
                     .to_string()
             } else {
-                "`ego` moves between rooms through exits".to_string()
+                "`ego` is always in the current room; `ego.move_to(ROOM)` moves it to another"
+                    .to_string()
             };
             diagnostics.push(
                 Diagnostic::error(if method == "has" {
@@ -2603,6 +2629,68 @@ fn move_statement(
     })
 }
 
+/// Checks `ego.move_to(ROOM)` or `ego.move_to(ROOM, X, Y)`.
+fn ego_move_statement(
+    call: &MethodCall,
+    scope: &Scope,
+    world: &World,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Stmt> {
+    if !matches!(world.event, "key" | "take" | "drop") {
+        diagnostics.push(
+            Diagnostic::error(format!(
+                "`ego.move_to` cannot be used in `on {}`",
+                world.event
+            ))
+            .with_span(call.span)
+            .with_note(
+                "`on draw`, `on enter` and `on exit` run as rooms change, so they cannot move \
+                 `ego` to a room",
+            )
+            .with_note("`ego.move_to` can be used in `on key`, `on take` and `on drop`"),
+        );
+        return None;
+    }
+    if !argument_count(
+        call,
+        &[1, 3],
+        "the room to move `ego` to, and optionally its position there",
+        diagnostics,
+    ) {
+        return None;
+    }
+    let room = match resolve(&call.args[0], "ego.move_to", Kind::Room, world.names) {
+        Ok(name) => Some(scope.objects().rooms[name]),
+        Err(diagnostic) => {
+            diagnostics.push(diagnostic);
+            None
+        }
+    };
+    let position = if call.args.len() == 3 {
+        let why = "`ego.move_to` takes the column of `ego`'s left edge and the row of its \
+                   bottom edge";
+        let x = scope.expect(&call.args[1], Type::Int, why, diagnostics);
+        let y = scope.expect(&call.args[2], Type::Int, why, diagnostics);
+        // Without a declared `ego`, its absence has been reported.
+        if !world.ego_drawn && world.names.contains_key("ego") {
+            diagnostics.push(
+                Diagnostic::error("`ego` has no `view`, so it cannot be given a position")
+                    .with_span(call.args[1].span().to(call.args[2].span()))
+                    .with_note("only an `ego` with a `view` is drawn, so only it has a position"),
+            );
+            return None;
+        }
+        Some(x.zip(y)?)
+    } else {
+        None
+    };
+    Some(Stmt::MoveEgo {
+        room: room?,
+        position,
+        span: call.span,
+    })
+}
+
 /// Checks a method call in an expression: `OBJECT.is_in(ROOM)`,
 /// `OBJECT.is_in(ego)`, `OBJECT.is_nowhere()` or `ego.has(OBJECT)`, each a
 /// boolean.
@@ -2748,6 +2836,9 @@ fn method_statement(
     let method = call.method.name.as_str();
     match method {
         "show" => {}
+        "move_to" if call.receiver.name == "ego" => {
+            return ego_move_statement(call, scope, world, diagnostics);
+        }
         "move_to" | "remove" => return move_statement(call, scope, diagnostics),
         "set_view" => return set_view_statement(call, world, diagnostics),
         "is_in" | "is_nowhere" | "has" => {
@@ -4386,6 +4477,7 @@ mod tests {
                     | Stmt::Picture { .. }
                     | Stmt::Default { .. }
                     | Stmt::Move { .. }
+                    | Stmt::MoveEgo { .. }
                     | Stmt::SetView { .. } => {}
                 }
             }
@@ -5659,6 +5751,139 @@ mod tests {
     }
 
     #[test]
+    fn ego_moves() {
+        use crate::game::Expr;
+        let text = format!(
+            "{PLACES}area a {{ on key(F2) {{ ego.move_to(r); }} room t {{ on key(F3) {{ \
+             ego.move_to(t, 3 + 4, 60); }} }} }}\n\
+             object pearl {{ name = \"a pearl\"; words = \"pearl\"; on take {{ default(); ego.move_to(s); }} \
+             on drop {{ ego.move_to(later); }} }}\n\
+             room later {{}}"
+        );
+        let game = check_text(&text).unwrap();
+        let room = |name: &str| {
+            game.rooms
+                .iter()
+                .position(|room| room.name == name)
+                .unwrap()
+        };
+        let moved = |stmt: &Stmt| match stmt {
+            Stmt::MoveEgo { room, position, .. } => (*room, position.clone()),
+            other => panic!("not a move: {other:?}"),
+        };
+        let area = &game.areas[0];
+        assert_eq!(moved(&area.on_key[0].body[0]), (room("r"), None));
+        let (to, position) = moved(&game.rooms[room("t")].on_key[0].body[0]);
+        assert_eq!(to, room("t"));
+        assert!(matches!(
+            position,
+            Some((Expr::Binary { .. }, Expr::Int { ref digits, .. })) if digits == "60"
+        ));
+        let pearl = game.managed.iter().position(|o| o.name == "pearl").unwrap();
+        // The moves end the handlers, but what comes before still runs.
+        assert!(matches!(
+            game.managed[pearl].on_take.as_ref().unwrap()[0],
+            Stmt::Default { .. }
+        ));
+        assert_eq!(
+            moved(&game.managed[pearl].on_take.as_ref().unwrap()[1]),
+            (room("s"), None)
+        );
+        assert_eq!(
+            moved(&game.managed[pearl].on_drop.as_ref().unwrap()[0]),
+            (room("later"), None)
+        );
+    }
+
+    #[test]
+    fn ego_move_errors() {
+        let explained = |handler: &str, body: &str| -> Vec<(String, String, Vec<String>)> {
+            let text = format!("{PLACES}area a {{ room t {{ {handler} {{ {body} }} }} }}");
+            explain(&text)
+                .into_iter()
+                .map(|(message, at, notes)| (message, at.to_string(), notes))
+                .collect()
+        };
+        let messages = |handler: &str, body: &str| -> Vec<(String, String)> {
+            explained(handler, body)
+                .into_iter()
+                .map(|(message, at, _)| (message, at))
+                .collect()
+        };
+        let one = |message: &str, at: &str| vec![(message.to_string(), at.to_string())];
+        // Only handlers that run as the player acts can move `ego`.
+        for handler in ["on enter", "on draw"] {
+            let event = &handler[3..];
+            assert_eq!(
+                explained(handler, "ego.move_to(r);"),
+                [(
+                    format!("`ego.move_to` cannot be used in `on {event}`"),
+                    "ego.move_to(r)".to_string(),
+                    vec![
+                        "`on draw`, `on enter` and `on exit` run as rooms change, so they \
+                         cannot move `ego` to a room"
+                            .to_string(),
+                        "`ego.move_to` can be used in `on key`, `on take` and `on drop`"
+                            .to_string()
+                    ]
+                )],
+                "{handler}"
+            );
+        }
+        let in_exit = format!("{PLACES}area a {{ on exit {{ ego.move_to(r); }} room t {{}} }}");
+        assert_eq!(
+            explain(&in_exit)[0].0,
+            "`ego.move_to` cannot be used in `on exit`"
+        );
+        let key = "on key(F2)";
+        let cases = [
+            (
+                "ego.move_to();",
+                "`move_to` takes 1 or 3 arguments but 0 were given",
+                "ego.move_to()",
+            ),
+            (
+                "ego.move_to(r, 1);",
+                "`move_to` takes 1 or 3 arguments but 2 were given",
+                "ego.move_to(r, 1)",
+            ),
+            ("ego.move_to(ego);", "`ego.move_to` must name a room", "ego"),
+            (
+                "ego.move_to(shell);",
+                "`ego.move_to` must name a room",
+                "shell",
+            ),
+            ("ego.move_to(v);", "`ego.move_to` must name a room", "v"),
+            ("ego.move_to(3);", "`ego.move_to` must name a room", "3"),
+            (
+                "ego.move_to(nowhere);",
+                "cannot find room `nowhere`",
+                "nowhere",
+            ),
+            (
+                "ego.move_to(r, 1, true);",
+                "expected an integer, found a boolean",
+                "true",
+            ),
+        ];
+        for (body, message, at) in cases {
+            assert_eq!(messages(key, body), one(message, at), "{body}");
+        }
+        // A position needs `ego` to be drawn.
+        let text = "object ego { location = r; } room r { on key(F2) { ego.move_to(r, 1, 2); } }";
+        assert_eq!(
+            explain(text),
+            [(
+                "`ego` has no `view`, so it cannot be given a position".to_string(),
+                "1, 2",
+                vec!["only an `ego` with a `view` is drawn, so only it has a position".to_string()]
+            )]
+        );
+        let text = "object ego { location = r; } room r { on key(F2) { ego.move_to(r); } }";
+        assert!(check_text(text).is_ok());
+    }
+
+    #[test]
     fn location_method_errors() {
         let explained = |body: &str| -> Vec<(String, String)> {
             let text = format!("{PLACES}room r {{ on enter {{ {body} }} }}");
@@ -5670,11 +5895,7 @@ mod tests {
         let one = |message: &str, at: &str| vec![(message.to_string(), at.to_string())];
         let cases = [
             // Receivers.
-            (
-                "ego.move_to(r);",
-                "`move_to` cannot be called on `ego`",
-                "ego",
-            ),
+            ("ego.remove();", "`remove` cannot be called on `ego`", "ego"),
             (
                 "if ego.is_in(r) {}",
                 "`is_in` cannot be called on `ego`",
