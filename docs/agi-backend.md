@@ -847,6 +847,8 @@ Chapter 9, compiled from commit `fe6fab2`, was run on the same NuXT, from a 1.44
 
 [The lighthouse keeper](examples/lighthouse-keeper/README.md), whose views `qvc` builds from PNG frames, was run on the same NuXT from a 1.44 MB floppy image, with the game files identical to those commit `cf02913` compiles, and checked by the maintainer. The keeper and the gull had the colours and shapes they were drawn with, at their double-width scale, with the beach showing through their transparent pixels. The keeper walked in all four directions with the loops drawn for each, and stopped at the edges of the room, which has no exits.
 
+[The gull's feather](examples/the-gulls-feather/README.md), which changes `ego`'s view with `ego.set_view`, was run on the same NuXT from a 1.44 MB floppy image, with the game files identical to those commit `cf02913` compiles, and checked by the maintainer. Taking the feather turned the keeper into the gull, and dropping it turned him back. Each time, the new view appeared once the message was dismissed, as the example describes and as on 2.936 under DOSBox-X and on ScummVM.
+
 No 286 or other machine has been tested yet.
 
 `cargo test` compares the compiled Hello World with the golden files in `tests/golden/hello`. After an intended change to the output, regenerate them with `UPDATE_GOLDEN=1 cargo test`, and run the result on both interpreters again.
