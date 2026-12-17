@@ -480,7 +480,7 @@ room dusk {
 - **Ending the moment.** `new.room` ends the logic at once and clears the controllers, so nothing after it runs in that cycle, and logic 0 starts again without the typed line.
 - **The script buffer.** Each visit starts with an empty script buffer, so stepping through rooms any number of times never fills it. The `on exit` handlers a room's logic can run for a move count in the room's script buffer entries like those of its exits, including those reached only from `on take` and `on drop`.
 
-**Status.** Implemented for AGI 2, and tested with Sierra's interpreter 2.936 and with ScummVM, but not yet on physical hardware. [Postcards from the island](examples/postcards/README.md) is an example.
+**Status.** Implemented for AGI 2, and tested with Sierra's interpreter 2.936, with ScummVM and on physical hardware (see [agi-backend.md](agi-backend.md#physical-hardware)). [Postcards from the island](examples/postcards/README.md) is an example.
 
 ### Changing ego's view
 
@@ -561,7 +561,7 @@ Switching any number of times between views the room has loaded adds no entries,
 
 **Testing.** The implementation is to be tested on the stock 2.936 interpreter and on ScummVM, with a small test game: switching repeatedly while walking and while standing, among views of different sizes, including one of one loop of one cel, and between views of two and four loops; switching while standing, to a view of one loop and back, without moving, which shows the facing limitation above; switching near the screen's edges, the room's control lines and other objects, while standing and while walking; switching in `on draw`, on the first entry and later ones; room transitions; saving, restoring and restarting; and rooms at the limit of the script buffer, with views shared between `ego` and other objects.
 
-**Status.** Implemented for AGI 2, and tested with Sierra's interpreter 2.936 and with ScummVM. [The gull's feather](examples/the-gulls-feather/README.md) is an example.
+**Status.** Implemented for AGI 2, and tested with Sierra's interpreter 2.936, with ScummVM and on physical hardware (see [agi-backend.md](agi-backend.md#physical-hardware)). [The gull's feather](examples/the-gulls-feather/README.md) is an example.
 
 ## Future game-wide initialization
 
@@ -914,9 +914,9 @@ area island {
 - Each key a game handles is mapped once in the whole game, with `set.key`, to an interpreter controller, as the standard keys are, when a new game starts and not again after a restart, which keeps the interpreter's key map (see [the AGI backend](agi-backend.md#saving-restoring-and-restarting)). The map holds at least 39 mappings, so the standard keys and all seven shortcuts fit. Each room's logic tests the controllers of the keys handled in it and its areas, after its entry code and its exits, so entering a room maps nothing.
 - The interpreter sets a key's controller for the cycle in which it reads the key, at most once a cycle: repeats beyond one a cycle are dropped, not queued. A held key therefore runs its handlers once a cycle while it repeats, at the slower of the keyboard's repeat rate and the cycle rate, and stops a cycle after it is released. `new.room` clears the controllers, so a press during a room change is discarded (see [Shortcut keys on AGI 2](research/agi-shortcut-keys.md)).
 - The standard controls are tested in logic 0 before the room's logic runs, so they come first. A restore that goes ahead clears the controllers and runs logic 0 again (`RestoreGame` in Sierra's `RESTGAME.C`), and so does a restart (`ResetAll` in `INIT.C`), so no shortcut pressed with either runs afterwards. A save, or a cancelled dialog, leaves the controllers set. The room's logic tests the shortcuts' controllers in ascending key number, and the typed commands are handled after the room's logic.
-- F1 to F10 reach a game on 2.936 in DOSBox-X and on ScummVM, and F11 and F12 do not (see [Shortcut keys on AGI 2](research/agi-shortcut-keys.md)). The seven keys are still to be checked on real hardware.
+- F1 to F10 reach a game on 2.936 in DOSBox-X and on ScummVM, and F11 and F12 do not (see [Shortcut keys on AGI 2](research/agi-shortcut-keys.md)). The same holds on physical hardware, where the probe and the examples were also run (see [agi-backend.md](agi-backend.md#physical-hardware)).
 
-**Status.** Implemented for AGI 2, and tested with Sierra's interpreter 2.936 and with ScummVM, but not yet on physical hardware. [Keyboard shortcuts](examples/keyboard-shortcuts/README.md) is an example.
+**Status.** Implemented for AGI 2, and tested with Sierra's interpreter 2.936, with ScummVM and on physical hardware (see [agi-backend.md](agi-backend.md#physical-hardware)). [Keyboard shortcuts](examples/keyboard-shortcuts/README.md) is an example.
 
 Out of scope for #122: changing the room's picture, keys with Ctrl or Alt, key releases and keys held down as states, changing a key's handlers while the game runs, menus, and binding keys to typed commands or to author-declared actions, which belong to M9's actions.
 
@@ -1015,7 +1015,7 @@ view graham_view {
 
 **Diagnostics.** An error or warning about a frame is located at the `directory` string, or at `palette` where it concerns the mode, and names the frame's file. A problem with particular pixels gives the coordinates of the first such pixel in the PNG file and how many others the file has. `qvc --check` reads and validates every frame, as a build does.
 
-**Status.** Implemented, with both palette modes.
+**Status.** Implemented, with both palette modes. [The lighthouse keeper](examples/lighthouse-keeper/README.md) has also run on physical hardware (see [agi-backend.md](agi-backend.md#physical-hardware)).
 
 ### Decorative animated objects
 
