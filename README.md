@@ -9,6 +9,7 @@ The goal is to describe rooms, objects, characters, grammar and interactions at 
 Questive is in early development. `qvc` compiles games of rooms that show a background picture and print messages to AGI 2 game files, which run in ScummVM and on Sierra's original DOS interpreter, including on an XT-class PC. Pictures and views are imported from files made with AGI editors. `ego` can be given a view and a starting position, and the player walks it around the room with the arrow keys, and off the room's edges into other rooms; Alt+Z quits. Nothing more interactive can be compiled yet, and no playable release exists.
 
 - Compiler: `qvc`, implemented in Rust.
+- Formatter: `qvfmt`, which lays out `.qv` source in Questive's one canonical style.
 - Source files: `.qv`.
 - Initial target: AGI 2.
 - Planned targets: AGI 3 and additional compatible platforms.
@@ -29,6 +30,16 @@ qvc hello.qv -o hello       # compile to AGI 2 game files in hello/
 qvc --check hello.qv        # report errors without writing files (or -c)
 ```
 
+`qvfmt` formats source files in place, in the style described in [the formatter's documentation](https://github.com/questive-tools/questive/blob/main/docs/qvfmt.md):
+
+```sh
+qvfmt hello.qv world/*.qv   # format files in place
+qvfmt --check hello.qv      # report files that are not formatted, changing nothing
+qvfmt < hello.qv            # format standard input to standard output
+```
+
+Lines are wrapped at 100 columns, or at the `max_width` set in the `[fmt]` section of the nearest `qv.toml`, or with `--max-width`. With `--check`, the exit status is 1 if a file needs formatting, and 2 for any error.
+
 `qvc` refuses to replace existing game files in the output directory, comparing names without regard to case, and writes nothing in that case. Use `--force` (`-f`) to replace them. Other files in the directory, such as an interpreter's, are always kept.
 
 The output contains game data only. To play it, copy in the files of an AGI 2 interpreter, or open the directory in [ScummVM](https://www.scummvm.org/). Interpreter files are not part of Questive; see [the AGI backend](docs/agi-backend.md).
@@ -40,7 +51,10 @@ Questive uses Rust 2024 and Cargo:
 ```sh
 cargo build --release
 ./target/release/qvc --version
+./target/release/qvfmt --version
 ```
+
+`cargo run` runs `qvc`; run the formatter with `cargo run --bin qvfmt`.
 
 Before submitting changes, run:
 
@@ -54,4 +68,4 @@ CI runs the same checks on every pull request. Releases are published automatica
 
 ## License
 
-Questive is available under the [MIT License](LICENSE). Release packages also include [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), the licenses of the Rust crates `qvc` is built with; [docs/provenance.md](docs/provenance.md) explains how it is maintained.
+Questive is available under the [MIT License](LICENSE). Release packages also include [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), the licenses of the Rust crates `qvc` and `qvfmt` are built with; [docs/provenance.md](docs/provenance.md) explains how it is maintained.

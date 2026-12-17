@@ -17,6 +17,8 @@ jobs:
     uses: uperl/action-rust-release-bin/.github/workflows/release.yml@v1
     with:
       bin-name: qvc
+      # qvfmt, the formatter, is packaged with qvc.
+      extra-bin-names: qvfmt
       publisher: "Graham Ollis"
       extra-files: "README.md LICENSE THIRD-PARTY-NOTICES.txt"
       # The shared workflow's default targets without aarch64-apple-darwin:
