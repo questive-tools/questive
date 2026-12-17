@@ -17,6 +17,7 @@
 //!         set.key(0, 63, c_save);    // F5
 //!         set.key(0, 65, c_restore); // F7
 //!         set.key(0, 67, c_restart); // F9
+//!         set.key(0, 58 + N, c_fN);  // each key a room or area handles
 //!     }
 //!     set(f_place_ego);          // if ego has a view
 //!     ...                        // initialize the global bindings
@@ -92,8 +93,16 @@
 //!     ...                        // on exit of each area left, innermost
 //!     new.room(ROOM);            // first; puts ego at the opposite edge
 //! }
+//! if (controller(c_fN)) {        // for each key the room or its areas
+//!     ...                        // handle, F1 first: the areas' on key,
+//! }                              // outermost first, then the room's
 //! return();
 //! ```
+//!
+//! The standard controls are tested in logic 0 before the room's logic
+//! runs, and the typed commands after, so the keys come between them. A
+//! restore or restart that goes ahead, and `new.room`, clear the
+//! controllers, so no key pressed with them is handled afterwards.
 //!
 //! An area's rooms, including those of the areas nested in it, are numbered
 //! together, so their numbers are a range. `new.room` sets v1 to the room
@@ -109,8 +118,8 @@ use std::collections::BTreeSet;
 use crate::diagnostic::Diagnostic;
 use crate::fold;
 use crate::game::{
-    COMMAND_WORDS, Command, Coordinate, Direction, Expr, Game, IGNORED_WORDS, Location, Position,
-    Segment, Stmt, Text, Type,
+    COMMAND_WORDS, Command, Coordinate, Direction, Expr, Game, IGNORED_WORDS, Key, Location,
+    Position, Segment, Stmt, Text, Type,
 };
 use crate::source::Span;
 
@@ -171,6 +180,31 @@ const KEYS: [((u8, u8), u8, Instr); 4] = [
     // F9 restarts, asking the player first.
     ((0, 0x43), 4, Instr::RestartGame),
 ];
+/// The keys the standard controls use, which `on key` cannot handle, by
+/// function key number, with what they do.
+const STANDARD_KEYS: [(u8, &str); 3] = [
+    (5, "saves the game"),
+    (7, "restores a saved game"),
+    (9, "restarts the game"),
+];
+/// The controllers of the keys `on key` handles: F1's is 11, F10's is 20.
+const KEY_CONTROLLERS: u8 = 10;
+/// The scan code of a function key, which has no ASCII code: F1's is 59.
+fn key_scan(key: Key) -> u8 {
+    58 + key.number()
+}
+/// The controller of a key `on key` handles.
+fn key_controller(key: Key) -> u8 {
+    KEY_CONTROLLERS + key.number()
+}
+/// What a key does as a standard control, if it is one.
+fn standard_key(key: Key) -> Option<&'static str> {
+    STANDARD_KEYS
+        .iter()
+        .find(|&&(number, _)| number == key.number())
+        .map(|&(_, what)| what)
+}
+
 /// Tab, which shows the inventory in a game with commands, and the
 /// controller it sets.
 const TAB_KEY: (u8, u8) = (9, 0);
@@ -514,20 +548,43 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         diagnostics.push(error);
         return Err(diagnostics);
     }
-    // Keyboard shortcuts are designed, and checked, but not generated yet.
-    let keys: Vec<_> = game
+    // The keys the game handles, which are mapped once, when a new game
+    // starts. The standard controls' keys cannot be handled.
+    let mut handled_keys = BTreeSet::new();
+    let key_handlers = game
         .areas
         .iter()
         .flat_map(|area| &area.on_key)
-        .chain(game.rooms.iter().flat_map(|room| &room.on_key))
-        .collect();
-    if !keys.is_empty() {
-        diagnostics.extend(keys.into_iter().map(|handler| {
-            Diagnostic::error("`on key` is not supported by the AGI backend yet")
-                .with_span(handler.span)
-                .with_note("keyboard shortcuts are designed (#122) but not implemented yet")
+        .chain(game.rooms.iter().flat_map(|room| &room.on_key));
+    for handler in key_handlers {
+        match standard_key(handler.key) {
+            Some(what) => diagnostics.push(
+                Diagnostic::error(format!("`{}` cannot be handled on AGI", handler.key.name()))
+                    .with_span(handler.span)
+                    .with_note(format!(
+                        "{} {what}: the standard controls use F5, F7 and F9",
+                        handler.key.name()
+                    ))
+                    .with_note("on AGI, a game can handle F1 to F4, F6, F8 and F10"),
+            ),
+            None => {
+                handled_keys.insert(handler.key);
+            }
+        }
+        let mut pictures = Vec::new();
+        picture_spans(&handler.body, &mut pictures);
+        diagnostics.extend(pictures.into_iter().map(|span| {
+            Diagnostic::error("`on key` cannot change the picture on AGI")
+                .with_span(span)
+                .with_note(
+                    "the interpreter records every picture change in a buffer of 50 entries \
+                     until the player leaves the room, and stops the game when it is full; a \
+                     key can be pressed any number of times in one visit",
+                )
+                .with_note(
+                    "a game that steps through backgrounds can give each one a room of its own",
+                )
         }));
-        return Err(diagnostics);
     }
     // Values are checked before storage is allocated, which needs to know
     // which `let` bindings have known values.
@@ -546,9 +603,15 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     for area in &folded.areas {
         check_shows(&area.on_enter, game, views, &mut diagnostics);
         check_shows(&area.on_exit, game, views, &mut diagnostics);
+        for stmts in &area.on_key {
+            check_shows(stmts, game, views, &mut diagnostics);
+        }
     }
     for room in &folded.rooms {
         check_shows(&room.on_enter, game, views, &mut diagnostics);
+        for stmts in &room.on_key {
+            check_shows(stmts, game, views, &mut diagnostics);
+        }
     }
     for stmts in live_handlers(game, &folded) {
         check_shows(stmts, game, views, &mut diagnostics);
@@ -607,6 +670,11 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     if commands {
         keys.push(Instr::SetKey(TAB_KEY.0, TAB_KEY.1, INVENTORY_CONTROLLER));
     }
+    keys.extend(
+        handled_keys
+            .iter()
+            .map(|&key| Instr::SetKey(0, key_scan(key), key_controller(key))),
+    );
     new_game.push(Instr::If(
         Cond::Not(Box::new(Cond::IsSet(RESTART_FLAG))),
         keys,
@@ -740,12 +808,15 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             .iter()
             .any(|room| room.picture.is_some() == picture)
     };
-    let shows = folded.rooms.iter().any(|room| has_show(&room.on_enter))
-        || !commands_shown.is_empty()
-        || folded
-            .areas
-            .iter()
-            .any(|area| has_show(&area.on_enter) || has_show(&area.on_exit));
+    let shows =
+        folded.rooms.iter().any(|room| {
+            has_show(&room.on_enter) || room.on_key.iter().any(|stmts| has_show(stmts))
+        }) || !commands_shown.is_empty()
+            || folded.areas.iter().any(|area| {
+                has_show(&area.on_enter)
+                    || has_show(&area.on_exit)
+                    || area.on_key.iter().any(|stmts| has_show(stmts))
+            });
 
     // The rooms in each area, and the areas nested in it, are numbered
     // together, so their numbers are a range: the first and last room's.
@@ -811,6 +882,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         let mut prepare = Vec::new();
         let mut handler = Vec::new();
         let mut exits = Vec::new();
+        let mut keys = Vec::new();
         let shown = {
             let mut code = Code::new(&storage, Some(index), &mut messages, &mut diagnostics)
                 .with_pictures(&numbers)
@@ -874,6 +946,30 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                 }
                 body.push(Instr::NewRoom(room_numbers[exit.room]));
                 exits.push(Instr::If(Cond::EqualN(EGO_EDGE_VAR, edge), body));
+            }
+            // Each key the room or its areas handle, in ascending order:
+            // the areas' handlers, outermost first, then the room's.
+            let keys_here: BTreeSet<Key> = chain
+                .iter()
+                .flat_map(|&area| &game.areas[area].on_key)
+                .chain(&room.on_key)
+                .map(|handler| handler.key)
+                .filter(|key| handled_keys.contains(key))
+                .collect();
+            for key in keys_here {
+                let mut body = Vec::new();
+                for &area in &chain {
+                    let handlers = &game.areas[area].on_key;
+                    if let Some(at) = handlers.iter().position(|handler| handler.key == key) {
+                        code.key_handler(Some(area), &folded.areas[area].on_key[at], &mut body);
+                    }
+                }
+                if let Some(at) = room.on_key.iter().position(|handler| handler.key == key) {
+                    code.key_handler(None, &folded_room.on_key[at], &mut body);
+                }
+                if !body.is_empty() {
+                    keys.push(Instr::If(Cond::Controller(key_controller(key)), body));
+                }
             }
             let mut shown = code.shown().clone();
             shown.extend(&commands_shown);
@@ -976,12 +1072,14 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             let mut given = BTreeSet::new();
             let handlers = [&folded_room.on_draw, &folded_room.on_enter]
                 .into_iter()
+                .chain(&folded_room.on_key)
                 .map(Vec::as_slice)
                 .chain(chain.iter().flat_map(|&area| {
-                    [
-                        folded.areas[area].on_enter.as_slice(),
-                        folded.areas[area].on_exit.as_slice(),
-                    ]
+                    let area = &folded.areas[area];
+                    [&area.on_enter, &area.on_exit]
+                        .into_iter()
+                        .chain(&area.on_key)
+                        .map(Vec::as_slice)
                 }))
                 .chain(live_handlers(game, &folded));
             for stmts in handlers {
@@ -1086,6 +1184,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
 
         let mut code = vec![Instr::If(Cond::IsSet(NEW_ROOM_FLAG), on_enter)];
         code.extend(exits);
+        code.extend(keys);
         code.push(Instr::Return);
         let resource = logic::encode(&code)
             .and_then(|code| logic::resource(&code, &messages.0))
@@ -1261,13 +1360,16 @@ fn animated(
     let handlers = folded
         .rooms
         .iter()
-        .flat_map(|room| [&room.on_draw, &room.on_enter])
-        .chain(
-            folded
-                .areas
-                .iter()
-                .flat_map(|area| [&area.on_enter, &area.on_exit]),
-        );
+        .flat_map(|room| {
+            [&room.on_draw, &room.on_enter]
+                .into_iter()
+                .chain(&room.on_key)
+        })
+        .chain(folded.areas.iter().flat_map(|area| {
+            [&area.on_enter, &area.on_exit]
+                .into_iter()
+                .chain(&area.on_key)
+        }));
     for stmts in handlers
         .map(Vec::as_slice)
         .chain(live_handlers(game, folded))
@@ -1932,6 +2034,33 @@ fn picture_changes(stmts: &[Stmt]) -> usize {
             | Stmt::SetView { .. } => 0,
         })
         .sum()
+}
+
+/// Adds the span of every picture assignment in `stmts` to `found`.
+fn picture_spans(stmts: &[Stmt], found: &mut Vec<Span>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Picture { span, .. } => found.push(*span),
+            Stmt::If {
+                branches,
+                otherwise,
+            } => {
+                for branch in branches {
+                    picture_spans(&branch.body, found);
+                }
+                picture_spans(otherwise, found);
+            }
+            Stmt::Block { body } => picture_spans(body, found),
+            Stmt::Print { .. }
+            | Stmt::Quit { .. }
+            | Stmt::Assign { .. }
+            | Stmt::Declare { .. }
+            | Stmt::Show { .. }
+            | Stmt::Default { .. }
+            | Stmt::Move { .. }
+            | Stmt::SetView { .. } => {}
+        }
+    }
 }
 
 /// Whether `stmts` contain a `show`, even one that can never run.
@@ -4824,20 +4953,176 @@ mod tests {
         assert_eq!(game.items[3], beach);
     }
 
+    /// The scan codes of F2, F6, F8 and F10.
+    const F2: (u8, u8) = (0, 60);
+    const F6: (u8, u8) = (0, 64);
+    const F8: (u8, u8) = (0, 66);
+    const F10: (u8, u8) = (0, 68);
+
     #[test]
-    fn keys_are_not_generated_yet() {
+    fn keys_run_their_handlers() {
+        let text = "object ego { location = r; view = v; x = 80; y = 140; }
+            view v { file = \"v.agv\"; }
+            area a {
+                var $n = 0;
+                on key(F6) { $n += 1; print(\"a F6 $n\"); }
+                on key(F10) { print(\"a F10\"); }
+                room r {
+                    east = s;
+                    on key(F6) { let $m = $n * 2; print(\"r F6 $m\"); }
+                    on key(F2) { print(\"r F2\"); }
+                }
+                room r { on key(F6) { print(\"r F6 again\"); } }
+            }
+            room s { west = r; on key(F2) { print(\"s F2\"); } }";
+        let resources = compile(text, &[("v.agv", DOT.to_vec())]).unwrap();
+        let mut game = super::super::sim::Machine::new(resources.logics);
+        game.settle();
+        assert_eq!(game.printed(), Vec::<String>::new());
+        // Each key the game handles is mapped once, after the standard
+        // controls, to controllers 11 to 20.
+        let mapped = [[0, 60, 12], [0, 64, 16], [0, 68, 20]];
+        assert_eq!(game.keys[KEYS.len()..], mapped);
+        // A key runs the areas' handlers, outermost first, then the
+        // room's, each fragment's in order.
+        let press = |game: &mut super::super::sim::Machine, keys: &[(u8, u8)]| {
+            assert!(!game.press_keys(keys));
+            game.printed()
+        };
+        assert_eq!(press(&mut game, &[F6]), ["a F6 1", "r F6 2", "r F6 again"]);
+        assert_eq!(press(&mut game, &[F2]), ["r F2"]);
+        assert_eq!(press(&mut game, &[F10]), ["a F10"]);
+        assert_eq!(press(&mut game, &[F8]), Vec::<String>::new());
+        // Keys pressed together run in ascending order.
+        assert_eq!(
+            press(&mut game, &[F6, F2]),
+            ["r F2", "a F6 2", "r F6 4", "r F6 again"]
+        );
+        // Only the room the player is in, and its areas, handle a key.
+        game.walk(2);
+        game.printed();
+        assert_eq!(press(&mut game, &[F6]), Vec::<String>::new());
+        assert_eq!(press(&mut game, &[F2]), ["s F2"]);
+        assert_eq!(press(&mut game, &[F10]), Vec::<String>::new());
+        // Entering the area again initializes its bindings again.
+        game.walk(4);
+        game.printed();
+        assert_eq!(press(&mut game, &[F6]), ["a F6 1", "r F6 2", "r F6 again"]);
+        // Restoring runs no handler, and the keys work as before, with the
+        // values saved.
+        let saved = game.save();
+        assert_eq!(press(&mut game, &[F6]), ["a F6 2", "r F6 4", "r F6 again"]);
+        game.restore(&saved);
+        assert_eq!(game.printed(), Vec::<String>::new());
+        assert_eq!(press(&mut game, &[F6]), ["a F6 2", "r F6 4", "r F6 again"]);
+        // Restarting keeps the key map, and maps nothing again.
+        game.restart();
+        game.printed();
+        assert_eq!(game.keys[KEYS.len()..], mapped);
+        assert_eq!(press(&mut game, &[F6]), ["a F6 1", "r F6 2", "r F6 again"]);
+    }
+
+    #[test]
+    fn keys_show_and_move_objects() {
+        // A room sets up the objects its keys' handlers show or move to it,
+        // so that they can be drawn.
+        let text = "object ego { location = r; view = v; x = 80; y = 140; }
+            view v { file = \"v.agv\"; }
+            unmanaged object crab { view = v; }
+            object shell { view = v; location = s; x = 20; y = 100; }
+            area a {
+                on key(F2) { crab.show(10, 100); }
+                room r { east = s; on key(F6) { shell.move_to(r, 30, 120); } }
+            }
+            room s { west = r; }";
+        let resources = compile(text, &[("v.agv", DOT.to_vec())]).unwrap();
+        let mut game = super::super::sim::Machine::with_items(resources.logics, &resources.items);
+        game.settle();
+        let (crab, shell) = (1, 2);
+        assert!(!game.objects[crab].drawn && !game.objects[shell].drawn);
+        assert!(!game.press_keys(&[F2]));
+        assert!(game.objects[crab].drawn);
+        assert!(!game.press_keys(&[F6]));
+        let object = game.objects[shell];
+        assert!(object.drawn);
+        assert_eq!((object.x, object.y), (30, 120));
+    }
+
+    #[test]
+    fn views_given_by_keys_fill_the_script_buffer() {
+        // As in `views_ego_is_given_fill_the_script_buffer`: a room's
+        // logic and black picture, and 46 views given by its keys, fill
+        // the buffer.
+        let calls: String = (0..46).map(|n| format!("ego.set_view(v{n}); ")).collect();
+        let game = |more: &str| {
+            let mut text =
+                String::from("object ego { location = r; view = v0; x = 80; y = 140; }\n");
+            for n in 0..47 {
+                text += &format!("view v{n} {{ file = \"v.agv\"; }}\n");
+            }
+            text + &format!("area a {{ room r {{ on key(F6) {{ {calls} }} }} {more} }}")
+        };
+        let files = [("v.agv", DOT.to_vec())];
+        let resources = compile(&game(""), &files).unwrap();
+        let mut machine = super::super::sim::Machine::new(resources.logics);
+        machine.settle();
+        assert!(!machine.press_keys(&[F6]));
+        assert_eq!(machine.most_script, SCRIPT_SIZE);
+        // One more, given by the area's key, does not fit.
+        let errors = compile(&game("on key(F8) { ego.set_view(v46); }"), &files).unwrap_err();
+        let messages: Vec<_> = errors.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(messages, ["room `r` may load too many views for AGI"]);
+    }
+
+    #[test]
+    fn key_errors() {
+        let found = |text: &str| -> Vec<(String, String, Vec<String>)> {
+            let errors = compile(text, &[("p.agp", vec![0xF0, 1, 0xFF])]).unwrap_err();
+            errors
+                .into_iter()
+                .map(|error| {
+                    let span = error.span.expect("a span");
+                    let notes = error.notes.into_iter().map(|note| note.message).collect();
+                    (error.message, text[span.start..span.end].to_string(), notes)
+                })
+                .collect()
+        };
+        // The standard controls' keys.
         let text = "object ego { location = r; }\n\
-                    area a { on key(F6) {} room r { on key(F2) { print(\"Hi.\"); } } }";
-        let errors = compile(text, &[]).unwrap_err();
-        let found: Vec<_> = errors
+                    area a { on key(F5) {} room r { on key(F7) {} on key(F9) {} on key(F6) {} } }";
+        let errors = found(text);
+        let keys: Vec<_> = errors
             .iter()
-            .map(|error| {
-                let span = error.span.expect("a span");
-                (error.message.as_str(), &text[span.start..span.end])
-            })
+            .map(|(message, at, _)| (message.as_str(), at.as_str()))
             .collect();
-        let message = "`on key` is not supported by the AGI backend yet";
-        assert_eq!(found, [(message, "F6"), (message, "F2")]);
+        assert_eq!(
+            keys,
+            [
+                ("`F5` cannot be handled on AGI", "F5"),
+                ("`F7` cannot be handled on AGI", "F7"),
+                ("`F9` cannot be handled on AGI", "F9"),
+            ]
+        );
+        assert_eq!(
+            errors[0].2,
+            [
+                "F5 saves the game: the standard controls use F5, F7 and F9",
+                "on AGI, a game can handle F1 to F4, F6, F8 and F10",
+            ]
+        );
+        // Picture changes, reported once for an area in two rooms.
+        let text = "object ego { location = r; }\npicture p { file = \"p.agp\"; }\n\
+                    area a { on key(F6) { if true { picture = p; } } room r {} room s {} }\n\
+                    room t { on key(F2) { { picture = p; } } on enter { picture = p; } }";
+        let errors = compile(text, &[("p.agp", vec![0xF0, 1, 0xFF])]).unwrap_err();
+        let starts: Vec<_> = errors
+            .iter()
+            .map(|error| (error.message.as_str(), error.span.expect("a span").start))
+            .collect();
+        let message = "`on key` cannot change the picture on AGI";
+        let first = text.find("picture = p; } } room r").unwrap();
+        let second = text.find("picture = p; } } on enter").unwrap();
+        assert_eq!(starts, [(message, first), (message, second)]);
     }
 
     #[test]
