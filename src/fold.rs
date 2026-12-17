@@ -277,6 +277,20 @@ impl Folder {
             | Stmt::Picture { .. }
             | Stmt::Default { .. }
             | Stmt::SetView { .. } => stmt.clone(),
+            Stmt::MoveEgo {
+                room,
+                position,
+                span,
+            } => Stmt::MoveEgo {
+                room: *room,
+                position: position.as_ref().map(|(x, y)| {
+                    (
+                        self.coordinate(x, "ego.move_to"),
+                        self.coordinate(y, "ego.move_to"),
+                    )
+                }),
+                span: *span,
+            },
             Stmt::Move {
                 object,
                 to,
@@ -382,6 +396,7 @@ impl Folder {
                 Stmt::Print { .. }
                 | Stmt::Quit { .. }
                 | Stmt::Picture { .. }
+                | Stmt::MoveEgo { .. }
                 | Stmt::Default { .. }
                 | Stmt::Move { .. }
                 | Stmt::SetView { .. } => {}

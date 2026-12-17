@@ -468,6 +468,17 @@ pub enum Stmt {
         /// The whole call.
         span: Span,
     },
+    /// `ego.move_to(ROOM)` or `ego.move_to(ROOM, X, Y)`: moves the player
+    /// to a room, an index into [`Game::rooms`], which may be the current
+    /// one, as a transition, ending the handler and everything else the
+    /// player did in the same moment. Without a position, two integers,
+    /// `ego` keeps its own. Only in `on key`, `on take` and `on drop`.
+    MoveEgo {
+        room: usize,
+        position: Option<(Expr, Expr)>,
+        /// The whole call.
+        span: Span,
+    },
     /// `ego.set_view(VIEW)`: gives `ego` a view, an index into
     /// [`Game::views`], from now on. Outside `on draw`, it is shown at
     /// once, keeping `ego`'s position and, where the view has them, its

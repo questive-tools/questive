@@ -1450,6 +1450,7 @@ fn moves(stmts: &[Stmt], found: &mut impl FnMut(usize, usize)) {
             | Stmt::Picture { .. }
             | Stmt::Default { .. }
             | Stmt::Show { .. }
+            | Stmt::MoveEgo { .. }
             | Stmt::SetView { .. } => {}
         }
     }
@@ -1936,6 +1937,7 @@ fn set_view_calls(stmts: &[Stmt], found: &mut Vec<(usize, Span)>) {
             | Stmt::Declare { .. }
             | Stmt::Show { .. }
             | Stmt::Default { .. }
+            | Stmt::MoveEgo { .. }
             | Stmt::Move { .. } => {}
         }
     }
@@ -1993,6 +1995,15 @@ fn check_shows(
                 check_shows(otherwise, game, views, diagnostics);
             }
             Stmt::Block { body } => check_shows(body, game, views, diagnostics),
+            Stmt::MoveEgo { position, span, .. } => {
+                if let Some((x, y)) = position {
+                    diagnostics.extend(arrival_position(game, views, x, y));
+                }
+                // Until the AGI backend generates it.
+                diagnostics.push(
+                    Diagnostic::error("`ego.move_to` is not supported on AGI yet").with_span(*span),
+                );
+            }
             Stmt::Print { .. }
             | Stmt::Quit { .. }
             | Stmt::Assign { .. }
@@ -2003,6 +2014,93 @@ fn check_shows(
             | Stmt::SetView { .. } => {}
         }
     }
+}
+
+/// Checks the folded position given to `ego.move_to`, `x` and `y`,
+/// against every cel of every loop of every view `ego` can have, as it
+/// keeps its loop and cel from room to room, and the room it arrives in can
+/// change its view. Views that are invalid, which has been reported, are
+/// skipped.
+fn arrival_position(
+    game: &Game,
+    views: &[Option<view::Checked>],
+    x: &Expr,
+    y: &Expr,
+) -> Vec<Diagnostic> {
+    let mut indices: Vec<usize> = game.ego_view.into_iter().collect();
+    for &(view, _) in &game.ego_views {
+        if !indices.contains(&view) {
+            indices.push(view);
+        }
+    }
+    let checked = indices
+        .iter()
+        .filter_map(|&index| Some((index, views[index]?)));
+    // The first view with the widest cel, and the first with the tallest.
+    let widest = checked.clone().fold(
+        None,
+        |found: Option<(usize, view::Largest)>, (index, view)| match found {
+            Some((_, cel)) if cel.pixels >= view.widest.pixels => found,
+            _ => Some((index, view.widest)),
+        },
+    );
+    let tallest = checked.fold(
+        None,
+        |found: Option<(usize, view::Largest)>, (index, view)| match found {
+            Some((_, cel)) if cel.pixels >= view.tallest.pixels => found,
+            _ => Some((index, view.tallest)),
+        },
+    );
+    let (Some((wide_view, wide)), Some((tall_view, tall))) = (widest, tallest) else {
+        return Vec::new();
+    };
+    let value = |expr: &Expr| match expr {
+        Expr::Int { digits, .. } => digits.parse::<u64>().ok(),
+        _ => None,
+    };
+    let cel_note = |view: usize, cel: view::Largest, dimension: &str| {
+        format!(
+            "`ego` keeps its loop and cel when it moves, and may arrive with any view it can \
+             have: cel {} of loop {} of view `{}` is {} pixels {dimension}",
+            cel.cel, cel.lp, game.views[view].name, cel.pixels
+        )
+    };
+    let max_x = SCREEN.0 - u64::from(wide.pixels);
+    let (min_y, max_y) = ((HORIZON + 1).max(u64::from(tall.pixels) - 1), SCREEN.1 - 1);
+    let mut errors = Vec::new();
+    if !value(x).is_some_and(|x| x <= max_x) {
+        errors.push(
+            Diagnostic::error("the column given to `ego.move_to` is out of range for AGI")
+                .with_span(x.span())
+                .with_label(format!("must be from 0 to {max_x}"))
+                .with_note(format!(
+                    "on AGI, it is the column of `ego`'s left edge, and the screen is {} pixels \
+                     wide",
+                    SCREEN.0
+                ))
+                .with_note(cel_note(wide_view, wide, "wide")),
+        );
+    }
+    let row = value(y);
+    if !row.is_some_and(|y| (min_y..=max_y).contains(&y)) {
+        let mut error = Diagnostic::error("the row given to `ego.move_to` is out of range for AGI")
+            .with_span(y.span())
+            .with_label(format!("must be from {min_y} to {max_y}"))
+            .with_note(format!(
+                "on AGI, it is the row of `ego`'s bottom edge, and the screen is {} pixels \
+                     high",
+                SCREEN.1
+            ))
+            .with_note(cel_note(tall_view, tall, "high"));
+        if row.is_some_and(|y| y <= HORIZON) {
+            error = error.with_note(format!(
+                "the interpreter moves `ego` below the horizon, which is at row {HORIZON} when \
+                 a room starts"
+            ));
+        }
+        errors.push(error);
+    }
+    errors
 }
 
 /// The most picture changes that `stmts` can make when they run: the
@@ -2031,6 +2129,7 @@ fn picture_changes(stmts: &[Stmt]) -> usize {
             | Stmt::Show { .. }
             | Stmt::Default { .. }
             | Stmt::Move { .. }
+            | Stmt::MoveEgo { .. }
             | Stmt::SetView { .. } => 0,
         })
         .sum()
@@ -2058,6 +2157,7 @@ fn picture_spans(stmts: &[Stmt], found: &mut Vec<Span>) {
             | Stmt::Show { .. }
             | Stmt::Default { .. }
             | Stmt::Move { .. }
+            | Stmt::MoveEgo { .. }
             | Stmt::SetView { .. } => {}
         }
     }
@@ -2079,6 +2179,7 @@ fn has_show(stmts: &[Stmt]) -> bool {
         | Stmt::Picture { .. }
         | Stmt::Default { .. }
         | Stmt::Move { .. }
+        | Stmt::MoveEgo { .. }
         | Stmt::SetView { .. } => false,
     })
 }
@@ -5046,6 +5147,103 @@ mod tests {
         let object = game.objects[shell];
         assert!(object.drawn);
         assert_eq!((object.x, object.y), (30, 120));
+    }
+
+    #[test]
+    fn ego_arrival_positions() {
+        // `walk` starts with a 1 by 1 cel, then a 10 by 60 one; `wide` is
+        // 12 by 4, and given to `ego` only by an object's `on take`.
+        let mut walk = vec![
+            1, 1, 1, 0, 0, 7, 0, 2, 5, 0, 10, 0, 1, 1, 0, 0x41, 0, 10, 60, 0,
+        ];
+        walk.extend([0x41, 0].repeat(60));
+        assert_eq!(view::validate(&walk), Ok(()));
+        let files = [("walk.agv", walk), ("wide.agv", cel_view(12, 4))];
+        let game = |moves: &str, wide: bool| {
+            format!(
+                "object ego {{ location = r; view = walk; x = 80; y = 140; }}\n\
+                 view walk {{ file = \"walk.agv\"; }} view wide {{ file = \"wide.agv\"; }}\n\
+                 object pearl {{ name = \"a pearl\"; words = \"pearl\"; on take {{ {} }} }}\n\
+                 room r {{ on key(F2) {{ {moves} }} }}",
+                if wide { "ego.set_view(wide);" } else { "" }
+            )
+        };
+        let errors = |text: &str| -> Vec<(String, Option<String>, Vec<String>)> {
+            compile(text, &files)
+                .unwrap_err()
+                .into_iter()
+                .map(|e| {
+                    (
+                        e.message,
+                        e.label,
+                        e.notes.into_iter().map(|n| n.message).collect(),
+                    )
+                })
+                .collect()
+        };
+        let unsupported = || {
+            (
+                "`ego.move_to` is not supported on AGI yet".to_string(),
+                None,
+                Vec::new(),
+            )
+        };
+        // Cel 0 fits at column 155, but cel 1 does not, and nor does it
+        // fit at row 50.
+        assert_eq!(
+            errors(&game("ego.move_to(r, 155, 50);", false)),
+            [
+                (
+                    "the column given to `ego.move_to` is out of range for AGI".to_string(),
+                    Some("must be from 0 to 150".to_string()),
+                    vec![
+                        "on AGI, it is the column of `ego`'s left edge, and the screen is 160 \
+                         pixels wide"
+                            .to_string(),
+                        "`ego` keeps its loop and cel when it moves, and may arrive with any \
+                         view it can have: cel 1 of loop 0 of view `walk` is 10 pixels wide"
+                            .to_string(),
+                    ]
+                ),
+                (
+                    "the row given to `ego.move_to` is out of range for AGI".to_string(),
+                    Some("must be from 59 to 167".to_string()),
+                    vec![
+                        "on AGI, it is the row of `ego`'s bottom edge, and the screen is 168 \
+                         pixels high"
+                            .to_string(),
+                        "`ego` keeps its loop and cel when it moves, and may arrive with any \
+                         view it can have: cel 1 of loop 0 of view `walk` is 60 pixels high"
+                            .to_string(),
+                    ]
+                ),
+                unsupported(),
+            ]
+        );
+        // The limits, which a view given anywhere narrows.
+        assert_eq!(
+            errors(&game("ego.move_to(r, 150, 167);", false)),
+            [unsupported()]
+        );
+        let found = errors(&game("ego.move_to(r, 150, 59);", true));
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].1.as_deref(), Some("must be from 0 to 148"));
+        assert!(found[0].2[1].ends_with("cel 0 of loop 0 of view `wide` is 12 pixels wide"));
+        // Above the horizon, for a short enough `ego`.
+        let text = game("ego.move_to(r, 0, 36);", false).replace("view = walk", "view = wide");
+        let text = text.replace("ego.set_view(wide)", "");
+        let found = errors(&text);
+        assert_eq!(found[0].1.as_deref(), Some("must be from 37 to 167"));
+        assert_eq!(
+            found[0].2[2],
+            "the interpreter moves `ego` below the horizon, which is at row 36 when a room starts"
+        );
+        // A position worked out as the game runs is not supported.
+        let found = errors(&game("var $x = 1; ego.move_to(r, $x, 100);", false));
+        assert_eq!(
+            found[0].0,
+            "the position given to `ego.move_to` must be known when the game is compiled"
+        );
     }
 
     #[test]
