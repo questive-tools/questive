@@ -853,6 +853,8 @@ Chapter 9, compiled from commit `fe6fab2`, was run on the same NuXT, from a 1.44
 
 [Postcards from the island](examples/postcards/README.md), which moves `ego` with `ego.move_to`, was run on the same NuXT from a 1.44 MB floppy image, with the game files identical to those commit `cf02913` compiles, and checked by the maintainer. F2 stepped from the beach to the cove, the cave mouth, the pool and the beach again with the keeper where he stood, F3 took him to the boat, taking the shell in the pool took it and moved him home, and walking into the cave mouth's left edge and pressing F2 put him at the pool's left edge.
 
+The probe for [Shortcut keys on AGI 2](research/agi-shortcut-keys.md), in its three builds, was run on the same NuXT from a 1.44 MB floppy image, with its real keyboard, and checked by the maintainer. In each build, F1 to F10 were counted and F11 and F12 were not, as on 2.936 under DOSBox-X and on ScummVM.
+
 No 286 or other machine has been tested yet.
 
 `cargo test` compares the compiled Hello World with the golden files in `tests/golden/hello`. After an intended change to the output, regenerate them with `UPDATE_GOLDEN=1 cargo test`, and run the result on both interpreters again.

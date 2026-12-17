@@ -39,4 +39,4 @@ A hand-assembled game written for this investigation. [`agi-shortcut-keys/probe.
 - **The room.** Entering it draws an empty picture and prints a message.
 - **Variants.** One build turns the input line on, and shows the counts at the top of the screen. Another runs a cycle every 0.3 seconds instead of every 0.1.
 
-The keys were sent through the X test extension under Xvfb, which repeats a held key like a host keyboard. Still to check on physical hardware, with a real keyboard and its own repeat: that F1 to F10 reach the game, and how a held key is counted. An IBM 83-key keyboard has only F1 to F10.
+The keys were sent through the X test extension under Xvfb, which repeats a held key like a host keyboard. On physical hardware, the NuXT described in [the AGI backend](../agi-backend.md#physical-hardware), with a real keyboard, all three builds counted F1 to F10 and never F11 or F12, as under DOSBox-X and ScummVM. How a held key is counted, with the keyboard's own repeat, is still to check there. An IBM 83-key keyboard has only F1 to F10.
