@@ -1,0 +1,111 @@
+// Postcards from the island: F2 steps through four views of the island,
+// each a room with a picture of its own, and the keeper stays where he
+// stands. F3 takes him back to his boat. It uses the lighthouse keeper's
+// frames and the tutorial's pictures.
+
+object ego {
+    location = beach;
+    view = keeper_view;
+    x = 80;
+    y = 140;
+}
+
+picture beach_picture {
+    file = "../lighthouse-keeper/art/beach.agp";
+}
+
+picture cove_picture {
+    file = "../../tutorial/04-a-world-to-explore/art/cove.agp";
+}
+
+picture cave_mouth_picture {
+    file = "../../tutorial/09-a-light-to-carry/art/cave_mouth.agp";
+}
+
+picture pool_picture {
+    file = "../../tutorial/09-a-light-to-carry/art/underground_pool.agp";
+}
+
+// Four loops: right, left, down and up.
+view keeper_view {
+    directory = "../lighthouse-keeper/art/keeper/";
+}
+
+view shell_view {
+    file = "../../tutorial/09-a-light-to-carry/art/shell.agv";
+}
+
+area island {
+    // From anywhere on the island, F3 takes the keeper back to his boat on
+    // the beach: even from the beach, where it starts the visit again.
+    on key(F3) {
+        ego.move_to(beach, 40, 150);
+    }
+
+    room beach {
+        picture = beach_picture;
+        east = cove;
+
+        on enter {
+            print("F2 shows the next view of the island. F3 takes you back to the boat.");
+        }
+
+        on key(F2) {
+            ego.move_to(cove);
+        }
+    }
+
+    room cove {
+        picture = cove_picture;
+        west = beach;
+
+        on key(F2) {
+            ego.move_to(cave_mouth);
+        }
+    }
+
+    // The caves are an area of their own, which the keeper enters and
+    // leaves.
+    area caves {
+        on enter {
+            print("The air turns cold.");
+        }
+
+        on exit {
+            print("You blink in the daylight.");
+        }
+
+        room cave_mouth {
+            picture = cave_mouth_picture;
+
+            on key(F2) {
+                ego.move_to(underground_pool);
+            }
+        }
+
+        room underground_pool {
+            picture = pool_picture;
+
+            on key(F2) {
+                ego.move_to(beach);
+            }
+        }
+    }
+}
+
+// A shell beside the pool. Holding it to his ear takes the keeper home to
+// the beach, where he arrives standing where he stood in the cave.
+object shell {
+    name = "a seashell";
+    words = "shell", "seashell";
+    location = underground_pool;
+    view = shell_view;
+    x = 110;
+    y = 150;
+
+    on take {
+        default();
+        print("You hold the shell to your ear, and hear the waves on the beach.");
+        ego.move_to(beach);
+    }
+}

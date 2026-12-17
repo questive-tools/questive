@@ -68,6 +68,8 @@ The gull's feather example has no art of its own: it uses the lighthouse keeper'
 
 The keyboard shortcuts example has none either: it uses the lighthouse keeper's frames and beach picture, tutorial chapter 4's cove picture and chapter 5's crab view, where they are.
 
+Nor does the postcards example: it uses the lighthouse keeper's frames and beach picture, tutorial chapter 4's cove picture, and chapter 9's cave mouth and underground pool pictures and shell view, where they are.
+
 The compiled examples are in the `examples` directory of CI's `tutorial-games` artifact.
 
 ## Not distributed
