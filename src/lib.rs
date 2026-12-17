@@ -11,6 +11,7 @@ pub mod ast;
 pub mod check;
 pub mod diagnostic;
 pub mod fold;
+pub mod formatter;
 pub mod game;
 pub mod lexer;
 pub mod load;
