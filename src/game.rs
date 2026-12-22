@@ -492,6 +492,15 @@ pub enum Stmt {
         /// The whole call.
         span: Span,
     },
+    /// `with ego.suspend_control { ... }`: runs `body` at once, with the
+    /// player unable to move `ego`. Never within another in a handler, but
+    /// a handler that runs because of its body, such as an `on exit`, may
+    /// have its own.
+    SuspendControl {
+        body: Vec<Stmt>,
+        /// From `with` to `suspend_control`.
+        span: Span,
+    },
 }
 
 /// One `if CONDITION { ... }` of an `if` chain.
@@ -595,6 +604,37 @@ pub enum Expr {
         /// The whole call.
         span: Span,
     },
+    /// A question about `ego`, such as `ego.x()`, whose answer is never
+    /// known when the game is compiled.
+    Ego {
+        query: EgoQuery,
+        /// The whole call.
+        span: Span,
+    },
+}
+
+/// What an [`Expr::Ego`] asks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EgoQuery {
+    /// `ego.x()`: the column of its left edge, an integer. Before `ego` is
+    /// set up for a room, as in `on draw`, where it is about to be put.
+    X,
+    /// `ego.y()`: the row of its bottom edge, likewise.
+    Y,
+    /// `ego.has_control()`: whether the player can move `ego`.
+    HasControl,
+    /// `ego.is_facing(DIRECTION)`: whether that is the way the player last
+    /// walked `ego`, or `east` if they have not yet.
+    IsFacing(Direction),
+}
+
+impl EgoQuery {
+    pub fn ty(self) -> Type {
+        match self {
+            EgoQuery::X | EgoQuery::Y => Type::Int,
+            EgoQuery::HasControl | EgoQuery::IsFacing(_) => Type::Bool,
+        }
+    }
 }
 
 impl Expr {
@@ -607,7 +647,8 @@ impl Expr {
             | Expr::Var { span, .. }
             | Expr::Not { span, .. }
             | Expr::Binary { span, .. }
-            | Expr::IsIn { span, .. } => *span,
+            | Expr::IsIn { span, .. }
+            | Expr::Ego { span, .. } => *span,
         }
     }
 }

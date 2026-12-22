@@ -145,6 +145,8 @@ pub enum Stmt {
     Binding(Binding),
     /// A standalone block, `{ ... }`.
     Block(Block),
+    /// `with OBJECT.METHOD { ... }`
+    With(With),
 }
 
 /// A standalone block statement: `{ STATEMENT ... }`.
@@ -153,6 +155,17 @@ pub struct Block {
     /// The opening `{`.
     pub open: Span,
     pub body: Vec<Stmt>,
+}
+
+/// A `with` statement: `with OBJECT.METHOD { STATEMENT ... }`. The only one
+/// is `with ego.suspend_control { ... }`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct With {
+    pub receiver: Ident,
+    pub method: Ident,
+    pub body: Vec<Stmt>,
+    /// From `with` to the method's name.
+    pub span: Span,
 }
 
 /// `$NAME OP VALUE;`, where `OP` is `=` or a compound assignment such as

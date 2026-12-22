@@ -100,6 +100,12 @@ pub enum Instr {
     StopCycling(u8),
     /// `start.cycling(oN)`: animates object N's cels again.
     StartCycling(u8),
+    /// `program.control()`: stops the arrow keys from moving `ego`, which
+    /// keeps moving in the direction it has.
+    ProgramControl,
+    /// `player.control()`: lets the arrow keys move `ego`, as `new.room`
+    /// does.
+    PlayerControl,
     /// `ignore.horizon(oN)`: lets object N be above the horizon.
     IgnoreHorizon(u8),
     /// `ignore.objs(oN)`: object N neither collides with other objects nor
@@ -224,6 +230,8 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
             Instr::StopCycling(object) => out.extend([0x46, *object]),
             Instr::StartCycling(object) => out.extend([0x47, *object]),
             Instr::Erase(object) => out.extend([0x24, *object]),
+            Instr::ProgramControl => out.push(0x83),
+            Instr::PlayerControl => out.push(0x84),
             Instr::IgnoreHorizon(object) => out.extend([0x3D, *object]),
             Instr::IgnoreObjs(object) => out.extend([0x43, *object]),
             Instr::SetKey(ascii, scan, controller) => {
