@@ -627,7 +627,12 @@ impl<'a> Scope<'a> {
                 None
             }
             ast::Expr::Method(call) => {
-                super::query(call, &self.objects, diagnostics).map(|expr| (expr, Type::Bool))
+                let expr = super::query(call, &self.objects, diagnostics)?;
+                let ty = match expr {
+                    Expr::Ego { query, .. } => query.ty(),
+                    _ => Type::Bool,
+                };
+                Some((expr, ty))
             }
         }
     }

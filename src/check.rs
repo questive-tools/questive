@@ -21,8 +21,8 @@ use crate::ast::{
 };
 use crate::diagnostic::Diagnostic;
 use crate::game::{
-    self, Area, Branch, Coordinate, Direction, Exit, Frames, Game, Key, KeyHandler, Location,
-    Managed, Object, Palette, Position, Resource, Room, Segment, Stmt, Text, Type, Word,
+    self, Area, Branch, Coordinate, Direction, EgoQuery, Exit, Frames, Game, Key, KeyHandler,
+    Location, Managed, Object, Palette, Position, Resource, Room, Segment, Stmt, Text, Type, Word,
 };
 use crate::source::Span;
 use scope::Scope;
@@ -96,6 +96,8 @@ struct Objects<'a> {
     classes: HashMap<&'a str, Class>,
     /// The rooms by name: each one's index in [`Game::rooms`].
     rooms: HashMap<&'a str, usize>,
+    /// Whether `ego` declares a view, which its own methods need.
+    ego_drawn: bool,
 }
 
 /// What statements need to know about the world's declarations, and about
@@ -123,6 +125,8 @@ struct World<'a> {
     /// The event of the handler the statements are in, such as `"enter"`,
     /// which says whether `ego.move_to` can be used.
     event: &'static str,
+    /// The `with ego.suspend_control` the statements are in, if any.
+    suspended: Option<Span>,
 }
 
 /// Reads resource files and lists directories of frames, given the span of
@@ -663,6 +667,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
         names: names.clone(),
         classes: object_index,
         rooms: tree.room_index.clone(),
+        ego_drawn,
     });
     let mut globals = Vec::new();
     for item in &program.items {
@@ -684,6 +689,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
         drawing: false,
         commanding: false,
         event: "",
+        suspended: None,
     };
     let ego = match ego {
         Some(ego) => check_ego(ego, &names, &mut views, &mut diagnostics),
@@ -2225,6 +2231,7 @@ fn statement<'a>(
             let (body, ok) = block(&inner.body, scope, world, diagnostics);
             ok.then_some(Stmt::Block { body })
         }
+        ast::Stmt::With(with) => with_statement(with, scope, world, diagnostics),
         ast::Stmt::Binding(binding) => {
             let (local, value) = scope.local(binding, diagnostics)?;
             Some(Stmt::Declare { local, value })
@@ -2410,7 +2417,8 @@ fn call_statement(
 /// The methods, for notes about a method that cannot be found.
 const METHODS_NOTE: &str = "the methods are `show`, on unmanaged objects, `move_to`, `remove`, \
                             `is_in` and `is_nowhere`, on managed objects, and `ego.has`, \
-                            `ego.move_to` and `ego.set_view`";
+                            `ego.move_to`, `ego.set_view`, `ego.has_control`, \
+                            `ego.is_facing`, `ego.x` and `ego.y`";
 
 fn unknown_method(call: &MethodCall) -> Diagnostic {
     Diagnostic::error(format!("cannot find method `{}`", call.method.name))
@@ -2719,9 +2727,145 @@ fn ego_move_statement(
     })
 }
 
+/// Reports a use of `ego`, at `span`, that needs it to have a view, unless
+/// `ego` is not declared, which has been reported. `what` is what is used.
+fn ego_not_drawn(what: &str, span: Span, names: &Names, diagnostics: &mut Vec<Diagnostic>) {
+    if names.contains_key("ego") {
+        diagnostics.push(
+            Diagnostic::error(format!("{what} needs `ego` to have a `view`"))
+                .with_span(span)
+                .with_note(
+                    "only an `ego` with a `view` is drawn, so only it has a position and can be \
+                     moved around a room",
+                ),
+        );
+    }
+}
+
+/// Checks a question about `ego`: `ego.x()`, `ego.y()`, `ego.has_control()`
+/// or `ego.is_facing(DIRECTION)`.
+fn ego_query(
+    call: &MethodCall,
+    objects: &Objects,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<game::Expr> {
+    let method = call.method.name.as_str();
+    if call.receiver.name != "ego" {
+        diagnostics.push(
+            Diagnostic::error(format!("`{method}` can only be called on `ego`"))
+                .with_span(call.receiver.span)
+                .with_note("other objects do not have it yet"),
+        );
+        return None;
+    }
+    let query = match method {
+        "x" | "y" | "has_control" => {
+            let what = match method {
+                "x" => "it gives the column of `ego`'s left edge",
+                "y" => "it gives the row of `ego`'s bottom edge",
+                _ => "it tests whether the player can move `ego`",
+            };
+            if !argument_count(call, &[0], what, diagnostics) {
+                return None;
+            }
+            match method {
+                "x" => EgoQuery::X,
+                "y" => EgoQuery::Y,
+                _ => EgoQuery::HasControl,
+            }
+        }
+        _ => {
+            const NOTE: &str = "the directions are `north`, `south`, `east` and `west`";
+            if !argument_count(call, &[1], NOTE, diagnostics) {
+                return None;
+            }
+            // Only direction names are meant here, whatever else has them.
+            let direction = match &call.args[0] {
+                Expr::Name(name) => Direction::ALL.into_iter().find(|d| d.name() == name.name),
+                _ => None,
+            };
+            let Some(direction) = direction else {
+                diagnostics.push(
+                    Diagnostic::error("`ego.is_facing` takes a direction")
+                        .with_span(call.args[0].span())
+                        .with_note(NOTE),
+                );
+                return None;
+            };
+            EgoQuery::IsFacing(direction)
+        }
+    };
+    if !objects.ego_drawn {
+        let what = format!("`ego.{method}`");
+        ego_not_drawn(&what, call.span, &objects.names, diagnostics);
+        return None;
+    }
+    Some(game::Expr::Ego {
+        query,
+        span: call.span,
+    })
+}
+
+/// Checks `with ego.suspend_control { ... }`. Its body is checked even if it
+/// has an error itself.
+fn with_statement<'a>(
+    with: &'a ast::With,
+    scope: &mut Scope<'a>,
+    world: &World,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Stmt> {
+    const USE: &str = "the only `with` statement is `with ego.suspend_control { ... }`";
+    let (receiver, method) = (&with.receiver, &with.method);
+    let errors = diagnostics.len();
+    if method.name != "suspend_control" {
+        diagnostics.push(
+            Diagnostic::error(format!("`with` cannot be used with `{}`", method.name))
+                .with_span(method.span)
+                .with_note(USE),
+        );
+    } else if receiver.name != "ego" {
+        diagnostics.push(
+            Diagnostic::error("`suspend_control` can only be used on `ego`")
+                .with_span(receiver.span)
+                .with_note(USE),
+        );
+    } else if world.drawing {
+        diagnostics.push(
+            Diagnostic::error("`with ego.suspend_control` cannot be used in `on draw`")
+                .with_span(with.span)
+                .with_note(
+                    "`on draw` runs before `ego` is set up for the room; use `on enter` instead",
+                ),
+        );
+    } else if let Some(outer) = world.suspended {
+        diagnostics.push(
+            Diagnostic::error("`with ego.suspend_control` cannot be used inside another")
+                .with_span(with.span)
+                .with_note_at(outer, "control is already suspended here"),
+        );
+    } else if !world.ego_drawn {
+        ego_not_drawn(
+            "`with ego.suspend_control`",
+            with.span,
+            world.names,
+            diagnostics,
+        );
+    }
+    let valid = diagnostics.len() == errors && world.ego_drawn;
+    let world = World {
+        suspended: world.suspended.or(Some(with.span)),
+        ..*world
+    };
+    let (body, ok) = block(&with.body, scope, &world, diagnostics);
+    (ok && valid).then_some(Stmt::SuspendControl {
+        body,
+        span: with.span,
+    })
+}
+
 /// Checks a method call in an expression: `OBJECT.is_in(ROOM)`,
 /// `OBJECT.is_in(ego)`, `OBJECT.is_nowhere()` or `ego.has(OBJECT)`, each a
-/// boolean.
+/// boolean, or a question about `ego` (see [`ego_query`]).
 fn query(
     call: &MethodCall,
     objects: &Objects,
@@ -2729,6 +2873,7 @@ fn query(
 ) -> Option<game::Expr> {
     let method = call.method.name.as_str();
     let (object, location) = match method {
+        "x" | "y" | "has_control" | "is_facing" => return ego_query(call, objects, diagnostics),
         "has" if call.receiver.name == "ego" => {
             if !argument_count(call, &[1], "it is the object to test", diagnostics) {
                 return None;
@@ -2869,20 +3014,24 @@ fn method_statement(
         }
         "move_to" | "remove" => return move_statement(call, scope, diagnostics),
         "set_view" => return set_view_statement(call, world, diagnostics),
-        "is_in" | "is_nowhere" | "has" => {
+        "is_in" | "is_nowhere" | "has" | "has_control" | "is_facing" | "x" | "y" => {
             diagnostics.push(
                 Diagnostic::error(format!(
                     "`{method}` returns a value, so it cannot be a statement"
                 ))
                 .with_span(call.method.span)
-                .with_note(format!(
-                    "use it in a condition, such as `if {} {{ ... }}`",
-                    if method == "has" {
-                        "ego.has(candle)"
-                    } else {
-                        "shell.is_in(beach)"
-                    }
-                )),
+                .with_note(match method {
+                    "x" | "y" => format!("use its value, as in `var $at = ego.{method}();`"),
+                    _ => format!(
+                        "use it in a condition, such as `if {} {{ ... }}`",
+                        match method {
+                            "has" => "ego.has(candle)",
+                            "has_control" => "ego.has_control()",
+                            "is_facing" => "ego.is_facing(west)",
+                            _ => "shell.is_in(beach)",
+                        }
+                    ),
+                }),
             );
             return None;
         }
@@ -4523,7 +4672,7 @@ mod tests {
                     expr(lhs, out);
                     expr(rhs, out);
                 }
-                Expr::Int { .. } | Expr::Bool { .. } | Expr::IsIn { .. } => {}
+                Expr::Int { .. } | Expr::Bool { .. } | Expr::IsIn { .. } | Expr::Ego { .. } => {}
             }
         }
         fn stmts(body: &[Stmt], out: &mut Vec<Var>) {
@@ -4538,7 +4687,7 @@ mod tests {
                         expr(x, out);
                         expr(y, out);
                     }
-                    Stmt::Block { body } => stmts(body, out),
+                    Stmt::Block { body } | Stmt::SuspendControl { body, .. } => stmts(body, out),
                     Stmt::If {
                         branches,
                         otherwise,
@@ -5759,6 +5908,218 @@ mod tests {
             [call(2)]
         );
         assert_eq!(without_spans(&game.rooms[0].on_enter[0]), call(1));
+    }
+
+    /// A game whose `ego` has a view, with `body` in `on EVENT` of its room.
+    fn drawn(event: &str, body: &str) -> String {
+        format!("{PLACES} room t {{ on {event} {{ {body} }} }}")
+    }
+
+    #[test]
+    fn questions_about_ego() {
+        use crate::game::{Direction, EgoQuery, Expr};
+        // A direction is meant even where a room has its name.
+        let text = drawn(
+            "enter",
+            "let $x = ego.x(); let $y = ego.y(); let $c = ego.has_control(); \
+             let $f = ego.is_facing(east);",
+        ) + "room east {}";
+        let game = check_text(&text).unwrap();
+        let room = game.rooms.iter().find(|room| room.name == "t").unwrap();
+        let queries: Vec<EgoQuery> = room
+            .on_enter
+            .iter()
+            .map(|stmt| match stmt {
+                Stmt::Declare {
+                    value: Expr::Ego { query, .. },
+                    ..
+                } => *query,
+                other => panic!("expected a question, found {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            queries,
+            [
+                EgoQuery::X,
+                EgoQuery::Y,
+                EgoQuery::HasControl,
+                EgoQuery::IsFacing(Direction::East)
+            ]
+        );
+        assert_eq!(
+            room.locals.iter().map(|l| l.ty).collect::<Vec<_>>(),
+            [Type::Int, Type::Int, Type::Bool, Type::Bool]
+        );
+        // They can be used in every handler, and in any binding.
+        let uses = "var $a = ego.x(); area z { var $b = ego.y(); on enter { $b = ego.x(); } \
+                    on exit { if ego.has_control() {} } \
+                    room u { var $c = ego.is_facing(north); \
+                    on draw { if ego.x() > 5 && ego.has_control() {} } \
+                    on key(F2) { $c = !ego.is_facing(south); } } }";
+        check_text(&format!("{PLACES}{uses}")).unwrap();
+    }
+
+    #[test]
+    fn question_errors() {
+        let directions = "the directions are `north`, `south`, `east` and `west`";
+        let cases = [
+            (
+                "if crab.has_control() {}",
+                "`has_control` can only be called on `ego`",
+                "crab",
+            ),
+            (
+                "var $x = shell.x();",
+                "`x` can only be called on `ego`",
+                "shell",
+            ),
+            (
+                "var $x = ego.x(1);",
+                "`x` takes 0 arguments but 1 was given",
+                "ego.x(1)",
+            ),
+            (
+                "if ego.is_facing() {}",
+                "`is_facing` takes 1 argument but 0 were given",
+                "ego.is_facing()",
+            ),
+            (
+                "if ego.is_facing(up) {}",
+                "`ego.is_facing` takes a direction",
+                "up",
+            ),
+            (
+                "if ego.is_facing(r) {}",
+                "`ego.is_facing` takes a direction",
+                "r",
+            ),
+            (
+                "if ego.is_facing(\"west\") {}",
+                "`ego.is_facing` takes a direction",
+                "\"west\"",
+            ),
+            (
+                "ego.y();",
+                "`y` returns a value, so it cannot be a statement",
+                "y",
+            ),
+            (
+                "ego.has_control();",
+                "`has_control` returns a value, so it cannot be a statement",
+                "has_control",
+            ),
+        ];
+        for (body, message, at) in cases {
+            let text = drawn("enter", body);
+            let found = explain(&text);
+            assert_eq!((found[0].0.as_str(), found[0].1), (message, at), "{body}");
+            assert_eq!(found.len(), 1, "{body}");
+            if message.contains("is_facing") {
+                assert_eq!(found[0].2, [directions], "{body}");
+            }
+        }
+        // The types are checked, and a value is not known.
+        for body in ["if ego.x() {}", "var $x = ego.has_control() + 1;"] {
+            assert!(check_text(&drawn("enter", body)).is_err(), "{body}");
+        }
+    }
+
+    #[test]
+    fn suspending_control() {
+        let text = drawn(
+            "enter",
+            "with ego.suspend_control { let $a = 1; quit(); } if true { with ego.suspend_control {} }",
+        );
+        let game = check_text(&text).unwrap();
+        let room = game.rooms.iter().find(|room| room.name == "t").unwrap();
+        let [Stmt::SuspendControl { body, span }, Stmt::If { .. }] = &room.on_enter[..] else {
+            panic!("expected `with` and `if`");
+        };
+        assert!(matches!(
+            body[..],
+            [Stmt::Declare { .. }, Stmt::Quit { .. }]
+        ));
+        assert_eq!(&text[span.start..span.end], "with ego.suspend_control");
+        // Its bindings are its own.
+        let outside = drawn("enter", "with ego.suspend_control { var $a = 1; } $a = 2;");
+        assert_eq!(explain(&outside).len(), 1);
+    }
+
+    #[test]
+    fn suspending_control_errors() {
+        let only = "the only `with` statement is `with ego.suspend_control { ... }`";
+        let with = "with ego.suspend_control";
+        let nested = "`with ego.suspend_control` cannot be used inside another";
+        let cases = [
+            (
+                "enter",
+                "with ego.play {}",
+                "`with` cannot be used with `play`",
+                "play",
+                only,
+            ),
+            (
+                "enter",
+                "with crab.suspend_control {}",
+                "`suspend_control` can only be used on `ego`",
+                "crab",
+                only,
+            ),
+            (
+                "draw",
+                "with ego.suspend_control {}",
+                "`with ego.suspend_control` cannot be used in `on draw`",
+                with,
+                "`on draw` runs before `ego` is set up for the room; use `on enter` instead",
+            ),
+            (
+                "enter",
+                "with ego.suspend_control { if true { with ego.suspend_control {} } }",
+                nested,
+                with,
+                "control is already suspended here",
+            ),
+        ];
+        for (event, body, message, at, note) in cases {
+            let text = drawn(event, body);
+            assert_eq!(
+                explain(&text),
+                [(message.to_string(), at, vec![note.to_string()])],
+                "{body}"
+            );
+        }
+        // The nested one is reported, and points at the outer one.
+        let text = drawn(
+            "enter",
+            "with ego.suspend_control { with ego.suspend_control {} }",
+        );
+        let error = check_text(&text).unwrap_err().remove(0);
+        let first = text.find("with ego").unwrap();
+        assert_eq!(error.span.unwrap().start, text.rfind("with ego").unwrap());
+        assert_eq!(error.notes[0].span.unwrap().start, first);
+        // Errors in the body are reported too.
+        let text = drawn("enter", "with ego.play { $nothing = 1; }");
+        assert_eq!(explain(&text).len(), 2);
+    }
+
+    #[test]
+    fn ego_must_be_drawn_to_be_controlled() {
+        for (body, what) in [
+            ("with ego.suspend_control {}", "`with ego.suspend_control`"),
+            ("if ego.has_control() {}", "`ego.has_control`"),
+            ("if ego.is_facing(west) {}", "`ego.is_facing`"),
+            ("var $x = ego.x();", "`ego.x`"),
+        ] {
+            let text = game("", &format!("on enter {{ {body} }}"));
+            let found = explain(&text);
+            assert_eq!(found.len(), 1, "{body}");
+            assert_eq!(found[0].0, format!("{what} needs `ego` to have a `view`"));
+        }
+        // Without an `ego`, only that is reported.
+        let text = "room r { on enter { with ego.suspend_control { var $x = ego.x(); } } }";
+        let errors = check_text(text).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].message, "no `ego` object is declared");
     }
 
     #[test]

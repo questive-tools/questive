@@ -312,6 +312,43 @@ The interpreter does the rest (`SetView` and `SetCel` in Sierra's `VIEW.C`). It 
 
 [The gull's feather](examples/the-gulls-feather/README.md) is a runnable example.
 
+### Suspending control, position and facing
+
+`with ego.suspend_control { ... }` (see [Scripted reactions](DESIGN.md#scripted-reactions)) sets `f205`, takes control and stops `ego`, runs its statements, and gives control back:
+
+```text
+set(f205);
+program.control();
+assignn(v6, 0);
+(the block's statements)
+reset(f205);
+player.control();
+```
+
+`ego.has_control()` is `!isset(f205)`. `program.control` only stops the arrow keys from changing `v6`, so other objects go on moving and cycling, and shortcuts and typed commands still work. In a game that uses either, logic 0 runs this before the room's logic:
+
+```text
+if (isset(f5)) {                   // a new room: new.room has given
+    reset(f205);                   // the player control
+}
+if (isset(f205)) {
+    program.control();
+    assignn(v6, 0);
+}
+```
+
+- The second test matters only once a hold can outlast its block, which needs scripted walks and plays (#179, #180). Then a restore cannot let an arrow key move `ego`.
+- A block can end in a room change: `ego.move_to` in it runs `new.room`, and its last two instructions never run. So the hold is cleared in the new room, and before the second test, which would otherwise take control from the player for good.
+- The `on exit` handlers such a move runs may have blocks of their own, which must not end the outer hold. In a room's logic `qvc` knows this, and generates only their statements. For a move in an object's `on take` or `on drop`, which reaches the room's logic through `v209`, it does not, so there the block records first whether `f205` was set, and ends the hold only if it was not.
+
+`ego.x()` and `ego.y()` use `get.posn`. In `on draw` and areas' initializers, `new.room` has already moved an `ego` that walked in to the edge it enters at, so `get.posn` is right for that too, but a starting position and one given to `ego.move_to` are set later, so the code also tests `f201` in the starting room, and `f203` in a game that reserves it. Global initializers use the starting position itself.
+
+`ego.is_facing(DIRECTION)` tests `v210`, which holds 1, 3, 5 or 7 for `north`, `east`, `south` or `west`, as `v6` does. It is set to 3 when a game starts, as loop 0 faces right, and in a game that asks, logic 0 updates it from `v6` just before the room's logic, after the code above: 1 and 5 as they are, 2 to 4 as 3, and 6 to 8 as 7, as the interpreter chooses among four loops.
+
+`f205` is reserved only in a game that uses `with ego.suspend_control` or `ego.has_control()`, and `v210` only in one that uses `ego.is_facing`.
+
+**Checked** on interpreter 2.936 in DOSBox-X and on ScummVM 2026.1.0, with a game that shows these values: a block stopped a walking `ego` and `ego` stayed where it was until steered again, also when an arrow key was held down from before the block; `has_control()` was false in a block and true after it, in a shortcut and in `on take`, and after a move to another room from a block; the player could then steer `ego`; `is_facing` followed walks in the four directions and one diagonal; the positions in `on draw` were right after a move with a position and after walking through an exit; and another object went on cycling. Saving, restoring and restarting were checked only in the compiler's tests.
+
 ## Objects
 
 An unmanaged object (see [Decorative animated objects](DESIGN.md#decorative-animated-objects)) is an animated object of its own, and so is a managed object with a `view` (see [Placed objects](#placed-objects)). They are numbered together from 1, after `ego`, in the order of their first declarations. The generated `OBJECT` file gives the interpreter 16 animated objects, so a 16th such object is an error. A managed object without a view takes no number, and a game without managed views numbers its unmanaged objects as before M8. Each view used by `ego` or another object is numbered from 0 in declaration order.
@@ -433,7 +470,7 @@ Integers are the interpreter's unsigned 8-bit values, 0 to 255. Every compile-ti
 
 ## Bindings
 
-Integer bindings are variables and boolean bindings are flags (see `src/agi/code.rs`). They are allocated in declaration order from v32 to v199 and v206 to v255, and f32 to f199 and f203 to f255. That leaves out what the interpreter uses (v0 to v26 and f0 to f16, with a margin up to 31) and the backend's own bookkeeping (v200 to v205 and f200 to f202, v206 in a game that changes `ego`'s view, see [Changing ego's view](#changing-egos-view), v207, v208 and f203 in a game that moves `ego` to a position, and v209 in a game whose objects' handlers move `ego`, see [Moving ego to a room](#moving-ego-to-a-room)). The positions of managed objects with views come first, two variables for each (see [Placed objects](#placed-objects)), then the global bindings, then every area's bindings, each area's after the last, in declaration order, except those of an area with no rooms, which is never entered. Area bindings keep their slots for the whole game. So every area's bindings count against the slots, together, even those of areas whose lifetimes never overlap, such as sibling areas, or areas in different parts of the game: the language gives them separate lifetimes, but the current allocator does not use that. Letting areas that are never active at the same time share slots is an optimization left for later. Only one room's bindings are live at a time, so every room's bindings start where the areas' end. A binding declared in a handler or a block, including an area's handler, takes the next free slot when its declaration's code is generated, after the room's bindings and the locals still live, or, in an object's handler, after the bindings of the room with the most (see [Object handlers](#object-handlers)), and gives it back at the end of its block, so sibling blocks reuse the same slots. A shadowed binding keeps its slot. Temporaries are allocated after the live locals. Saving and restoring cannot observe a local: a handler runs within one interpreter cycle, the save and restore keys are only handled between cycles, and each declaration initializes its binding every time it runs. A `let` binding with a known value has no storage: its uses are replaced by its value. A `let` whose value is worked out at run time, from a `var`, has storage like a `var`, which is set when it is initialized and never assigned again. If the slots run out, the first binding or expression that does not fit is an error.
+Integer bindings are variables and boolean bindings are flags (see `src/agi/code.rs`). They are allocated in declaration order from v32 to v199 and v206 to v255, and f32 to f199 and f203 to f255. That leaves out what the interpreter uses (v0 to v26 and f0 to f16, with a margin up to 31) and the backend's own bookkeeping (v200 to v205 and f200 to f202, v206 in a game that changes `ego`'s view, see [Changing ego's view](#changing-egos-view), v210 and f205 in games that ask about `ego`'s facing or suspend control, see [Suspending control, position and facing](#suspending-control-position-and-facing), v207, v208 and f203 in a game that moves `ego` to a position, and v209 in a game whose objects' handlers move `ego`, see [Moving ego to a room](#moving-ego-to-a-room)). The positions of managed objects with views come first, two variables for each (see [Placed objects](#placed-objects)), then the global bindings, then every area's bindings, each area's after the last, in declaration order, except those of an area with no rooms, which is never entered. Area bindings keep their slots for the whole game. So every area's bindings count against the slots, together, even those of areas whose lifetimes never overlap, such as sibling areas, or areas in different parts of the game: the language gives them separate lifetimes, but the current allocator does not use that. Letting areas that are never active at the same time share slots is an optimization left for later. Only one room's bindings are live at a time, so every room's bindings start where the areas' end. A binding declared in a handler or a block, including an area's handler, takes the next free slot when its declaration's code is generated, after the room's bindings and the locals still live, or, in an object's handler, after the bindings of the room with the most (see [Object handlers](#object-handlers)), and gives it back at the end of its block, so sibling blocks reuse the same slots. A shadowed binding keeps its slot. Temporaries are allocated after the live locals. Saving and restoring cannot observe a local: a handler runs within one interpreter cycle, the save and restore keys are only handled between cycles, and each declaration initializes its binding every time it runs. A `let` binding with a known value has no storage: its uses are replaced by its value. A `let` whose value is worked out at run time, from a `var`, has storage like a `var`, which is set when it is initialized and never assigned again. If the slots run out, the first binding or expression that does not fit is an error.
 
 Global bindings are initialized in logic 0, in the first cycle of a new game, before `new.room`. A restart clears the flags, including f200, so they are initialized again. A room's bindings are initialized when the new room flag is set, which includes entering the room from itself, after its picture and `ego` are shown and its newly entered areas' bindings are initialized and their `on enter` handlers have run, and before its own `on enter` runs (see [Areas](#areas)).
 

@@ -12,11 +12,12 @@
 //! binding    = ( "var" | "let" ) VAR "=" expr ";"
 //! handler    = "on" IDENT block
 //! block      = "{" stmt* "}"
-//! stmt       = call | method | assign | property | if | binding | block
+//! stmt       = call | method | assign | property | if | with | binding | block
 //! call       = IDENT "(" [ expr ( "," expr )* ] ")" ";"
 //! method     = IDENT "." IDENT "(" [ expr ( "," expr )* ] ")" ";"
 //! assign     = VAR ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expr ";"
 //! if         = "if" expr block [ "else" ( if | block ) ]
+//! with       = "with" IDENT "." IDENT block
 //! expr       = and ( "||" and )*
 //! and        = equality ( "&&" equality )*
 //! equality   = comparison ( ( "==" | "!=" ) comparison )*
@@ -28,8 +29,9 @@
 //!            | IDENT "." IDENT "(" [ expr ( "," expr )* ] ")"
 //! ```
 //!
-//! Keywords are identifiers recognized by position, except `true` and
-//! `false`, which are reserved and never names. Binary operators
+//! Keywords are identifiers recognized by position, except `true`, `false`
+//! and `with`, which are reserved and never names. The only `with`
+//! statement is `with ego.suspend_control`, which is checked later. Binary operators
 //! associate to the left. Parsing stops at the first syntax error.
 //!
 //! To keep the parser's recursion and the tree shallow, areas, blocks,
@@ -39,7 +41,7 @@
 use crate::ast::{
     AreaDecl, Assign, BinaryOp, Binding, Block, Branch, Call, Expr, Handler, HandlerArgs, Ident,
     If, Item, MethodCall, Modifier, ObjectDecl, Program, Property, ResourceDecl, RoomDecl, Stmt,
-    Use,
+    Use, With,
 };
 use crate::diagnostic::Diagnostic;
 use crate::lexer::{self, Token, TokenKind};
@@ -94,7 +96,10 @@ const MAX_OPERATORS: usize = 256;
 const UNSUPPORTED_DECLARATIONS: &[&str] = &["class", "verb"];
 
 /// Words that are never names. Other keywords are recognized by position.
-const RESERVED: &[&str] = &["false", "true"];
+const RESERVED: &[&str] = &["false", "true", "with"];
+
+/// The method `with` takes, which is not reserved.
+const SUSPEND_CONTROL: &str = "suspend_control";
 
 /// An error for `use` inside an area or a room.
 fn nested_use(span: Span) -> Diagnostic {
@@ -236,7 +241,7 @@ impl<'a> Parser<'a> {
         self.nesting -= 1;
     }
 
-    /// A name. `true` and `false` are reserved, so they are never names.
+    /// A name, which is never a reserved word.
     fn ident(&mut self, expected: &str) -> Result<Ident, Diagnostic> {
         let token = self.expect(TokenKind::Ident, expected)?;
         let word = self.text(token);
@@ -245,7 +250,11 @@ impl<'a> Parser<'a> {
                 "`{word}` is reserved and cannot be used as a name"
             ))
             .with_span(token.span)
-            .with_note("`true` and `false` are the boolean values"));
+            .with_note(if word == "with" {
+                "`with ego.suspend_control { ... }` is a statement"
+            } else {
+                "`true` and `false` are the boolean values"
+            }));
         }
         Ok(Ident {
             name: self.text(token).to_string(),
@@ -579,6 +588,10 @@ impl<'a> Parser<'a> {
                         .with_note("`else` must follow the closing `}` of an `if`"));
                 }
                 "var" | "let" => return Ok(Stmt::Binding(self.binding()?)),
+                // Followed by anything else, it is a misused name.
+                "with" if self.tokens[self.pos + 1].kind == TokenKind::Ident => {
+                    return Ok(Stmt::With(self.with_stmt()?));
+                }
                 _ => {}
             }
         }
@@ -599,7 +612,7 @@ impl<'a> Parser<'a> {
         }
         if next.kind == TokenKind::Dot {
             self.bump();
-            let method = self.ident("a method name")?;
+            let method = self.method()?;
             let (args, close) = self.args()?;
             return Ok(Stmt::Method(MethodCall {
                 span: Span::new(name.span.start, close.end),
@@ -614,6 +627,45 @@ impl<'a> Parser<'a> {
             callee: name,
             args,
         }))
+    }
+
+    /// The name of a method being called.
+    fn method(&mut self) -> Result<Ident, Diagnostic> {
+        let method = self.ident("a method name")?;
+        if method.name == SUSPEND_CONTROL {
+            return Err(Diagnostic::error(format!(
+                "`{SUSPEND_CONTROL}` can only be used in a `with` statement"
+            ))
+            .with_span(method.span)
+            .with_note(
+                "write `with ego.suspend_control { ... }`, which gives control back to the \
+                 player by itself",
+            ));
+        }
+        Ok(method)
+    }
+
+    /// `with OBJECT.METHOD { ... }`
+    fn with_stmt(&mut self) -> Result<With, Diagnostic> {
+        let keyword = self.bump();
+        let receiver = self.ident("a name")?;
+        self.expect(TokenKind::Dot, "`.`")?;
+        let method = self.ident("a method name")?;
+        if self.peek().kind == TokenKind::LParen {
+            return Err(Diagnostic::error(
+                "a `with` statement has no parentheses after the method",
+            )
+            .with_span(self.peek().span)
+            .with_note("write `with ego.suspend_control { ... }`"));
+        }
+        let span = keyword.span.to(method.span);
+        let body = self.block()?;
+        Ok(With {
+            receiver,
+            method,
+            body,
+            span,
+        })
     }
 
     fn assign(&mut self) -> Result<Assign, Diagnostic> {
@@ -779,7 +831,7 @@ impl<'a> Parser<'a> {
                     span: token.span,
                 })
             }
-            TokenKind::Ident if RESERVED.contains(&self.text(token)) => {
+            TokenKind::Ident if matches!(self.text(token), "true" | "false") => {
                 self.bump();
                 Ok(Expr::Bool {
                     value: self.text(token) == "true",
@@ -792,7 +844,7 @@ impl<'a> Parser<'a> {
                     return Ok(Expr::Name(name));
                 }
                 self.bump();
-                let method = self.ident("a method name")?;
+                let method = self.method()?;
                 let open = self.peek().span;
                 self.enter(open)?;
                 let (args, close) = self.arg_list(false)?;
@@ -1676,6 +1728,16 @@ mod tests {
             ("object o { false = 1; }", "false", 11),
             ("room r { on true {} }", "true", 12),
             ("room r { on enter { false(); } }", "false", 20),
+            ("room with {}", "with", 5),
+            ("object with {}", "with", 7),
+            ("view with {}", "with", 5),
+            ("room r { with = 1; }", "with", 9),
+            ("room r { on with {} }", "with", 12),
+            ("room r { on enter { with(); } }", "with", 20),
+            ("room r { on enter { with.show(1, 2); } }", "with", 20),
+            ("room r { on enter { with = 1; } }", "with", 20),
+            ("room r { on enter { if with {} } }", "with", 23),
+            ("room r { on enter { shell.move_to(with); } }", "with", 34),
         ];
         for (text, word, start) in cases {
             let error = parse_text(text).unwrap_err();
@@ -1689,14 +1751,16 @@ mod tests {
                 Some(Span::new(start, start + word.len())),
                 "{text}"
             );
-            assert_eq!(
-                error.notes[0].message,
-                "`true` and `false` are the boolean values"
-            );
+            let note = match word {
+                "with" => "`with ego.suspend_control { ... }` is a statement",
+                _ => "`true` and `false` are the boolean values",
+            };
+            assert_eq!(error.notes[0].message, note);
         }
 
         // With the sigil, they are ordinary variable names.
-        let text = "var $true = false; room r { let $false = true; on enter { $true = $false; } }";
+        let text = "var $true = false; room r { let $false = true; let $with = 1; \
+                    on enter { $true = $false; print(\"$with\"); } }";
         let program = parse_text(text).unwrap();
         let Item::Binding(binding) = &program.items[0] else {
             panic!("expected a binding");
@@ -1709,6 +1773,50 @@ mod tests {
                 span: Span::new(12, 17)
             }
         );
+    }
+
+    #[test]
+    fn with_statements() {
+        let text = "room r { on enter { with ego.suspend_control { quit(); let $with = 1; } \
+                    with a.b {} } }";
+        let program = parse_text(text).unwrap();
+        let Item::Room(room) = &program.items[0] else {
+            panic!("expected a room");
+        };
+        let [Stmt::With(first), Stmt::With(second)] = &room.handlers[0].body[..] else {
+            panic!("expected two `with` statements");
+        };
+        assert_eq!(first.receiver, ident("ego", 25));
+        assert_eq!(first.method, ident("suspend_control", 29));
+        assert_eq!(first.span, Span::new(20, 44));
+        assert!(matches!(first.body[..], [Stmt::Call(_), Stmt::Binding(_)]));
+        // Which methods can be used is checked later.
+        assert_eq!(second.method.name, "b");
+        assert!(second.body.is_empty());
+    }
+
+    #[test]
+    fn with_errors() {
+        let only = "`suspend_control` can only be used in a `with` statement";
+        let cases = [
+            ("ego.suspend_control();", only, "suspend_control"),
+            ("ego.suspend_control;", only, "suspend_control"),
+            ("if ego.suspend_control() {}", only, "suspend_control"),
+            (
+                "with ego.suspend_control() {}",
+                "a `with` statement has no parentheses after the method",
+                "(",
+            ),
+            ("with ego {}", "expected `.`, found `{`", "{"),
+            ("with ego.suspend_control;", "expected `{`, found `;`", ";"),
+        ];
+        for (body, message, at) in cases {
+            let text = format!("room r {{ on enter {{ {body} }} }}");
+            let (found, span) = error_at(&text);
+            assert_eq!((found.as_str(), span), (message, at), "{body}");
+        }
+        // `suspend_control` is not reserved.
+        parse_text("room suspend_control { on enter { suspend_control = 1; } }").unwrap();
     }
 
     #[test]

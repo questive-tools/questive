@@ -351,6 +351,10 @@ impl Folder {
             Stmt::Block { body } => Stmt::Block {
                 body: self.stmts(body),
             },
+            Stmt::SuspendControl { body, span } => Stmt::SuspendControl {
+                body: self.stmts(body),
+                span: *span,
+            },
             Stmt::Show { object, x, y, span } => Stmt::Show {
                 object: *object,
                 x: self.coordinate(x, "show"),
@@ -384,7 +388,7 @@ impl Folder {
                     self.draw_uses(otherwise);
                 }
                 Stmt::Declare { value, .. } => self.draw_expr_uses(value),
-                Stmt::Block { body } => self.draw_uses(body),
+                Stmt::Block { body } | Stmt::SuspendControl { body, .. } => self.draw_uses(body),
                 Stmt::Show { x, y, .. }
                 | Stmt::Move {
                     position: Some((x, y)),
@@ -412,7 +416,7 @@ impl Folder {
                 self.draw_expr_uses(lhs);
                 self.draw_expr_uses(rhs);
             }
-            Expr::Int { .. } | Expr::Bool { .. } | Expr::IsIn { .. } => {}
+            Expr::Int { .. } | Expr::Bool { .. } | Expr::IsIn { .. } | Expr::Ego { .. } => {}
         }
     }
 
@@ -477,8 +481,9 @@ impl Folder {
                 }
                 expr.clone()
             }
-            // Where an object is is never known when the game is compiled.
-            Expr::Bool { .. } | Expr::IsIn { .. } => expr.clone(),
+            // Where an object is is never known when the game is compiled,
+            // and neither is anything about `ego`.
+            Expr::Bool { .. } | Expr::IsIn { .. } | Expr::Ego { .. } => expr.clone(),
             Expr::Var { var, span } => {
                 let known = match var {
                     Var::Global(index) => self.globals[*index],
@@ -575,7 +580,11 @@ impl Limits {
                 .filter(|&value| value <= self.max)
                 .map(|value| Value::Int(value.into())),
             Expr::Bool { value, .. } => Some(Value::Bool(*value)),
-            Expr::Var { .. } | Expr::Not { .. } | Expr::Binary { .. } | Expr::IsIn { .. } => None,
+            Expr::Var { .. }
+            | Expr::Not { .. }
+            | Expr::Binary { .. }
+            | Expr::IsIn { .. }
+            | Expr::Ego { .. } => None,
         }
     }
 }

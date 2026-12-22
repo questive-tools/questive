@@ -47,6 +47,7 @@ pub struct Saved {
     items: Vec<u8>,
     objects: [Object; OBJECTS],
     input: bool,
+    control: bool,
 }
 
 /// The animated objects a Questive game has.
@@ -138,6 +139,9 @@ pub struct Machine {
     words: Vec<(String, u16)>,
     /// Whether `accept.input` has turned input on.
     pub input: bool,
+    /// Whether the player can steer `ego`: `player.control` and
+    /// `program.control`.
+    pub control: bool,
     /// The groups of the words of the line typed in this cycle, without the
     /// ignored words, for `said()`.
     said: Vec<u16>,
@@ -189,6 +193,7 @@ impl Machine {
             blocked: false,
             words: Vec::new(),
             input: false,
+            control: true,
             said: Vec::new(),
             controllers: [false; 256],
         }
@@ -353,6 +358,14 @@ impl Machine {
         self.settle();
     }
 
+    /// Steers `ego` with an arrow key, in direction `dir`, before the next
+    /// cycle. Without the player's control, this does nothing.
+    pub fn steer(&mut self, dir: u8) {
+        if self.control {
+            self.vars[EGO_DIR] = dir;
+        }
+    }
+
     pub fn room(&self) -> u8 {
         self.vars[0]
     }
@@ -366,6 +379,7 @@ impl Machine {
             items: self.items.clone(),
             objects: self.objects,
             input: self.input,
+            control: self.control,
         }
     }
 
@@ -381,6 +395,7 @@ impl Machine {
         self.items = saved.items.clone();
         self.objects = saved.objects;
         self.input = saved.input;
+        self.control = saved.control;
         for entry in &self.script {
             if let Entry::DrawPic(picture) = entry {
                 self.events.push(Event::Picture(*picture));
@@ -525,6 +540,7 @@ impl Machine {
                         _ => {}
                     }
                     self.vars[EGO_EDGE] = 0;
+                    self.control = true;
                     self.flags[NEW_ROOM] = true;
                     self.script.clear();
                     // `NewRoom` takes every object off the screen.
@@ -655,6 +671,10 @@ impl Machine {
                     2
                 }
                 0x3D | 0x43 => 2,
+                0x83 | 0x84 => {
+                    self.control = op == 0x84;
+                    1
+                }
                 0x7D | 0x7E | 0x80 => 1,
                 0x2F => {
                     self.object(arg(0)).cel = arg(1);

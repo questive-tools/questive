@@ -791,6 +791,26 @@ mod tests {
     }
 
     #[test]
+    fn with_statements() {
+        assert_eq!(
+            fmt(
+                "room r{on enter{with   ego . suspend_control{quit();}with ego.suspend_control\n{ }}}"
+            ),
+            "room r {\n    on enter {\n        with ego.suspend_control {\n            \
+             quit();\n        }\n        with ego.suspend_control {}\n    }\n}\n"
+        );
+        // With the sigil, `with` is an ordinary variable name; without it,
+        // it is reserved.
+        assert_eq!(fmt("var $with=1;"), "var $with = 1;\n");
+        let (formatted, report) = format_source_100("t.qv", b"room with {}");
+        assert_eq!(formatted, None);
+        assert_eq!(
+            report.diagnostics[0].message,
+            "`with` is reserved and cannot be used as a name"
+        );
+    }
+
+    #[test]
     fn argument_lists_are_wrapped() {
         let source = in_handler("ego.move_to(underground_pool, 110, 150);\n");
         assert_eq!(

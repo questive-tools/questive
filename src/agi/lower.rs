@@ -134,7 +134,7 @@ use super::logic::{self, Cond, Instr};
 use super::{v2, view};
 
 /// Set by the interpreter during the first cycle after `new.room`.
-const NEW_ROOM_FLAG: u8 = 5;
+pub(super) const NEW_ROOM_FLAG: u8 = 5;
 /// The current room number, set by `new.room`.
 const ROOM_VAR: u8 = 0;
 /// The room number before the last `new.room`, which sets it: 0 when the
@@ -155,7 +155,7 @@ const RESTART_FLAG: u8 = 6;
 const STARTED_FLAG: u8 = 200;
 /// Set at the start of a game, until `ego` has been moved to its starting
 /// position.
-const PLACE_EGO_FLAG: u8 = 201;
+pub(super) const PLACE_EGO_FLAG: u8 = 201;
 /// The direction `ego` is moving in, set by the interpreter from the
 /// arrow keys: 0 when it is not moving.
 pub(super) const EGO_DIR_VAR: u8 = 6;
@@ -809,6 +809,18 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     if let (true, Some((view, _, _))) = (ego_given, ego) {
         new_game.push(Instr::AssignN(EGO_VIEW_VAR, view));
     }
+    let uses = code::EgoUses::new(game);
+    if uses.facing {
+        // `ego` starts with loop 0, which faces right.
+        let east = code::direction(Direction::East);
+        new_game.push(Instr::AssignN(code::FACING_VAR, east));
+    }
+    let arrival = |room: Option<usize>| code::Arrival {
+        // Without a valid position, no code is output.
+        start: ego.map_or((0, 0), |(_, x, y)| (x, y)),
+        starts: room == Some(game.start_room),
+        placed: places_ego,
+    };
     // Every object's declared position, which restarting also restores.
     for (object, placed) in game.managed.iter().zip(&animated.placed) {
         // A position out of range has been reported.
@@ -822,6 +834,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     let mut main_messages = Messages::default();
     Code::new(&storage, None, &mut main_messages, &mut diagnostics)
         .with_rooms(&room_numbers)
+        .with_arrival(arrival(None))
         .initialize(&folded.globals, &mut new_game);
     new_game.push(Instr::NewRoom(start));
     let mut main = vec![Instr::If(
@@ -837,6 +850,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             vec![Instr::Status],
         ));
     }
+    main.extend(uses.each_cycle());
     main.push(Instr::CallV(ROOM_VAR));
     if ego.is_some() {
         main.extend(standing());
@@ -1026,6 +1040,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                 .with_walks(&walks_by_view, walks.given)
                 .with_rooms(&room_numbers)
                 .with_animated(&animated)
+                .with_arrival(arrival(Some(index)))
                 .with_world(game, &folded);
             // Each area the room is in is newly entered unless the previous
             // room was in it too. Every newly entered area initializes its
@@ -1083,7 +1098,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             for &target in &commanded {
                 let number = room_numbers[target];
                 let mut body = vec![Instr::AssignN(DESTINATION_VAR, 0)];
-                code.leave(target, &mut body);
+                code.leave_for_command(target, &mut body);
                 body.extend([Instr::AssignN(EGO_EDGE_VAR, 0), Instr::NewRoom(number)]);
                 commanded_moves.push(Instr::If(Cond::EqualN(DESTINATION_VAR, number), body));
             }
@@ -1619,7 +1634,7 @@ fn moves(stmts: &[Stmt], found: &mut impl FnMut(usize, usize)) {
                 }
                 moves(otherwise, found);
             }
-            Stmt::Block { body } => moves(body, found),
+            Stmt::Block { body } | Stmt::SuspendControl { body, .. } => moves(body, found),
             Stmt::Move { .. }
             | Stmt::Print { .. }
             | Stmt::Quit { .. }
@@ -2107,7 +2122,7 @@ fn set_view_calls(stmts: &[Stmt], found: &mut Vec<(usize, Span)>) {
                 }
                 set_view_calls(otherwise, found);
             }
-            Stmt::Block { body } => set_view_calls(body, found),
+            Stmt::Block { body } | Stmt::SuspendControl { body, .. } => set_view_calls(body, found),
             Stmt::Print { .. }
             | Stmt::Quit { .. }
             | Stmt::Picture { .. }
@@ -2172,7 +2187,9 @@ fn check_shows(
                 }
                 check_shows(otherwise, game, views, diagnostics);
             }
-            Stmt::Block { body } => check_shows(body, game, views, diagnostics),
+            Stmt::Block { body } | Stmt::SuspendControl { body, .. } => {
+                check_shows(body, game, views, diagnostics)
+            }
             Stmt::MoveEgo {
                 position: Some((x, y)),
                 ..
@@ -2295,7 +2312,7 @@ fn picture_changes(stmts: &[Stmt]) -> usize {
                 .chain([picture_changes(otherwise)])
                 .max()
                 .unwrap_or(0),
-            Stmt::Block { body } => picture_changes(body),
+            Stmt::Block { body } | Stmt::SuspendControl { body, .. } => picture_changes(body),
             Stmt::Print { .. }
             | Stmt::Quit { .. }
             | Stmt::Assign { .. }
@@ -2323,7 +2340,7 @@ fn picture_spans(stmts: &[Stmt], found: &mut Vec<Span>) {
                 }
                 picture_spans(otherwise, found);
             }
-            Stmt::Block { body } => picture_spans(body, found),
+            Stmt::Block { body } | Stmt::SuspendControl { body, .. } => picture_spans(body, found),
             Stmt::Print { .. }
             | Stmt::Quit { .. }
             | Stmt::Assign { .. }
@@ -2345,7 +2362,7 @@ fn has_show(stmts: &[Stmt]) -> bool {
             branches,
             otherwise,
         } => branches.iter().any(|branch| has_show(&branch.body)) || has_show(otherwise),
-        Stmt::Block { body } => has_show(body),
+        Stmt::Block { body } | Stmt::SuspendControl { body, .. } => has_show(body),
         Stmt::Print { .. }
         | Stmt::Quit { .. }
         | Stmt::Assign { .. }
@@ -4488,6 +4505,368 @@ mod tests {
         assert_eq!(view(&game), (3, Some(2)));
         game.walk(4);
         assert_eq!(view(&game), (2, Some(1)));
+    }
+
+    /// The start of a game whose `ego` has a view and can be steered, with
+    /// `rooms` after it.
+    fn controlled(rooms: &str) -> String {
+        format!(
+            "object ego {{ location = r; view = v; x = 80; y = 140; }}\n\
+             view v {{ file = \"v.agv\"; }}\n\
+             object shell {{ name = \"a shell\"; words = \"shell\"; location = ego; \
+             on drop {{ DROP }} }}\n{rooms}"
+        )
+    }
+
+    /// Compiles [`controlled`]`(rooms)`, dropping the shell with `drop`,
+    /// and lets it settle in its first room.
+    fn play(rooms: &str, drop: &str) -> super::super::sim::Machine {
+        let text = controlled(rooms).replace("DROP", drop);
+        let resources = compile(&text, &[("v.agv", DOT.to_vec())]).unwrap();
+        let mut game = super::super::sim::Machine::with_items(resources.logics, &resources.items)
+            .with_words(&resources.words)
+            .with_views(&[&[1]]);
+        game.settle();
+        game
+    }
+
+    const F2_KEY: (u8, u8) = (0, 60);
+    const F3_KEY: (u8, u8) = (0, 61);
+
+    /// Prints whether the player has control.
+    const TELL: &str = "if ego.has_control() { print(\"free\"); } else { print(\"held\"); }";
+
+    #[test]
+    fn control_is_only_kept_track_of_when_needed() {
+        let game = |body: &str| {
+            let text = controlled(&format!("room r {{ on key(F2) {{ {body} }} }}"));
+            compile(&text.replace("DROP", ""), &[("v.agv", DOT.to_vec())]).unwrap()
+        };
+        let uses = |body: &str, instrs: &[Instr]| {
+            let resources = game(body);
+            resources
+                .logics
+                .iter()
+                .any(|logic| contains(&decode(logic).0, instrs))
+        };
+        let hold = [Instr::Reset(code::HOLD_FLAG)];
+        let facing = [Instr::AssignN(code::FACING_VAR, 3)];
+        for (body, holds, faces) in [
+            ("quit();", false, false),
+            ("var $x = ego.x() + ego.y();", false, false),
+            ("with ego.suspend_control {}", true, false),
+            ("if false { with ego.suspend_control {} }", true, false),
+            ("if ego.has_control() { quit(); }", true, false),
+            ("if ego.is_facing(west) { quit(); }", false, true),
+            (
+                "with ego.suspend_control { if !ego.is_facing(west) { quit(); } }",
+                true,
+                true,
+            ),
+        ] {
+            assert_eq!(uses(body, &hold), holds, "{body}");
+            assert_eq!(uses(body, &facing), faces, "{body}");
+        }
+    }
+
+    #[test]
+    fn suspending_control_code() {
+        let text = controlled(
+            "room r { on key(F2) { with ego.suspend_control { quit(); } } on enter { \
+             if ego.is_facing(west) { quit(); } } }",
+        );
+        let resources = compile(&text.replace("DROP", ""), &[("v.agv", DOT.to_vec())]).unwrap();
+        let (room, _) = decode(&resources.logics[1]);
+        assert!(contains(
+            &room,
+            &[
+                Instr::Set(code::HOLD_FLAG),
+                Instr::ProgramControl,
+                Instr::AssignN(EGO_DIR_VAR, 0),
+                Instr::Quit(1),
+                Instr::Reset(code::HOLD_FLAG),
+                Instr::PlayerControl,
+            ]
+        ));
+        // Before each room's logic runs, a room change ends a hold, one still
+        // there is enforced, and then
+        // `ego`'s facing is updated.
+        let (main, _) = decode(&resources.logics[0]);
+        let face = |cond, way| Instr::If(cond, vec![Instr::AssignN(code::FACING_VAR, way)]);
+        assert!(contains(
+            &main,
+            &[
+                Instr::If(
+                    Cond::IsSet(NEW_ROOM_FLAG),
+                    vec![Instr::Reset(code::HOLD_FLAG)],
+                ),
+                Instr::If(
+                    Cond::IsSet(code::HOLD_FLAG),
+                    vec![Instr::ProgramControl, Instr::AssignN(EGO_DIR_VAR, 0)],
+                ),
+                face(Cond::EqualN(EGO_DIR_VAR, 1), 1),
+                face(
+                    Cond::All(vec![
+                        Cond::GreaterN(EGO_DIR_VAR, 1),
+                        Cond::LessN(EGO_DIR_VAR, 5)
+                    ]),
+                    3
+                ),
+                face(Cond::EqualN(EGO_DIR_VAR, 5), 5),
+                face(Cond::GreaterN(EGO_DIR_VAR, 5), 7),
+                Instr::CallV(ROOM_VAR),
+            ]
+        ));
+    }
+
+    #[test]
+    fn control_is_suspended_for_the_block() {
+        let rooms = format!(
+            "room r {{ on key(F2) {{ {TELL} with ego.suspend_control {{ {TELL} }} {TELL} \
+             with ego.suspend_control {{ {TELL} }} }} }}"
+        );
+        let mut game = play(
+            &rooms,
+            &format!("with ego.suspend_control {{ {TELL} }} {TELL}"),
+        );
+        // `ego` is walking left. The block stops it, and the player can
+        // walk it again at once.
+        game.steer(7);
+        game.cycle();
+        let x = game.objects[0].x;
+        assert_eq!(x, 79);
+        for _ in 0..2 {
+            game.press(F2_KEY.0, F2_KEY.1);
+            assert_eq!(game.printed(), ["free", "held", "free", "held"]);
+            assert_eq!((game.objects[0].x, game.control), (x, true));
+            assert!(!game.flags[usize::from(code::HOLD_FLAG)]);
+            game.cycle();
+            assert_eq!(game.objects[0].x, x);
+        }
+        game.steer(3);
+        game.cycle();
+        assert_eq!(game.objects[0].x, x + 1);
+        // A command's handler does the same.
+        game.type_line("drop shell");
+        assert_eq!(game.printed(), ["held", "free"]);
+        assert_eq!((game.objects[0].x, game.control), (x + 1, true));
+    }
+
+    #[test]
+    fn the_default_action_runs_once_around_a_block() {
+        // Whichever `default()` comes first drops the shell, the one in the
+        // block or the one out of it, and the other does nothing. The locals must not share
+        // the flag that records it.
+        let block = format!(
+            "with ego.suspend_control {{ let $in = ego.has_control(); default(); \
+                             print(\"in $in\"); {TELL} }}"
+        );
+        let before = format!(
+            "let $out = ego.has_control(); default(); {block} \
+                              print(\"out $out\"); {TELL}"
+        );
+        let after = format!(
+            "{block} let $out = ego.has_control(); default(); \
+                             print(\"out $out\"); {TELL}"
+        );
+        for drop in [before, after] {
+            let mut game = play("room r {}", &drop);
+            assert_eq!(game.items[1], 255);
+            // It works each time, so nothing is left over from the last.
+            for _ in 0..2 {
+                game.steer(7);
+                game.cycle();
+                game.type_line("drop shell");
+                assert_eq!(
+                    game.printed(),
+                    ["Dropped.", "in false", "held", "out true", "free"],
+                    "{drop}"
+                );
+                assert_eq!(game.items[1], game.room());
+                assert!(game.control && !game.flags[usize::from(code::HOLD_FLAG)]);
+                game.type_line("take shell");
+                assert_eq!(game.printed(), ["Taken."]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_hold_keeps_the_arrow_keys_from_moving_ego() {
+        // Nothing outlasts a block yet, so the hold is set by hand, as a
+        // scripted walk or animation will leave it.
+        let rooms = format!(
+            "room r {{ on key(F2) {{ {TELL} if ego.is_facing(east) \
+             {{ print(\"east\"); }} }} on key(F3) {{ with ego.suspend_control {{}} {TELL} }} }}"
+        );
+        let mut game = play(&rooms, "");
+        game.flags[usize::from(code::HOLD_FLAG)] = true;
+        // Even if the player had been given control, by a restore, and had
+        // pressed an arrow key, `ego` neither moves nor turns.
+        for _ in 0..3 {
+            game.control = true;
+            game.steer(7);
+            game.press(F2_KEY.0, F2_KEY.1);
+            assert_eq!(game.printed(), ["held", "east"]);
+            assert_eq!((game.objects[0].x, game.control), (80, false));
+        }
+        // It is saved and restored.
+        let saved = game.save();
+        game.restart();
+        assert!(game.control);
+        game.press(F2_KEY.0, F2_KEY.1);
+        assert_eq!(game.printed(), ["free", "east"]);
+        game.restore(&saved);
+        assert!(!game.control);
+        game.press(F2_KEY.0, F2_KEY.1);
+        assert_eq!(game.printed(), ["held", "east"]);
+        // A block joins it, and ends it, as nothing is under way.
+        game.press(F3_KEY.0, F3_KEY.1);
+        assert_eq!(game.printed(), ["free"]);
+        assert!(game.control);
+    }
+
+    #[test]
+    fn a_room_change_gives_control_back() {
+        // Leaving `r` in a block runs its area's `on exit`, whose own block
+        // joins the hold, so the rest of that handler is still held. The
+        // next room starts without one, from its `on draw`.
+        let rooms = format!(
+            "var $drawn = false; area a {{ on exit {{ {TELL} with ego.suspend_control {{ {TELL} }} {TELL} }}\n\
+             room r {{ east = s; on key(F2) {{ with ego.suspend_control {{ ego.move_to(s); }} }} \
+             on key(F3) {{ ego.move_to(s); }} }} }}\n\
+             room s {{ on draw {{ if ego.has_control() {{ $drawn = true; }} }} \
+             on enter {{ if $drawn {{ print(\"drawn free\"); }} {TELL} }} }}"
+        );
+        let held = ["held", "held", "held", "drawn free", "free"];
+        let free = ["free", "held", "free", "drawn free", "free"];
+        let start = || play(&rooms, "with ego.suspend_control { ego.move_to(s); }");
+        let mut game = start();
+        game.press(F2_KEY.0, F2_KEY.1);
+        game.settle();
+        assert_eq!(game.printed(), held);
+        assert!(game.control);
+        let mut game = start();
+        game.press(F3_KEY.0, F3_KEY.1);
+        game.settle();
+        assert_eq!(game.printed(), free);
+        // Walking out.
+        let mut game = start();
+        game.walk(2);
+        assert_eq!(game.printed(), free);
+        // From an object's handler, whose move this logic only learns of as
+        // it runs, in a block and out of one.
+        let mut game = start();
+        game.type_line("drop shell");
+        game.settle();
+        assert_eq!(game.printed(), held);
+        assert!(game.control && !game.flags[usize::from(code::HOLD_FLAG)]);
+        let mut game = play(&rooms, "ego.move_to(s);");
+        game.type_line("drop shell");
+        game.settle();
+        assert_eq!(game.printed(), free);
+    }
+
+    #[test]
+    fn ego_faces_the_way_the_player_walks_it() {
+        let ask = "if ego.is_facing(north) { print(\"n\"); } if ego.is_facing(south) \
+                   { print(\"s\"); } if ego.is_facing(east) { print(\"e\"); } \
+                   if ego.is_facing(west) { print(\"w\"); }";
+        let rooms = format!(
+            "room r {{ west = s; on key(F2) {{ {ask} }} on key(F3) {{ with ego.suspend_control \
+             {{ {ask} }} ego.set_view(v); }} }} room s {{ on enter {{ {ask} }} }}"
+        );
+        let mut game = play(&rooms, "");
+        let facing = |game: &mut super::super::sim::Machine, key: (u8, u8)| {
+            game.press(key.0, key.1);
+            game.printed().concat()
+        };
+        assert_eq!(facing(&mut game, F2_KEY), "e");
+        for (dir, way) in [
+            (1, "n"),
+            (2, "e"),
+            (3, "e"),
+            (4, "e"),
+            (5, "s"),
+            (6, "w"),
+            (7, "w"),
+            (8, "w"),
+        ] {
+            game.steer(dir);
+            // At once, and it lasts once `ego` stops.
+            assert_eq!(facing(&mut game, F2_KEY), way, "{dir}");
+            game.steer(0);
+            assert_eq!(facing(&mut game, F2_KEY), way, "{dir}");
+        }
+        // Neither suspending control nor another view changes it.
+        game.steer(5);
+        assert_eq!(facing(&mut game, F3_KEY), "s");
+        assert_eq!(facing(&mut game, F2_KEY), "s");
+        // It is kept from room to room, saved, and starts again.
+        game.steer(7);
+        game.walk(4);
+        assert_eq!(game.printed(), ["w"]);
+        let saved = game.save();
+        game.restart();
+        assert_eq!(facing(&mut game, F2_KEY), "e");
+        game.restore(&saved);
+        assert_eq!(game.vars[usize::from(code::FACING_VAR)], 7);
+    }
+
+    #[test]
+    fn ego_position() {
+        let tell = "let $x = ego.x(); let $y = ego.y(); print(\"NAME $x $y\");";
+        let at = |name: &str| tell.replace("NAME", name);
+        let rooms = format!(
+            "var $gx = ego.x(); var $gy = ego.y(); var $dx = 0; var $dy = 0;\n\
+             area a {{ var $ax = ego.x(); var $ay = ego.y();\n\
+             on enter {{ print(\"global $gx $gy area $ax $ay\"); }}\n\
+             room r {{ east = s; var $rx = ego.x(); on draw {{ $dx = ego.x(); $dy = ego.y(); }}\n\
+             on enter {{ print(\"draw $dx $dy room $rx\"); {} }}\n\
+             on key(F2) {{ {} if ego.x() + 1 == 80 && ego.y() > ego.x() {{ print(\"sum\"); }} \
+             ego.move_to(s, 20, 60); }}\n\
+             on key(F3) {{ ego.move_to(s); }} }} }}\n\
+             room s {{ on draw {{ $dx = ego.x(); $dy = ego.y(); }}\n\
+             on enter {{ print(\"draw $dx $dy\"); {} }} on key(F2) {{ ego.move_to(r); }} }}",
+            at("enter"),
+            at("key"),
+            at("enter"),
+        );
+        let mut game = play(&rooms, "");
+        // Everything sees the starting position, before `ego` is there too.
+        let start = [
+            "global 80 140 area 80 140",
+            "draw 80 140 room 80",
+            "enter 80 140",
+        ];
+        assert_eq!(game.printed(), start);
+        // A move with a position.
+        game.steer(7);
+        game.cycle();
+        game.steer(0);
+        game.press(F2_KEY.0, F2_KEY.1);
+        game.settle();
+        assert_eq!(
+            game.printed(),
+            ["key 79 140", "sum", "draw 20 60", "enter 20 60"]
+        );
+        // One without keeps `ego`'s own, and so does the area's binding,
+        // which is set again as it is entered.
+        game.press(F2_KEY.0, F2_KEY.1);
+        game.settle();
+        assert_eq!(
+            game.printed(),
+            [
+                "global 80 140 area 20 60",
+                "draw 20 60 room 20",
+                "enter 20 60"
+            ]
+        );
+        // Walking in, at the opposite edge.
+        game.walk(2);
+        assert_eq!(game.printed(), ["draw 0 60", "enter 0 60"]);
+        // Restarting puts it at its starting position, wherever it was.
+        game.restart();
+        assert_eq!(game.printed(), start);
     }
 
     /// A valid view whose loops have these numbers of 1 × 1 cels.

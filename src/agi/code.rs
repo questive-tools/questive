@@ -53,14 +53,15 @@ use std::ops::RangeInclusive;
 use crate::diagnostic::Diagnostic;
 use crate::fold::Folded;
 use crate::game::{
-    BinaryOp, Binding, Branch, Expr, Game, Local, Location, Segment, Stmt, Text, Type, Var,
+    BinaryOp, Binding, Branch, Direction, EgoQuery, Expr, Game, Local, Location, Segment, Stmt,
+    Text, Type, Var,
 };
 use crate::source::Span;
 
 use super::logic::{Cond, Instr};
 use super::lower::{
-    EGO_DIR_VAR, EGO_X_VAR, FORMAT_STRINGS, LAST_X_VAR, Messages, Piece, STILL_FLAG, check_text,
-    encode, escape, item_room,
+    EGO_DIR_VAR, EGO_X_VAR, FORMAT_STRINGS, LAST_X_VAR, Messages, NEW_ROOM_FLAG, PLACE_EGO_FLAG,
+    Piece, STILL_FLAG, check_text, encode, escape, item_room,
 };
 
 /// The variables Questive may use: all but v0 to v26, which the
@@ -115,6 +116,171 @@ pub const STANDING_CEL: u8 = 0;
 /// that gives `ego` a view with `walk_from = 1` reserves and uses it (see
 /// [`gives_walking_view`]).
 pub const RESTART_WALK_FLAG: u8 = 204;
+
+/// Set while a `with ego.suspend_control` block keeps control of `ego` from
+/// the player, in a game that uses or tests that (see [`EgoUses`]), which
+/// is the only kind that reserves it.
+pub const HOLD_FLAG: u8 = 205;
+
+/// The way the player last walked `ego`, as one of the interpreter's
+/// directions (see [`direction`]), in a game that asks (see [`EgoUses`]),
+/// which is the only kind that reserves it.
+pub const FACING_VAR: u8 = 210;
+
+/// The number the interpreter gives a direction, clockwise from 1, up.
+pub fn direction(direction: Direction) -> u8 {
+    match direction {
+        Direction::North => 1,
+        Direction::East => 3,
+        Direction::South => 5,
+        Direction::West => 7,
+    }
+}
+
+/// What a game does with `ego` that needs bookkeeping, even in code that
+/// can never run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EgoUses {
+    /// It suspends the player's control, or asks whether they have it.
+    pub control: bool,
+    /// It asks which way `ego` is facing.
+    pub facing: bool,
+}
+
+impl EgoUses {
+    pub fn new(game: &Game) -> Self {
+        let mut uses = EgoUses::default();
+        let areas = game.areas.iter().map(|area| &area.bindings);
+        let rooms = game.rooms.iter().map(|room| &room.bindings);
+        for bindings in std::iter::once(&game.globals).chain(areas).chain(rooms) {
+            for binding in bindings {
+                uses.expr(&binding.value);
+            }
+        }
+        for area in &game.areas {
+            uses.stmts(&area.on_enter);
+            uses.stmts(&area.on_exit);
+            for handler in &area.on_key {
+                uses.stmts(&handler.body);
+            }
+        }
+        for room in &game.rooms {
+            uses.stmts(&room.on_draw);
+            uses.stmts(&room.on_enter);
+            for handler in &room.on_key {
+                uses.stmts(&handler.body);
+            }
+        }
+        for object in &game.managed {
+            for stmts in [&object.on_take, &object.on_drop].into_iter().flatten() {
+                uses.stmts(stmts);
+            }
+        }
+        uses
+    }
+
+    fn stmts(&mut self, stmts: &[Stmt]) {
+        for stmt in stmts {
+            match stmt {
+                Stmt::SuspendControl { body, .. } => {
+                    self.control = true;
+                    self.stmts(body);
+                }
+                Stmt::Block { body } => self.stmts(body),
+                Stmt::If {
+                    branches,
+                    otherwise,
+                } => {
+                    for branch in branches {
+                        self.expr(&branch.condition);
+                        self.stmts(&branch.body);
+                    }
+                    self.stmts(otherwise);
+                }
+                Stmt::Assign { value, .. } | Stmt::Declare { value, .. } => self.expr(value),
+                // Positions are known, and only bindings are printed.
+                Stmt::Print { .. }
+                | Stmt::Quit { .. }
+                | Stmt::Picture { .. }
+                | Stmt::Show { .. }
+                | Stmt::Default { .. }
+                | Stmt::Move { .. }
+                | Stmt::MoveEgo { .. }
+                | Stmt::SetView { .. } => {}
+            }
+        }
+    }
+
+    fn expr(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Ego { query, .. } => match query {
+                EgoQuery::HasControl => self.control = true,
+                EgoQuery::IsFacing(_) => self.facing = true,
+                EgoQuery::X | EgoQuery::Y => {}
+            },
+            Expr::Not { operand, .. } => self.expr(operand),
+            Expr::Binary { lhs, rhs, .. } => {
+                self.expr(lhs);
+                self.expr(rhs);
+            }
+            Expr::Int { .. } | Expr::Bool { .. } | Expr::Var { .. } | Expr::IsIn { .. } => {}
+        }
+    }
+
+    /// What logic 0 runs in each cycle before the room's logic.
+    ///
+    /// `new.room` has given the player control, even if the handler that ran
+    /// it had suspended it, so a hold ends first in a new room.
+    ///
+    /// While control is suspended, the arrow keys must not move `ego`, even
+    /// if restoring a game gave the player control: `ego` moves only after
+    /// the logics have run, in the direction they leave in `v6`.
+    ///
+    /// Otherwise a direction in `v6` is the player's, and `ego` faces that
+    /// way: a diagonal is east or west, as when the interpreter chooses
+    /// among four walking loops. This comes second, so that a suspended
+    /// cycle changes nothing.
+    pub fn each_cycle(self) -> Vec<Instr> {
+        let mut out = Vec::new();
+        if self.control {
+            out.extend([
+                Instr::If(Cond::IsSet(NEW_ROOM_FLAG), vec![Instr::Reset(HOLD_FLAG)]),
+                Instr::If(
+                    Cond::IsSet(HOLD_FLAG),
+                    vec![Instr::ProgramControl, Instr::AssignN(EGO_DIR_VAR, 0)],
+                ),
+            ]);
+        }
+        if self.facing {
+            let face =
+                |cond, way| Instr::If(cond, vec![Instr::AssignN(FACING_VAR, direction(way))]);
+            out.extend([
+                face(Cond::EqualN(EGO_DIR_VAR, 1), Direction::North),
+                face(
+                    Cond::All(vec![
+                        Cond::GreaterN(EGO_DIR_VAR, 1),
+                        Cond::LessN(EGO_DIR_VAR, 5),
+                    ]),
+                    Direction::East,
+                ),
+                face(Cond::EqualN(EGO_DIR_VAR, 5), Direction::South),
+                face(Cond::GreaterN(EGO_DIR_VAR, 5), Direction::West),
+            ]);
+        }
+        out
+    }
+}
+
+/// Where `ego` is before a room has set it up, for [`Code::with_arrival`].
+#[derive(Clone, Copy, Debug)]
+pub struct Arrival {
+    /// Its starting position.
+    pub start: (u8, u8),
+    /// Whether the game may start here.
+    pub starts: bool,
+    /// Whether `ego.move_to` may give a position (see [`places_ego`]).
+    pub placed: bool,
+}
 
 /// Whether `game` gives `ego`, with `ego.set_view`, a view whose standing
 /// cel is not part of its walk.
@@ -217,7 +383,7 @@ pub fn ego_moves(stmts: &[Stmt], found: &mut impl FnMut(usize, bool)) {
                 }
                 ego_moves(otherwise, found);
             }
-            Stmt::Block { body } => ego_moves(body, found),
+            Stmt::Block { body } | Stmt::SuspendControl { body, .. } => ego_moves(body, found),
             Stmt::Print { .. }
             | Stmt::Quit { .. }
             | Stmt::Picture { .. }
@@ -315,6 +481,13 @@ fn reserved(game: &Game) -> (Vec<u8>, Vec<u8>) {
     }
     if gives_walking_view(game) {
         flags.push(RESTART_WALK_FLAG);
+    }
+    let uses = EgoUses::new(game);
+    if uses.control {
+        flags.push(HOLD_FLAG);
+    }
+    if uses.facing {
+        vars.push(FACING_VAR);
     }
     (vars, flags)
 }
@@ -510,6 +683,13 @@ fn out_of_storage(span: Span, ty: Type, size: usize) -> Diagnostic {
         ))
 }
 
+/// Ends the hold on `ego`'s control that a `with ego.suspend_control` block
+/// began, once nothing scripted is under way: at the end of the block, as
+/// nothing outlasts it yet.
+fn end_hold() -> [Instr; 2] {
+    [Instr::Reset(HOLD_FLAG), Instr::PlayerControl]
+}
+
 /// How many `default()` statements `stmts` contain, even ones that can
 /// never run.
 fn defaults(stmts: &[Stmt]) -> usize {
@@ -527,7 +707,7 @@ fn defaults(stmts: &[Stmt]) -> usize {
                     .sum::<usize>()
                     + defaults(otherwise)
             }
-            Stmt::Block { body } => defaults(body),
+            Stmt::Block { body } | Stmt::SuspendControl { body, .. } => defaults(body),
             _ => 0,
         })
         .sum()
@@ -544,7 +724,7 @@ fn first_default(stmts: &[Stmt]) -> Option<Span> {
             .iter()
             .find_map(|branch| first_default(&branch.body))
             .or_else(|| first_default(otherwise)),
-        Stmt::Block { body } => first_default(body),
+        Stmt::Block { body } | Stmt::SuspendControl { body, .. } => first_default(body),
         _ => None,
     })
 }
@@ -616,6 +796,17 @@ pub struct Code<'a> {
     /// Whether the code is an `on key` handler, which cannot change the
     /// picture.
     keying: bool,
+    /// Where `ego` is about to be put, for its position before the room has
+    /// set it up.
+    arrival: Option<Arrival>,
+    /// Whether the code runs before a room has set `ego` up.
+    arriving: bool,
+    /// Whether the code is in a `with ego.suspend_control` block, or runs
+    /// because of one, as an `on exit` does.
+    suspended: bool,
+    /// Whether the code may run because of such a block in the main logic,
+    /// which only the running game knows.
+    commanded: bool,
     /// What `default()` runs, in an object's handler.
     default: Option<DefaultAction>,
     /// Whether a local binding in scope did not fit. No code is output
@@ -660,6 +851,10 @@ impl<'a> Code<'a> {
             world: None,
             drawing: false,
             keying: false,
+            arrival: None,
+            arriving: false,
+            suspended: false,
+            commanded: false,
             default: None,
             out_of_storage: false,
             messages,
@@ -702,6 +897,12 @@ impl<'a> Code<'a> {
         self
     }
 
+    /// Gives where `ego` is before the room has set it up.
+    pub fn with_arrival(mut self, arrival: Arrival) -> Self {
+        self.arrival = Some(arrival);
+        self
+    }
+
     /// Gives the game and its folded handlers, for leaving the room.
     pub fn with_world(mut self, game: &'a Game, folded: &'a Folded) -> Self {
         self.world = Some((game, folded));
@@ -726,6 +927,94 @@ impl<'a> Code<'a> {
             self.area_handler(area, &folded.areas[area].on_exit, out);
         }
         self.keying = keying;
+    }
+
+    /// [`Code::leave`], for an object's handler, which may be suspending
+    /// the player's control.
+    pub fn leave_for_command(&mut self, target: usize, out: &mut Vec<Instr>) {
+        self.commanded = true;
+        self.leave(target, out);
+        self.commanded = false;
+    }
+
+    /// `with ego.suspend_control { BODY }`.
+    ///
+    /// Stopping `ego` and taking control are enough: the interpreter goes
+    /// on animating objects and reading other keys.
+    fn suspend_control(&mut self, body: &[Stmt], span: Span, out: &mut Vec<Instr>) {
+        // A block that runs because of another joins its hold, which ends
+        // with the outer one.
+        if self.suspended {
+            self.stmts(body, out);
+            return;
+        }
+        let pools = self.pools;
+        let mut joined = None;
+        if self.commanded {
+            let Some(flag) = self.temp_flag(span) else {
+                self.check_messages(body);
+                return;
+            };
+            out.extend([
+                Instr::Reset(flag),
+                Instr::If(Cond::IsSet(HOLD_FLAG), vec![Instr::Set(flag)]),
+            ]);
+            joined = Some(flag);
+        }
+        out.extend([
+            Instr::Set(HOLD_FLAG),
+            Instr::ProgramControl,
+            Instr::AssignN(EGO_DIR_VAR, 0),
+        ]);
+        self.suspended = true;
+        self.stmts(body, out);
+        self.suspended = false;
+        match joined {
+            Some(flag) => out.push(Instr::If(
+                Cond::Not(Box::new(Cond::IsSet(flag))),
+                end_hold().to_vec(),
+            )),
+            None => out.extend(end_hold()),
+        }
+        self.pools = pools;
+    }
+
+    /// Evaluates `ego.x()` or `ego.y()`: `ego`'s column if `column`, or its
+    /// row. Before `ego` is set up for a room, it is where it will be put:
+    /// `new.room` has already moved it to the edge it enters at, but a
+    /// starting position, or one given to `ego.move_to`, comes later.
+    fn position(&mut self, column: bool, span: Span, out: &mut Vec<Instr>) -> Option<Operand> {
+        let at = self.temp_var(span)?;
+        let arrival = self
+            .arriving
+            .then(|| self.arrival.expect("where `ego` arrives is given"));
+        let start = |arrival: Arrival| {
+            let (x, y) = arrival.start;
+            Instr::AssignN(at, if column { x } else { y })
+        };
+        if let (Some(arrival), None) = (arrival, self.room) {
+            // A global binding: the game is starting.
+            out.push(start(arrival));
+            return Some(Operand::Temp(at));
+        }
+        let pools = self.pools;
+        let other = self.temp_var(span)?;
+        self.pools = pools;
+        let (x, y) = if column { (at, other) } else { (other, at) };
+        out.push(Instr::GetPosn(EGO, x, y));
+        if let Some(arrival) = arrival {
+            if arrival.starts {
+                out.push(Instr::If(Cond::IsSet(PLACE_EGO_FLAG), vec![start(arrival)]));
+            }
+            if arrival.placed {
+                let from = if column { ARRIVAL_X_VAR } else { ARRIVAL_Y_VAR };
+                out.push(Instr::If(
+                    Cond::IsSet(ARRIVAL_FLAG),
+                    vec![Instr::AssignV(at, from)],
+                ));
+            }
+        }
+        Some(Operand::Temp(at))
     }
 
     /// Code for the built-in commands and the objects' handlers, in the main
@@ -788,9 +1077,9 @@ impl<'a> Code<'a> {
     /// Generates a room's `on draw`, in which picture assignments only
     /// choose the picture the room is shown with.
     pub fn draw(&mut self, stmts: &[Stmt], out: &mut Vec<Instr>) {
-        self.drawing = true;
+        (self.drawing, self.arriving) = (true, true);
         self.stmts(stmts, out);
-        self.drawing = false;
+        (self.drawing, self.arriving) = (false, false);
     }
 
     /// Initializes `bindings`, which are the global bindings in the main
@@ -800,6 +1089,7 @@ impl<'a> Code<'a> {
             Some(room) => &self.storage.rooms[room].0,
             None => &self.storage.globals,
         };
+        self.arriving = self.room.is_none();
         for (binding, slot) in bindings.iter().zip(slots) {
             if let Some(slot) = *slot {
                 self.statement(
@@ -808,10 +1098,13 @@ impl<'a> Code<'a> {
                 );
             }
         }
+        self.arriving = false;
     }
 
-    /// Initializes the bindings of area `area`, `bindings`, in order.
+    /// Initializes the bindings of area `area`, `bindings`, in order, before
+    /// the room is set up.
     pub fn initialize_area(&mut self, area: usize, bindings: &[Binding], out: &mut Vec<Instr>) {
+        self.arriving = true;
         for (binding, slot) in bindings.iter().zip(&self.storage.areas[area]) {
             if let Some(slot) = *slot {
                 self.statement(
@@ -820,6 +1113,7 @@ impl<'a> Code<'a> {
                 );
             }
         }
+        self.arriving = false;
     }
 
     /// Generates the code of an `on key` handler of area `area`, or of the
@@ -1009,6 +1303,7 @@ impl<'a> Code<'a> {
                 otherwise,
             } => self.statement(|code, out| code.if_chain(branches, otherwise, out), out),
             Stmt::Block { body } => self.stmts(body, out),
+            Stmt::SuspendControl { body, span } => self.suspend_control(body, *span, out),
             Stmt::Declare { local, value } => self.declare(*local, value, out),
             // `ego` is given the view from now on. Outside `on draw` it is
             // shown at once; `on draw` runs before `ego` is set up for the
@@ -1364,7 +1659,10 @@ impl<'a> Code<'a> {
                             }
                         }
                     },
-                    Expr::Not { .. } | Expr::Binary { .. } | Expr::IsIn { .. } => {
+                    Expr::Not { .. }
+                    | Expr::Binary { .. }
+                    | Expr::IsIn { .. }
+                    | Expr::Ego { .. } => {
                         unreachable!("an interpolation is a binding")
                     }
                 },
@@ -1392,7 +1690,9 @@ impl<'a> Code<'a> {
                     }
                     self.check_messages(otherwise);
                 }
-                Stmt::Block { body } => self.check_messages(body),
+                Stmt::Block { body } | Stmt::SuspendControl { body, .. } => {
+                    self.check_messages(body)
+                }
                 Stmt::Quit { .. }
                 | Stmt::Assign { .. }
                 | Stmt::Declare { .. }
@@ -1474,6 +1774,11 @@ impl<'a> Code<'a> {
                 location: Location::Ego,
                 ..
             } => Some(Cond::Has(item(*object))),
+            Expr::Ego { query, .. } => match query {
+                EgoQuery::HasControl => Some(Cond::Not(Box::new(Cond::IsSet(HOLD_FLAG)))),
+                EgoQuery::IsFacing(way) => Some(Cond::EqualN(FACING_VAR, direction(*way))),
+                EgoQuery::X | EgoQuery::Y => None,
+            },
             _ => None,
         }
     }
@@ -1560,7 +1865,10 @@ impl<'a> Code<'a> {
                     Instr::If(Cond::ObjInRoom(item(*object), temp), vec![Instr::Set(flag)]),
                 ]);
             }
-            Expr::Var { .. } | Expr::Int { .. } => unreachable!("not a boolean expression"),
+            // Those that are booleans are tested directly.
+            Expr::Var { .. } | Expr::Int { .. } | Expr::Ego { .. } => {
+                unreachable!("not a boolean expression")
+            }
         }
         Some(())
     }
@@ -1570,6 +1878,7 @@ impl<'a> Code<'a> {
         match expr {
             Expr::Int { .. } => false,
             Expr::Bool { .. } | Expr::Not { .. } | Expr::IsIn { .. } => true,
+            Expr::Ego { query, .. } => query.ty() == Type::Bool,
             Expr::Var { var, .. } => matches!(self.slot(*var), Slot::Flag(_)),
             Expr::Binary { op, .. } => !matches!(
                 op,
@@ -1608,7 +1917,11 @@ impl<'a> Code<'a> {
                 self.pools = pools;
                 Some(Operand::Temp(acc))
             }
-            Expr::Bool { .. } | Expr::Not { .. } | Expr::IsIn { .. } => {
+            Expr::Ego {
+                query: query @ (EgoQuery::X | EgoQuery::Y),
+                span,
+            } => self.position(*query == EgoQuery::X, *span, out),
+            Expr::Bool { .. } | Expr::Not { .. } | Expr::IsIn { .. } | Expr::Ego { .. } => {
                 unreachable!("not an integer")
             }
         }
