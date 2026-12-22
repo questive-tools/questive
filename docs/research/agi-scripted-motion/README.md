@@ -43,3 +43,15 @@ python3 run.py build dosbox INTERPRETERDIR --cycles=300 --timeout=85  # speed
 [`results-2.936.txt`](results-2.936.txt) holds the output for interpreter 2.936. The two interpreters differ in scenarios 2, 29, 30 and 31, as the research document explains. All 31 motion scenarios in one build take longer than the default 55 seconds, so split them or raise `--timeout`.
 
 To run a build by hand, for example on physical hardware, copy the interpreter's files into its directory.
+
+## Scripted walks
+
+[`walks/walks.qv`](walks/walks.qv) is a Questive game that checks the implementation of `ego.walk` (see [the AGI backend](../../agi-backend.md#scripted-walks)). [`walks/check.py`](walks/check.py) draws its art, compiles it with `target/debug/qvc`, plays it off screen on ScummVM and on a stock interpreter at once, and writes screenshots of every result to `target/walks`:
+
+```sh
+cargo build
+python3 walks/check.py INTERPRETERDIR              # all four scripts
+python3 walks/check.py INTERPRETERDIR ends save    # some of them
+```
+
+It needs the same programs as `run.py`. Compare each script's two sheets by eye. A walk cut short by a report, such as those in `chain` and `cancel`, can differ by a pixel between the interpreters, as the keys are timed by the clock.
