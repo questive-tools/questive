@@ -563,6 +563,197 @@ Switching any number of times between views the room has loaded adds no entries,
 
 **Status.** Implemented for AGI 2, and tested with Sierra's interpreter 2.936, with ScummVM and on physical hardware (see [agi-backend.md](agi-backend.md#physical-hardware)). [The gull's feather](examples/the-gulls-feather/README.md) is an example.
 
+### Scripted reactions
+
+**Proposed for #171, Stage 1. This is not accepted yet.** If it is accepted, it would be another single exception to the [feature freeze](#tutorial-driven-development-and-feature-freeze), like [Moving ego to a room](#moving-ego-to-a-room) for #143, and not a wider lifting of it. The game would be able to take `ego` from the player for a moment and move and animate it itself without leaving the room. For example, `ego` could be knocked back when something hits it, and then the player would get it back. Stage 2 (patrols by other objects) and Stage 3 (contact between objects) are designed separately. The design below is meant to be reused by both, not replaced. The interpreter facts behind it are in [Scripted motion and one-shot animation on AGI 2](research/agi-scripted-motion.md).
+
+```text
+view graham_view {
+    // Loops 0 to 3 walk right, left, down and up. Loop 4 is knocked back
+    // while facing right, and loop 5 while facing left.
+    directory = "art/graham/";
+    walk_from = 1;
+}
+
+area demo {
+    var $pending = 0;
+
+    // F4 acts as if ego were hit.
+    on key(F4) {
+        if ego.has_control() && ego.has_loop(5) {
+            ego.suspend_control();
+            $pending = 2;
+            if ego.is_facing(west) {
+                ego.play(5);
+                ego.walk(east, 8, 2);
+            } else {
+                ego.play(4);
+                ego.walk(west, 8, 2);
+            }
+        }
+    }
+
+    on walk_end(ego) {
+        $pending -= 1;
+        if $pending == 0 {
+            ego.release_loop();
+            ego.resume_control();
+        }
+    }
+
+    on play_end(ego) {
+        $pending -= 1;
+        if $pending == 0 {
+            ego.release_loop();
+            ego.resume_control();
+        }
+    }
+}
+```
+
+The recovery is written twice because there are no functions yet. Pressing F4 again while `ego` reacts does nothing, because the player does not have control. A reaction that a room change cancels (see below) gives control back, so F4 works again in the next room.
+
+**Statements and queries.** These are built-in methods, as `set_view` and `move_to` are. In Stage 1, `ego` is the only receiver. On any other object they are source-located errors at the method name, until Stage 2 designs them for other objects.
+
+| Method | Kind | Meaning |
+|---|---|---|
+| `ego.suspend_control();` | statement | The player can no longer move `ego`. |
+| `ego.resume_control();` | statement | The player can move `ego` again. |
+| `ego.has_control()` | boolean | Whether the player can move `ego`. |
+| `ego.x()`, `ego.y()` | integer | `ego`'s position, as for its [starting position](#starting-position). |
+| `ego.is_facing(DIRECTION)` | boolean | Whether `ego` faces that way (see below). |
+| `ego.walk(DIRECTION, DISTANCE);`, `ego.walk(DIRECTION, DISTANCE, STEP);` | statement | Starts a scripted walk. |
+| `ego.walk_blocked()` | boolean | Whether the last scripted walk was blocked before reaching its target. |
+| `ego.has_loop(LOOP)` | boolean | Whether `ego`'s current view has that loop. |
+| `ego.play(LOOP);`, `ego.play(LOOP, TIME);` | statement | Plays a loop once and keeps showing it. |
+| `ego.release_loop();` | statement | Shows the loop for `ego`'s facing again. |
+| `ego.stop();` | statement | Ends a scripted walk and a play at once. |
+
+- `DIRECTION` is a direction name, written bare like a [key name](#keyboard-shortcuts): `north`, `south`, `east` or `west`. These are the names of a room's exits, with the same meaning on the screen: `east` is right and `south` is toward the player. A room named `east` does not change this, because this argument takes only direction names.
+- `DISTANCE` is any integer expression, worked out when the walk starts. `STEP`, `LOOP` and `TIME` are compile-time-known integers. `STEP` and `TIME` are at least 1 and default to 1, and the target may set a maximum.
+- The integer queries are the first methods that return integers. Like the boolean queries, they have no side effects and are never compile-time known.
+- The statements can be used in every handler except `on draw`, where they are source-located errors, because `ego` has not been set up for the room yet when `on draw` runs. The queries can be used everywhere.
+
+**Control.**
+
+- While control is suspended, the player's movement keys do nothing. If `ego` is walking because the player made it walk, it stops. Everything else still works: [keyboard shortcuts](#keyboard-shortcuts), typed commands, and saving, restoring, restarting and quitting. A handler that must not run during a reaction tests `ego.has_control()`. Suspending control twice is harmless, and so is resuming it twice.
+- **Two independent holds** keep control from the player: the game's own suspension, set by `suspend_control` and cleared by `resume_control`, and a scripted walk's hold, which lasts exactly as long as a walk is under way. The player has control, and `ego.has_control()` is true, only when there is neither.
+  - A walk starting, being replaced, being stopped or ending never changes the suspension. It lasts until `resume_control`, a room change, or a restart.
+  - `suspend_control` and `resume_control` never change a walk under way. `resume_control` during a walk clears the suspension, the walk goes on, and the player gets control when it ends. `suspend_control` during a walk does not stop it, and the player does not get control when it ends.
+  - A walk that replaces another takes over its hold, with no moment between them in which the player has control. The hold ends when the last walk ends, however it ends, and before its `on walk_end` handlers run. So `has_control()` is true in those handlers unless the game has suspended control. If one of them starts another walk, control is held again before the player can use it.
+  - `ego.stop()` ends a walk's hold with the walk, and leaves the suspension as it is.
+- When the player gets control back, `ego` stands still until the player moves it.
+
+**Facing.** `ego` faces one of the four directions. It starts facing `east`, because it starts with loop 0. It turns only when the player walks it: a diagonal counts as `east` or `west`, and a vertical walk as `north` or `south`, which matches how the interpreter chooses among four walking loops on AGI. Facing is not changed by scripted walks, `play`, `set_view` or room changes. So `ego` can recoil to the left while facing right. `is_facing` reports this remembered facing even while another loop is shown. Before this proposal, facing was only the loop shown (see [Changing ego's view](#changing-egos-view)); that is still how `set_view` chooses a loop.
+
+**Walking.**
+
+- `ego.walk(DIRECTION, DISTANCE, STEP)` moves `ego` toward a target `DISTANCE` pixels away in that direction, `STEP` pixels each time the target moves objects. A target far outside the screen never wraps around: `ego` walks to the edge, and the walk ends there, blocked. It replaces any scripted walk already under way, which then ends without its `on walk_end`.
+- `ego` obeys everything that limits the player's walking: the room's obstacles, the horizon, other objects it may not overlap and the screen's edges. **A scripted walk never takes an exit.** If it reaches an edge, it ends there, blocked, even where the room has an exit.
+- The walk ends in one of three ways:
+  - **Reached.** `ego` is less than `STEP` pixels from its target, so a `DISTANCE` that is a multiple of `STEP` is exact. A walk with a `DISTANCE` of 0, or less than `STEP`, therefore reaches its target without moving, even against a barrier.
+  - **Blocked.** An edge or the horizon cut a step short, or `ego` can get no nearer. This comes before *reached*: a walk with a step cut short is blocked even if `ego` stops at the edge less than `STEP` pixels from its target. Stopping short only because the next whole step would pass the target is not blocked, even if the target itself is just past an edge: `ego` stops where it would have stopped without the edge. A walk of at least `STEP` pixels that starts against a barrier is blocked where it stands.
+  - **Cancelled,** by `stop`, by another `walk`, or by a room change.
+- **It always ends.** A target that cannot be reached never leaves the game waiting. No walk ends within the statement that starts it, even one that does not move: its end is noticed the next time the target runs the room's handlers, at the earliest.
+- After a walk reaches its target or is blocked, the `on walk_end(ego)` handlers run (see **Handlers** below). `ego.walk_blocked()` says which happened, and keeps saying it until the next walk starts. It is false while a walk is under way, after a cancelled walk, and before the first. A cancelled walk runs no handler.
+- **A scripted walk never changes the loop shown.** `ego` keeps the loop it has when the walk starts, cycling through its cels as in a walk of the player's, so without cel 0 if its view has [`walk_from = 1`](#keeping-the-standing-pose-out-of-the-walk), whatever the direction of the walk and however many loops its view has. So `ego` facing `east` and walked `west` without `play` steps backwards, still facing `east`. Only `play`, `release_loop` and `set_view` change the loop during a scripted walk, and the player's next walk turns `ego` as usual. Stage 2's patrols will need a way to turn as they walk, which is left to that stage.
+- **Speed.** `STEP` belongs to the walk. However the walk ends, whether it reaches its target, is blocked, stopped, replaced or ended by a room change, `ego` then has its normal walking speed, or the new walk's `STEP`.
+
+**Playing a loop once.**
+
+- `ego.play(LOOP, TIME)` shows loop `LOOP` from cel 0, advancing one cel every `TIME` times the target animates objects, and stops at the loop's last cel. The loop is **locked**: walking does not change it, whether the walk is scripted or the player's. While the loop is locked, `ego` is not given its standing pose when it stops, which `ego` otherwise gets (see [the AGI backend](agi-backend.md#ego)). When the last cel is shown, the play has finished and the `on play_end(ego)` handlers run. `ego` keeps showing that cel, and the loop stays locked until `release_loop`, `set_view` or a room change.
+- Playing while a play is under way starts the new one from cel 0, and the earlier one ends without its `on play_end`. `ego.stop()` also ends a play without its `on play_end`. The loop stays locked, showing the cel it had reached.
+- **A play shows every cel of its loop, cel 0 included, whatever the view's [`walk_from`](#keeping-the-standing-pose-out-of-the-walk).** `walk_from` only says how `ego` walks. While the loop is locked, whether the play is under way, has finished and holds its last cel, or was stopped, nothing but the play changes the cel shown: neither the standing pose nor `walk_from` applies, even if `ego` is moving. A scripted walk without a locked loop honours `walk_from` as the player's walk does.
+- **Timing.** `TIME` belongs to the play. However the play ends, `ego`'s cels then advance at their normal rate, or at the new play's `TIME`.
+- `ego.release_loop()` unlocks the loop. If the loop is not locked, it does nothing. If the play is still under way, it is cancelled, without its `on play_end`. Then `ego` shows the loop that walking in ego's facing would show in its current view, with cel 0 if `ego` is standing. With four or more loops, that is the facing's walking loop. With two or three, it is loop 0 for `east` and loop 1 for `west`, and for `north` or `south` the loop ego showed before the loop was locked. With one loop, it is loop 0. If `ego` is walking, it starts the walk of that loop again at the walk's first cel, which is cel 1 with [`walk_from = 1`](#keeping-the-standing-pose-out-of-the-walk) if the loop has it, so the standing pose is not shown. Normal cycling, the standing pose and `walk_from` apply again. A scripted walk under way goes on, showing that loop until it ends: the loop follows ego's facing, not the direction of the walk.
+- **`ego.set_view(VIEW)` while the loop is locked** does what `ego.release_loop();` followed by `ego.set_view(VIEW);` does. A play under way is cancelled without its `on play_end`, and a finished play stops holding its last cel. `ego` shows the loop for its facing, which the new view keeps if it has that loop, as [Changing ego's view](#changing-egos-view) describes, and `ego` then walks and stands as the new view's `walk_from` says. A locked loop number never carries over to another view, where it could be missing or mean something else. To go on with a reaction in the new view, the game plays a loop again after `set_view`.
+- `set_view` leaves a scripted walk under way, with the same target, speed and hold on control, and leaves a suspension as it is. If the new view does not fit where `ego` is, the target moves `ego` as usual, and the walk goes on from there. If it can then get no nearer, it ends blocked.
+- A walk and a play are independent. Either can run alone, and they can run at the same time, as in the example. Each ends in its own way, and neither changes the other's target, speed or timing.
+
+**Loops.** `LOOP` must exist in at least one view `ego` can have. Otherwise it is a source-located error. A game whose `ego` can have views with different numbers of loops tests `ego.has_loop(LOOP)` first. If `play` runs while `ego`'s current view does not have the loop, the game shows `Questive runtime error: ego's view has no loop LOOP.` and quits cleanly, as for [division by zero](#values-and-expressions). It never lets the interpreter fail.
+
+**Views with five or more loops.** In a view with five or more loops, loops 0 to 3 become walking loops, as in a four-loop view, and `ego` turns with them as it walks. The other loops are never shown by walking, and are there for `play`. This lets an artist keep a character's special animations in the same view as its walking loops, as Dino Family's artist guide does with loops 4 and 5. **This changes accepted behaviour:** until now, `ego` never turned with such a view (see [Changing ego's view](#changing-egos-view)). Questive is pre-MVP, so this would be a deliberate breaking change, as M8's change to `object` was. Views of one to four loops are unchanged.
+
+**Handlers.**
+
+- `on walk_end(OBJECT)` and `on play_end(OBJECT)` are handlers in rooms and areas, like `on key`, and see the same bindings. In Stage 1, `OBJECT` must be `ego`. Anything else is a source-located error at the argument. As for `on key`, each fragment may have one handler for each event and object.
+- The handlers run in a room that has been fully entered. They run after the room's exits and before its key handlers, in the same area order as `on key`. A handler may start another walk or play, so a reaction can be chained, or a patrol can turn at the end of each leg in Stage 2. Such a walk or play cannot end in the same moment, so a handler never runs itself again at once.
+- **Each event belongs to the walk or play that ended, and never outlives it.** When a walk and a play end in the same moment, both have ended before any handler runs. All the `on walk_end` handlers then run before the `on play_end` handlers. Before each handler, the game checks that its event still stands. These discard an event, so that none of its handlers that have not started yet run:
+
+  | Statement in an earlier handler | Pending `walk_end` | Pending `play_end` |
+  |---|---|---|
+  | `ego.walk(...)` | discarded | runs |
+  | `ego.play(...)` | runs | discarded |
+  | `ego.stop()` | discarded | discarded |
+  | `ego.release_loop()`, `ego.set_view(...)`, `suspend_control`, `resume_control` | runs | runs |
+  | A room change | discarded | discarded |
+
+  So an old event never releases or ends a reaction that a handler has just started. The new walk or play has its own event when it ends. The handler that is running always finishes, except at `ego.move_to`, as usual. An exit taken in the same moment also discards both, because exits come first. A handler for a room that has been left never runs in the next one.
+- This also applies among one event's handlers: if an area's `on walk_end` starts a new walk, the room's `on walk_end` does not run for the old one. A game that counts endings, as the example does, must count again when it replaces or stops a walk or play.
+
+**Room changes, saving, restoring and restarting.**
+
+- **A room change ends the reaction.** A scripted walk or play under way is cancelled, without its handler, and an event still pending is discarded. The loop is released, control is given back, ego's speeds are normal again, `ego` walks and stands by its view's `walk_from` again, and `ego` enters the next room as described in [Moving between rooms](#moving-between-rooms). This includes `ego.move_to`, which a shortcut may run in the middle of a reaction.
+- **Saving and restoring** keep a reaction as it was: the walk, the play, their speeds, the locked loop, the suspension, any pending event, ego's facing and the last `walk_blocked`. Each then goes on, and ends as usual. Restoring runs no handlers of its own.
+- **Restarting** clears everything: the player has control, `ego` faces `east`, and no loop is locked.
+
+**On AGI (to be confirmed while implementing).**
+
+- Every reserved variable and flag below is reserved only in games that use these methods, so other games keep their capacity for bindings.
+- **`move.obj` is not used.** The interpreter keeps the target column of a `move.obj` and the completion flag of an `end.of.loop` in the same byte, so an object cannot safely do both at once: the walk goes to the wrong place, or an unrelated flag is set (see [the research](research/agi-scripted-motion.md#moving-and-playing-at-once)). `move.obj` also gives control back by itself, never ends when it is blocked, and leaves its step size behind when it is stopped or replaced. So logic 0 steers a walk itself, and `end.of.loop` has that byte to itself.
+- **Control.** The suspension and the walk under way are two flags. `suspend_control` sets the first and runs `program.control`, and stops `ego` by setting `v6` to 0 if no walk is under way. `resume_control` clears it, and runs `player.control` only if no walk is under way. The end of a walk sets `v6` to 0 and runs `player.control` only if control is not suspended. A restore may not keep program control (see [the research](research/agi-scripted-motion.md#program-and-player-control)), and an arrow key read before logic 0 runs then sets `v6`, which `program.control` does not clear. So each cycle in which either flag is set, before the room's logic, logic 0 runs `program.control` and also sets `v6` itself: to the walk's direction if one is under way, and otherwise to 0. The interpreter moves `ego` only after logic 0, by `v6`, so the key never moves it. Ego's facing is not updated from `v6` in such a cycle.
+- **Walking.** `walk` records `DISTANCE` and ego's starting column or row, and never works out the target itself, which might not fit in a variable. It sets ego's `step.size` to `STEP`, runs `program.control` and `fix.loop`, and sets `v6` to the direction, or to 0 if `DISTANCE` is less than `STEP`, so that `ego` does not take a step before the walk ends. Ego's motion stays normal, and under program control it keeps its direction. Logic 0 sets `v6` again each cycle, because the end of a loop clears ego's direction.
+- **Ending a walk.** Each cycle, before the room's logic runs, logic 0 checks a walk under way against ego's position. If `v2` is set, a step was cut short by an edge or the horizon: the walk is blocked, and `v2` is cleared, so no exit is taken. Otherwise, if less than `STEP` of the distance is left, the target is reached. Otherwise, if `ego` has got no nearer for two cycles running, it is blocked. One cycle is not enough, because the interpreter does not move an object in the cycle in which its loop ends, or in which a wider or taller cel has just pushed it back from the screen's edge.
+- **Restoring speeds and the loop.** Questive never gives `ego` any other step size or cycle time than 1, so nothing has to be saved: the end of a walk, however it ends, sets `step.size` to 1, and the end of a play sets `cycle.time` to 1. The end of a walk runs `release.loop` unless a play has the loop locked.
+- **Events.** Each of the two events has a flag, which logic 0 sets when it finds that the walk or play has ended. The room's logic tests the flag before each handler, and clears it after the last. `walk`, `play` and `stop` clear the flags of the events they discard, and room entry clears both.
+- **Playing.** `play` checks the loop with `number.of.loops`, then runs `fix.loop`, `set.loop`, `set.cel(o0, 0)`, `cycle.time` and `end.of.loop` with a flag of its own. While a loop is locked, logic 0 neither starts nor stops ego's cycling and never sets its cel (see the next point). Cancelling a play runs `normal.cycle` and `stop.cycling`, so that its flag is never set later. `release_loop` runs `set.loop` for ego's facing, `normal.cycle` and, for views of two to four loops with no walk under way, `release.loop`. The loop shown before the lock is kept in a variable for views of two or three loops.
+- **Standing and `walk_from`.** Two parts of logic 0 set ego's cel after the room's logic (see [Ego](agi-backend.md#ego) and [Keeping the standing cel out of the walk](agi-backend.md#keeping-the-standing-cel-out-of-the-walk)), and a locked loop turns off both:
+  - The standing pose. Its `stop.cycling` and `set.cel` would end a play in which `ego` stands still, and its `start.cycling` would set a held last cel cycling again.
+  - The end of the walk's cycle, for `walk_from = 1`. It sets cel 0 when `ego` shows its loop's last cel, turns, or enters a room, or when flag 204 asks for the walk to start again. During a play, that would restart the loop or replace the held cel. Even at the start of a play, `set.cel` would clear the interpreter's `NOADVANC` and cut the first cel short. So `play` also resets flag 204, which an earlier `set_view` in the same cycle may have set.
+
+  Only the changes to ego's cel and cycling are skipped. Logic 0 goes on working out whether `ego` is still (flag 202) and remembering its position and direction, so both are right in the cycle in which the loop is released. The lock is tested where each part runs, not once per cycle, since a command's handler can play or release a loop between them. `release_loop` shows cel 0 and runs `stop.cycling` if `ego` is still. If `ego` is walking and its view has `walk_from = 1`, it shows cel 1 and sets flag 204, as `set_view` does, so a game that releases loops reserves that flag too. `set_view` releases the loop first and then does its own `walk_from` work for the new view. Room entry clears the lock before the room's first cycle reaches this code.
+- **Facing and turning.** A variable holds ego's facing, which logic 0 updates from `v6` while the player has control. For views with five or more loops, logic 0 also calls `set.loop` for the facing loop when it changes and no loop is locked, but not during a scripted walk. This comes before the `walk_from` code, which then sees the loop `ego` has turned to. For `walk_from`, whether a view's loops differ in length is decided by its walking loops only, 0 to 3, so Graham's shorter knockback loops do not make his walk start again at each turn. Doing this in the compiler is the first choice. Splitting such a view into two native views is the alternative if the per-cycle cost is too high on XT-class hardware. That is to be measured on phaistos first (see [the research](research/agi-scripted-motion.md#choosing-the-loop)), together with the cost of steering a walk. Either way, artists keep one view.
+- **Room changes.** `new.room` gives control back and sets ego's step size and cycle time to 1, and each room's `animate.obj(o0)` resets ego's motion, cycling and fixed loop. Room entry also clears the backend's own flags for walking, playing, suspended control and pending events.
+
+**Testing.** The tests would use the stock 2.936 interpreter, ScummVM and physical hardware, with a small test game and the Dino Family demo, and would check:
+
+- knockback in both horizontal directions, from standing and from walking;
+- facing north and facing south;
+- near an obstacle, another object, the horizon, and each screen edge with and without an exit;
+- a walk and a play at once, started in either order, with the walk ending first, the play ending first, and both together, checking that the walk stops where it should and that no other flag changes;
+- the walking speed and cel rate, measured after a walk with `STEP` 2 and a play with `TIME` 2 have finished, been blocked, stopped, replaced, released, or ended by `set_view` or a room change;
+- control after each of `suspend_control`, `resume_control`, `stop` and a second `walk` during a walk, with and without a suspension, with an arrow key held down;
+- the loop shown and `is_facing`, during and after a walk in each direction without `play`, and after `release_loop` in the middle of a walk, with views of one to six loops;
+- `set_view` during a walk, a play, both, and while the last cel is held, to views with and without the locked loop, with fewer cels, and with larger cels;
+- simultaneous ends where `on walk_end` starts a walk, starts a play, stops, releases the loop, changes the view, or changes rooms, with handlers in both an area and its room, and chains of several walks and plays;
+- `DISTANCE` 0, less than `STEP`, and not a multiple of `STEP`; starting against a barrier and at each edge; targets exactly at an edge, just beyond it, and far outside the screen; and a play whose cels widen beside the right edge;
+- repeated F4, a shortcut and a typed command during a reaction, and `stop`;
+- a room change in the middle of a reaction;
+- saving, restoring and restarting at each stage;
+- saving and restoring while `ego` stands suspended with no walk under way, with an arrow key held from before the save until after the restore and pressed just after it: `ego` does not move or turn, and `is_facing` does not change;
+- a view of six loops with `walk_from = 1`, whose loops 4 and 5 differ in length from its walking loops, and the same view without it:
+  - a play while `ego` stands, during a scripted walk and during the player's walk, shows each cel once, from cel 0, each for `TIME`, and runs `on play_end` once;
+  - its last cel stays while `ego` stands, moves, turns and is blocked, until the loop is released;
+  - a scripted walk without a play never shows cel 0, in any direction, until it ends;
+  - after a release, a `set_view` to views with and without `walk_from`, or a room change, while standing and while walking, `ego` walks and stands as its view says;
+  - `set_view` and then `play` in one handler, and a play or release from `on take`;
+- views of one to six loops, and switching to a view without the loop;
+- regression of normal walking, turning and the standing pose in existing examples.
+
+**Timing.** At normal speed AGI runs a cycle every tenth of a second on a fast machine. Four cels at `TIME` 1 take about four cycles, and 8 pixels at `STEP` 2 take four. Together they make the reaction last about half a second, which is the first target to tune on real hardware, where cycles may be slower.
+
+**Open questions for review.**
+
+1. The method and handler names, especially `suspend_control`, `has_control`, `walk_end` and `play_end`.
+2. Whether views with five or more loops should turn with loops 0 to 3 in every game, as proposed, or only in games that use `play`.
+3. Compiler-managed loop selection or split views, once phaistos has been measured.
+4. A run-time error for a missing loop, as proposed, or a stricter compile-time rule.
+5. Whether suspending control should also turn off typed commands and shortcuts, instead of leaving guards to the author.
+6. Whether `on walk_end` and `on play_end` should also be allowed in an object's own declaration, which may read better for Stage 2's patrols.
+7. Whether an event replaced by one handler should be discarded for the handlers after it, as proposed, or still run in every area and room, as `on key` does.
+
+**Out of scope for Stage 1:** walking to absolute coordinates (`walk_to`, wanted by Stage 2's patrols), scripted motion and animation of objects other than `ego`, choosing the starting cel, playing a loop backwards or repeatedly, configurable standing poses, contact between objects, and protection periods after a hit (Stage 3).
+
 ## Future game-wide initialization
 
 A possible future game-level `on start` handler complements, rather than replaces, the declarative starting location in `ego.location`. It would run once when starting or restarting a game, before the initial room's `on enter` handler. Restarting is semantically equivalent to starting a new game for this purpose. Room entry handlers still run on ordinary room entry, including initial entry; restoring a saved game is not a new game and must not rerun game-wide initialization.
