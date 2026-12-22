@@ -126,6 +126,10 @@ pub struct Machine {
     /// position for an object it draws; the tests' objects never collide,
     /// so it is the one they were given.
     pub objects: [Object; OBJECTS],
+    /// The cel `ego` had each time the logics redrew it: `draw` and `erase`
+    /// redraw every object that is being updated (`RestoreObjList` and
+    /// `ListInBack` in Sierra's `DRAW.C`), and `show.pic` shows them.
+    pub redrawn: Vec<u8>,
     /// The number of cels in each loop of each view, if known.
     views: Vec<Vec<u8>>,
     /// Whether something keeps `ego` from moving.
@@ -180,6 +184,7 @@ impl Machine {
             items: vec![0],
             start_items: vec![0],
             objects: Default::default(),
+            redrawn: Vec::new(),
             views: Vec::new(),
             blocked: false,
             words: Vec::new(),
@@ -204,6 +209,13 @@ impl Machine {
     pub fn with_views(mut self, views: &[&[u8]]) -> Self {
         self.views = views.iter().map(|cels| cels.to_vec()).collect();
         self
+    }
+
+    fn redraw(&mut self) {
+        let ego = self.objects[0];
+        if ego.drawn {
+            self.redrawn.push(ego.cel);
+        }
     }
 
     /// Animates and moves `ego` at the end of a cycle, as `Animate` in
@@ -553,6 +565,7 @@ impl Machine {
                 }
                 0x1A => {
                     self.events.push(Event::ShowPic);
+                    self.redraw();
                     1
                 }
                 0x23 => {
@@ -564,10 +577,12 @@ impl Machine {
                         arg(0)
                     );
                     object.drawn = true;
+                    self.redraw();
                     2
                 }
                 0x24 => {
                     self.object(arg(0)).drawn = false;
+                    self.redraw();
                     2
                 }
                 0x25 | 0x26 => {

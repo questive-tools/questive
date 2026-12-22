@@ -238,24 +238,42 @@ if (!isset(f202)) {                // ego is walking (see above)
         set.cel(o0, 0);
     }
 }
+if (isset(f204)) {                 // only if ego.set_view gives such
+    reset(f204);                   // a view (see below)
+    set.cel(o0, 0);
+}
 assignv(v203, v201);               // remember for the next cycle
 assignv(v204, v202);
 assignv(v205, v6);
 ```
 
-- The interpreter also turns `ego` between the logics and the advance, and keeps its cel if the new loop has it. If the new loop is shorter, that can be its last cel, and the interpreter would advance to cel 0. `qvc` knows how many cels each loop has, so only a view of two to four loops whose lengths differ gets the last two tests, and `ego.set_view` with such a view also sets cel 0 after `set.view`.
+- The interpreter also turns `ego` between the logics and the advance, and keeps its cel if the new loop has it. If the new loop is shorter, that can be its last cel, and the interpreter would advance to cel 0. `qvc` knows how many cels each loop has, so only a view of two to four loops whose lengths differ gets those two tests, and `ego.set_view` with such a view sets flag 204 after `set.view`, to start the walk again at the end of the cycle.
 - If `ego` can also have views that differ in this, the tests are inside `if (equaln(v206, VIEW))` for each view with `walk_from = 1`.
-- It is the last thing logic 0 does. A command's handler, which runs before it, may change `ego`'s view, and drawing or erasing an object in one redraws `ego` with the cel it has, which must not be cel 0 yet. It therefore comes just before the lines that remember `ego`'s position and direction, whose variables it uses until then, so it needs no variables or flags of its own.
+- It is the last thing logic 0 does. A command's handler, which runs before it, may change `ego`'s view, and drawing or erasing an object in one redraws `ego` with the cel it has, which must not be cel 0 yet. It therefore comes just before the lines that remember `ego`'s position and direction, whose variables it uses until then, so it needs no variables of its own. Flag 204 is reserved only in a game where `ego.set_view` gives a view with `walk_from = 1`.
 - A game in which `ego` has no such view has none of this code, and compiles to the same bytes as before.
-- When a room's `on draw` gives a walking `ego` a view whose loop is too short for its current cel, the interpreter itself falls back to cel 0, and the room is first shown with `ego` in that cel, until the end of that cycle. The walk starts in the next.
+- `set.view` itself shows cel 0 if the new loop does not have `ego`'s cel, and drawing or erasing an object, or `show.pic`, can put that on the screen before the interpreter advances it, for as long as a message is open. So if `ego` is walking and shows cel 0 after `ego.set_view`, or on entering a room whose `on draw` chose the view, cel 1 is shown at once, if the loop has it, and flag 204 is set, so that the walk starts at cel 1:
 
-This was run on interpreter 2.936 under DOSBox-X and on ScummVM 2026.1.0, with a test game, not part of the repository, whose cels each have a colour of their own, reading the colours from the screen about 80 times a second. The results were the same on both, except where noted:
+```text
+if (!isset(f202) && !equaln(v6, 0)) {
+    current.cel(o0, v201);         // v203 in a command's handler
+    if (equaln(v201, 0)) {
+        last.cel(o0, v201);
+        if (greatern(v201, 0)) {
+            set.cel(o0, 1);
+            set(f204);
+        }
+    }
+}
+```
+
+This was run on interpreter 2.936 under DOSBox-X and on ScummVM 2026.1.0, with a test game, not part of the repository, whose cels each have a colour of their own, reading the colours from the screen about 80 times a second. The results were the same on both:
 
 - With four loops of nine cels, `ego` walked `1 2 3 4 5 6 7 8 1 2 ...` in each direction for several rounds, and stood in cel 0 when stopped. Turning went on at the next cel.
 - With loops of 6, 3, 5 and 4 cels, turning between them at different moments always started at cel 1, and cel 0 was never seen.
 - `ego.set_view` while walking, among those views, one of two loops of three cels, one of a single cel, and one without `walk_from`, kept each view's own cycle. The view without it still walked through cel 0.
 - Saving while walking, restoring and restarting: the restored `ego` walked on without cel 0, and after a restart it stood in cel 0.
-- Walking from one room to another with the same view did not show cel 0 (seen on 2.936). Entering a room whose `on draw` gave a view with fewer cels showed it once on 2.936, as described above, and it was not seen on ScummVM.
+- Walking from one room to another did not show cel 0, with the same view (checked on 2.936) or with a view with fewer cels from the room's `on draw`.
+- A key handler that gave a walking `ego` another view, drew an object over it with `show` and then printed a message left `ego` in a step of its walk while the message was open, both for a view with loops of different lengths and for one too short for `ego`'s cel. Before cel 0 was kept back until the end of the cycle, both showed it standing there.
 - Under DOSBox-X with `cycles=300`, about the speed of an XT, `ego` walked at 10 cycles a second both with and without `walk_from = 1`, in an empty room. It has not been run on physical hardware yet.
 
 `cargo test` covers the same cases with a model of the interpreter's cycling, for turns and view changes at every cel.

@@ -128,7 +128,7 @@ use crate::source::Span;
 
 use super::code::{
     self, ARRIVAL_FLAG, ARRIVAL_X_VAR, ARRIVAL_Y_VAR, Code, DESTINATION_VAR, EGO, EGO_EDGE_VAR,
-    EGO_VIEW_VAR, PICTURE_VAR, STANDING_CEL,
+    EGO_VIEW_VAR, PICTURE_VAR, RESTART_WALK_FLAG, STANDING_CEL,
 };
 use super::logic::{self, Cond, Instr};
 use super::{v2, view};
@@ -158,15 +158,15 @@ const STARTED_FLAG: u8 = 200;
 const PLACE_EGO_FLAG: u8 = 201;
 /// The direction `ego` is moving in, set by the interpreter from the
 /// arrow keys: 0 when it is not moving.
-const EGO_DIR_VAR: u8 = 6;
+pub(super) const EGO_DIR_VAR: u8 = 6;
 /// `ego`'s position this cycle, and its position and direction last cycle.
-const EGO_X_VAR: u8 = 201;
+pub(super) const EGO_X_VAR: u8 = 201;
 const EGO_Y_VAR: u8 = 202;
-const LAST_X_VAR: u8 = 203;
+pub(super) const LAST_X_VAR: u8 = 203;
 const LAST_Y_VAR: u8 = 204;
 const LAST_DIR_VAR: u8 = 205;
 /// Set while `ego` is standing still.
-const STILL_FLAG: u8 = 202;
+pub(super) const STILL_FLAG: u8 = 202;
 /// The keys of the interpreter's standard interfaces, as Sierra's games
 /// bind them, each with the controller it sets and the command run when
 /// it is set. Each key has no ASCII code, and is given by its scan code.
@@ -358,6 +358,8 @@ struct Walks {
     views: Vec<(u8, bool)>,
     /// Whether every view `ego` can have is one.
     all: bool,
+    /// Whether `ego.set_view` gives one.
+    given: bool,
 }
 
 impl Walks {
@@ -375,6 +377,7 @@ impl Walks {
             .collect();
         Walks {
             all: walks.len() == all.len(),
+            given: code::gives_walking_view(game),
             views: walks,
         }
     }
@@ -392,7 +395,8 @@ impl Walks {
     /// advance to cel 0, if the loops' lengths differ. So a view with such
     /// loops starts the walk again, by setting cel 0, when `ego`'s direction
     /// changes, in the first cycle in a room, which may have given it the
-    /// view, and in `ego.set_view` (see [`Self::restarting`]).
+    /// view, and after `ego.set_view`, which sets [`RESTART_WALK_FLAG`]
+    /// rather than showing the standing cel while its handler still runs.
     ///
     /// This must be the last thing the main logic does before [`remember`]:
     /// a command's handler may change `ego`'s view, and one that draws an
@@ -427,15 +431,27 @@ impl Walks {
                 .map(|&(view, uneven)| Instr::If(Cond::EqualN(EGO_VIEW_VAR, view), wrap(uneven)))
                 .collect()
         };
-        vec![Instr::If(not(Cond::IsSet(STILL_FLAG)), body)]
+        let mut code = vec![Instr::If(not(Cond::IsSet(STILL_FLAG)), body)];
+        if self.given {
+            // A standing `ego` shows this cel already.
+            code.push(Instr::If(
+                Cond::IsSet(RESTART_WALK_FLAG),
+                vec![
+                    Instr::Reset(RESTART_WALK_FLAG),
+                    Instr::SetCel(EGO, STANDING_CEL),
+                ],
+            ));
+        }
+        code
     }
 
-    /// Whether `ego.set_view` starts the walk again, for each of the game's
-    /// views, numbered by `numbers`.
-    fn restarting(&self, numbers: &[Option<u8>]) -> Vec<bool> {
+    /// For each of the game's views, numbered by `numbers`, that is one,
+    /// whether `ego.set_view` starts the walk again.
+    fn by_view(&self, numbers: &[Option<u8>]) -> Vec<Option<bool>> {
+        let uneven = |number| self.views.iter().find(|&&(view, _)| view == number);
         numbers
             .iter()
-            .map(|number| number.is_some_and(|number| self.views.contains(&(number, true))))
+            .map(|number| number.and_then(uneven).map(|&(_, uneven)| uneven))
             .collect()
     }
 }
@@ -730,7 +746,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         .collect();
 
     let walks = Walks::new(game, views, &view_numbers);
-    let restarting = walks.restarting(&view_numbers);
+    let walks_by_view = walks.by_view(&view_numbers);
 
     // `ego`'s view number and starting position, if it is drawn. A starting
     // position is checked even without a view.
@@ -851,7 +867,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             .for_commands()
             .with_rooms(&room_numbers)
             .with_views(&view_numbers)
-            .with_restarting(&restarting)
+            .with_walks(&walks_by_view)
             .with_animated(&animated);
         main.push(command_block(
             game,
@@ -1007,7 +1023,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             let mut code = Code::new(&storage, Some(index), &mut messages, &mut diagnostics)
                 .with_pictures(&numbers)
                 .with_views(&view_numbers)
-                .with_restarting(&restarting)
+                .with_walks(&walks_by_view)
                 .with_rooms(&room_numbers)
                 .with_animated(&animated)
                 .with_world(game, &folded);
@@ -1150,6 +1166,21 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                     ],
                 ));
             }
+            // A view `on draw` has chosen may not have the cel `ego` walks
+            // in with.
+            let mut chosen = Vec::new();
+            set_view_calls(&folded_room.on_draw, &mut chosen);
+            let chosen: BTreeSet<u8> = chosen
+                .into_iter()
+                .filter(|&(view, _)| walks_by_view[view].is_some())
+                .filter_map(|(view, _)| view_numbers[view])
+                .collect();
+            on_enter.extend(chosen.into_iter().map(|view| {
+                Instr::If(
+                    Cond::EqualN(EGO_VIEW_VAR, view),
+                    vec![code::show_step(EGO_X_VAR)],
+                )
+            }));
             on_enter.push(Instr::Draw(EGO));
         }
         // Every managed object that can be in the room is set up, so that
@@ -4665,6 +4696,79 @@ mod tests {
             assert_ne!(first, 0);
             assert!(!cels(&mut game, DOWN, 10).contains(&0));
         }
+    }
+
+    #[test]
+    fn redraws_after_a_view_change_never_show_the_standing_cel() {
+        // Handlers that give `ego` a view and then draw an object, which
+        // redraws `ego`, before a message leaves it on the screen.
+        let text = "object ego { location = r; view = long; x = 80; y = 100; }\n\
+             view long { file = \"long.agv\"; walk_from = 1; }\n\
+             view short { file = \"short.agv\"; walk_from = 1; }\n\
+             view uneven { file = \"uneven.agv\"; walk_from = 1; }\n\
+             view two { file = \"two.agv\"; walk_from = 1; }\n\
+             unmanaged object box { view = long; }\n\
+             managed object hat { location = ego; name = \"hat\"; words = \"hat\";\n\
+                 on drop { ego.set_view(uneven); box.show(80, 100); print(\"hat\"); } }\n\
+             managed object cap { location = ego; name = \"cap\"; words = \"cap\";\n\
+                 on drop { ego.set_view(short); box.show(80, 100); print(\"cap\"); } }\n\
+             area a {\n\
+                 on key(F1) { ego.set_view(short); box.show(80, 100); print(\"short\"); }\n\
+                 on key(F2) { ego.set_view(uneven); box.show(80, 100); print(\"uneven\"); }\n\
+                 on key(F3) { ego.set_view(two); box.show(80, 100); print(\"two\"); }\n\
+                 room r { east = s; north = t; }\n\
+                 room s { west = r; on draw { ego.set_view(short); } }\n\
+                 room t { on draw { ego.set_view(uneven); } }\n\
+             }";
+        let views: [(&str, &[u8]); 4] = [
+            ("long.agv", &[9, 9, 9, 9]),
+            ("short.agv", &[3, 3, 3, 3]),
+            ("uneven.agv", &[6, 3, 5, 4]),
+            ("two.agv", &[2, 2, 2, 2]),
+        ];
+        type Change = fn(&mut super::super::sim::Machine);
+        // Each change, and the number of cels of loop 1 in the view given.
+        let changes: [(Change, u8); 7] = [
+            (|game| assert!(!game.press(0, 0x3B)), 3),
+            (|game| assert!(!game.press(0, 0x3C)), 3),
+            (|game| assert!(!game.press(0, 0x3D)), 2),
+            (|game| assert!(!game.type_line("drop hat")), 3),
+            (|game| assert!(!game.type_line("drop cap")), 3),
+            (|game| game.walk(2), 3),
+            (|game| game.walk(1), 3),
+        ];
+        for (i, (change, count)) in changes.into_iter().enumerate() {
+            for before in 1..=9 {
+                let mut game = walking(text, &views);
+                steps(&mut game, LEFT, before);
+                game.redrawn.clear();
+                change(&mut game);
+                assert!(!game.redrawn.is_empty(), "{i}");
+                assert!(
+                    !game.redrawn.contains(&0),
+                    "{i} {before}: {:?}",
+                    game.redrawn
+                );
+                // The walk goes on without a gap.
+                let cel = game.objects[0].cel;
+                assert_ne!(cel, 0, "{i} {before}");
+                let wanted: Vec<u8> = (0..4).map(|n| 1 + (cel + n) % (count - 1)).collect();
+                assert_eq!(cels(&mut game, LEFT, 4), wanted, "{i} {before}");
+            }
+            // Standing, or walking into something, `ego` keeps standing.
+            for dir in [0, LEFT] {
+                let mut game = walking(text, &views);
+                steps(&mut game, LEFT, 4);
+                game.blocked = true;
+                steps(&mut game, dir, 3);
+                game.redrawn.clear();
+                change(&mut game);
+                assert!(game.redrawn.iter().all(|&cel| cel == 0), "{i} {dir}");
+            }
+        }
+        // At the start, it stands.
+        let game = walking(text, &views);
+        assert!(game.redrawn.iter().all(|&cel| cel == 0));
     }
 
     #[test]

@@ -58,7 +58,10 @@ use crate::game::{
 use crate::source::Span;
 
 use super::logic::{Cond, Instr};
-use super::lower::{FORMAT_STRINGS, Messages, Piece, check_text, encode, escape, item_room};
+use super::lower::{
+    EGO_DIR_VAR, EGO_X_VAR, FORMAT_STRINGS, LAST_X_VAR, Messages, Piece, STILL_FLAG, check_text,
+    encode, escape, item_room,
+};
 
 /// The variables Questive may use: all but v0 to v26, which the
 /// interpreter uses, a margin above them, and v200 to v205, which the
@@ -106,6 +109,54 @@ pub const EGO: u8 = 0;
 
 /// The cel of each loop that shows `ego` standing.
 pub const STANDING_CEL: u8 = 0;
+
+/// Set when `ego` is to start its walk again at the end of the cycle, in a
+/// game that gives it a view with `walk_from = 1` (see
+/// [`gives_walking_view`]), which is the only kind that reserves it.
+pub const RESTART_WALK_FLAG: u8 = 204;
+
+/// Whether `game` gives `ego`, with `ego.set_view`, a view whose standing
+/// cel is not part of its walk.
+pub fn gives_walking_view(game: &Game) -> bool {
+    game.ego_views
+        .iter()
+        .any(|&(view, _)| game.views[view].walk_from == 1)
+}
+
+/// Shows a step of the walk rather than the standing cel, after `ego` has
+/// been given a view with `walk_from = 1`, if it is walking.
+///
+/// `set.view` shows cel 0 if the new loop does not have `ego`'s cel, and
+/// drawing or erasing any object, or showing the picture, then puts it on
+/// the screen before the interpreter next advances it, for as long as a
+/// message is open. So this shows cel 1, if the loop has it, and the walk
+/// starts again there at the end of the cycle.
+///
+/// `scratch` is a variable that is free here. `ego` was not standing last
+/// cycle, or in this one for a command's handler, if the still flag is not
+/// set; at the start of a game, when it has not been, `ego` has no
+/// direction.
+pub fn show_step(scratch: u8) -> Instr {
+    Instr::If(
+        Cond::All(vec![
+            Cond::Not(Box::new(Cond::IsSet(STILL_FLAG))),
+            Cond::Not(Box::new(Cond::EqualN(EGO_DIR_VAR, 0))),
+        ]),
+        vec![
+            Instr::CurrentCel(EGO, scratch),
+            Instr::If(
+                Cond::EqualN(scratch, STANDING_CEL),
+                vec![
+                    Instr::LastCel(EGO, scratch),
+                    Instr::If(
+                        Cond::GreaterN(scratch, STANDING_CEL),
+                        vec![Instr::SetCel(EGO, 1), Instr::Set(RESTART_WALK_FLAG)],
+                    ),
+                ],
+            ),
+        ],
+    )
+}
 
 /// Whether `game` changes `ego`'s view with `ego.set_view`, and so keeps
 /// it in [`EGO_VIEW_VAR`].
@@ -260,6 +311,9 @@ fn reserved(game: &Game) -> (Vec<u8>, Vec<u8>) {
     }
     if commands_move_ego(game) {
         vars.push(DESTINATION_VAR);
+    }
+    if gives_walking_view(game) {
+        flags.push(RESTART_WALK_FLAG);
     }
     (vars, flags)
 }
@@ -544,8 +598,9 @@ pub struct Code<'a> {
     pictures: &'a [Option<u8>],
     /// The number of each of the game's views that is used.
     views: &'a [Option<u8>],
-    /// Whether being given each view restarts `ego`'s walk.
-    restarting: &'a [bool],
+    /// For each view that walks from cel 1, whether being given it restarts
+    /// `ego`'s walk.
+    walks: &'a [Option<bool>],
     /// The logic number of each of the game's rooms.
     rooms: &'a [u8],
     /// The animated objects showing the game's objects.
@@ -595,7 +650,7 @@ impl<'a> Code<'a> {
             shown: BTreeSet::new(),
             pictures: &[],
             views: &[],
-            restarting: &[],
+            walks: &[],
             rooms: &[],
             animated: &NO_ANIMATED,
             world: None,
@@ -620,10 +675,11 @@ impl<'a> Code<'a> {
         self
     }
 
-    /// Gives whether being given each of the game's views restarts `ego`'s
-    /// walk (see [`super::lower`]'s `Walks`).
-    pub fn with_restarting(mut self, restarting: &'a [bool]) -> Self {
-        self.restarting = restarting;
+    /// Gives, for each of the game's views with `walk_from = 1`, whether
+    /// being given it restarts `ego`'s walk (see [`super::lower`]'s
+    /// `Walks`).
+    pub fn with_walks(mut self, walks: &'a [Option<bool>]) -> Self {
+        self.walks = walks;
         self
     }
 
@@ -956,8 +1012,18 @@ impl<'a> Code<'a> {
                 out.push(Instr::AssignN(EGO_VIEW_VAR, number));
                 if !self.drawing {
                     out.extend([Instr::LoadView(number), Instr::SetView(EGO, number)]);
-                    if self.restarting[*view] {
-                        out.push(Instr::SetCel(EGO, STANDING_CEL));
+                    if let Some(restarts) = self.walks[*view] {
+                        // The main logic's handlers run between finding
+                        // whether `ego` is still, which needs the position
+                        // it had, and remembering the one it has; a room's
+                        // run before both.
+                        out.push(show_step(match self.room {
+                            Some(_) => EGO_X_VAR,
+                            None => LAST_X_VAR,
+                        }));
+                        if restarts {
+                            out.push(Instr::Set(RESTART_WALK_FLAG));
+                        }
                     }
                 }
             }
