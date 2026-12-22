@@ -4653,6 +4653,44 @@ mod tests {
     }
 
     #[test]
+    fn the_default_action_runs_once_around_a_block() {
+        // Whichever `default()` comes first drops the shell, the one in the
+        // block or the one out of it, and the other does nothing. The locals must not share
+        // the flag that records it.
+        let block = format!(
+            "with ego.suspend_control {{ let $in = ego.has_control(); default(); \
+                             print(\"in $in\"); {TELL} }}"
+        );
+        let before = format!(
+            "let $out = ego.has_control(); default(); {block} \
+                              print(\"out $out\"); {TELL}"
+        );
+        let after = format!(
+            "{block} let $out = ego.has_control(); default(); \
+                             print(\"out $out\"); {TELL}"
+        );
+        for drop in [before, after] {
+            let mut game = play("room r {}", &drop);
+            assert_eq!(game.items[1], 255);
+            // It works each time, so nothing is left over from the last.
+            for _ in 0..2 {
+                game.steer(7);
+                game.cycle();
+                game.type_line("drop shell");
+                assert_eq!(
+                    game.printed(),
+                    ["Dropped.", "in false", "held", "out true", "free"],
+                    "{drop}"
+                );
+                assert_eq!(game.items[1], game.room());
+                assert!(game.control && !game.flags[usize::from(code::HOLD_FLAG)]);
+                game.type_line("take shell");
+                assert_eq!(game.printed(), ["Taken."]);
+            }
+        }
+    }
+
+    #[test]
     fn a_hold_keeps_the_arrow_keys_from_moving_ego() {
         // Nothing outlasts a block yet, so the hold is set by hand, as a
         // scripted walk or animation will leave it.
