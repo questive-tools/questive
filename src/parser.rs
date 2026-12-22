@@ -12,11 +12,12 @@
 //! binding    = ( "var" | "let" ) VAR "=" expr ";"
 //! handler    = "on" IDENT block
 //! block      = "{" stmt* "}"
-//! stmt       = call | method | assign | property | if | binding | block
+//! stmt       = call | method | assign | property | if | with | binding | block
 //! call       = IDENT "(" [ expr ( "," expr )* ] ")" ";"
 //! method     = IDENT "." IDENT "(" [ expr ( "," expr )* ] ")" ";"
 //! assign     = VAR ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expr ";"
 //! if         = "if" expr block [ "else" ( if | block ) ]
+//! with       = "with" IDENT "." IDENT block
 //! expr       = and ( "||" and )*
 //! and        = equality ( "&&" equality )*
 //! equality   = comparison ( ( "==" | "!=" ) comparison )*
@@ -29,7 +30,8 @@
 //! ```
 //!
 //! Keywords are identifiers recognized by position, except `true`, `false`
-//! and `with`, which are reserved and never names. Binary operators
+//! and `with`, which are reserved and never names. The only `with`
+//! statement is `with ego.suspend_control`, which is checked later. Binary operators
 //! associate to the left. Parsing stops at the first syntax error.
 //!
 //! To keep the parser's recursion and the tree shallow, areas, blocks,
