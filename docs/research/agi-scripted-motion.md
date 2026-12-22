@@ -1,6 +1,6 @@
 # Scripted motion and one-shot animation on AGI 2
 
-This investigation is for #171. It covers how the interpreter moves objects under program control, plays a loop once, chooses loops and gives control to the player and back. These facts constrain the proposed [scripted reactions](../DESIGN.md#scripted-reactions) for `ego`. As earlier investigations did, this reads Sierra's recovered source for an older interpreter (<https://github.com/lanceewing/agi>, commit `3762f8a6aa99453c834ece98c2d905d26f15d26f`), only as a reference for its behaviour, and compares it with ScummVM's AGI engine (`engines/agi`, commit `50c69af`). Nothing here has been run yet: each point is to be confirmed on 2.936, ScummVM and physical hardware while implementing.
+This investigation is for #171. It covers how the interpreter moves objects under program control, plays a loop once, chooses loops and gives control to the player and back. These facts constrain the design of [scripted reactions](../DESIGN.md#scripted-reactions) for `ego`. As earlier investigations did, this reads Sierra's recovered source for an older interpreter (<https://github.com/lanceewing/agi>, commit `3762f8a6aa99453c834ece98c2d905d26f15d26f`), only as a reference for its behaviour, and compares it with ScummVM's AGI engine (`engines/agi`, commit `50c69af`). The main points were then run on interpreter 2.936 and ScummVM, with [a probe game](#the-probe). Nothing here has been run on physical hardware.
 
 ## One interpreter cycle
 
@@ -19,7 +19,7 @@ So anything logic 0 does takes effect in step 5 of the same cycle. Anything step
 - `program.control` clears the interpreter's `userCtrl`, and `player.control` sets it and gives ego normal motion (`ProgramControl` and `PlayerControl` in `MOTION.C`). Under program control, the arrow keys do not change ego's direction (step 2 above). Typed input, `set.key` controllers and the save, restore and restart keys keep working, since they do not depend on `userCtrl`.
 - `userCtrl` is not a variable or a flag. **`move.obj` on ego clears it, and the end of that motion sets it again** (`LMoveObj`, `MoveObjF` and `EndMoveObj` in `MOTION.C` and `MOVETO.C`). So a game that calls `program.control` and then moves ego gets player control back when the move ends, unless it takes control again. ScummVM does the same (`inDestination` and `motionMoveObjStop` in `motion.cpp`).
 - `new.room` sets `userCtrl` (`NewRoom` in `NEWROOM.C`), so a room change always gives control back.
-- ScummVM saves and restores its equivalent, `playerControl` (`saveload.cpp`). In 2.936, a restore reads back a block of interpreter data that starts at `saveStart` (`RestoreGame` in `RESTGAME.C`). The recovered source does not show whether `userCtrl` is in that block. **To verify on 2.936.** Until that is known, a game should not rely on the interpreter keeping program control across a restore. If it is not kept, an arrow key can set `v6` before logic 0 runs, and `program.control` does not clear it. Logic 0 must also set `v6` to the direction it wants, or to 0, in every such cycle. Ego's direction is copied from `v6` again after logic 0 and before ego moves, so that is enough to discard the key.
+- ScummVM saves and restores its equivalent, `playerControl` (`saveload.cpp`). In 2.936, a restore reads back a block of interpreter data that starts at `saveStart` (`RestoreGame` in `RESTGAME.C`). The recovered source does not show whether `userCtrl` is in that block, but **2.936 does keep it**: a game saved under program control is under program control after a restore, and one saved under the player's control is under the player's (see [the probe](#the-probe)). An interpreter that did not keep it would need care: an arrow key can set `v6` before logic 0 runs, and `program.control` does not clear it. Logic 0 must also set `v6` to the direction it wants, or to 0, in every such cycle. Ego's direction is copied from `v6` again after logic 0 and before ego moves, so that is enough to discard the key.
 - One gap needs care. If a motion ends in step 5 (see below), `userCtrl` is already set when the next cycle reads input. An arrow key pressed then gives ego a direction before logic 0 runs. If logic 0 then calls `program.control` again, ego keeps that direction with normal motion and walks on by itself. To take control back cleanly, logic 0 must also stop ego, for example with `stop.motion`, which clears ego's direction and `v6`.
 
 ## Moving an object to a point
@@ -70,7 +70,7 @@ So for a view with five or more loops, such as Dino Family's Graham with walking
 - **Compiler-managed selection in one view.** Logic 0 maps ego's direction to a loop with the same table as `fourLoop`, and calls `set.loop` when it changes. The cost is a test of `v6` and a few comparisons each cycle, but only in a game whose ego can have such a view. The selection has to match the interpreter's timing, which picks the loop on cycles in which the object moves.
 - **Splitting the view.** The compiler would build a four-loop walking view and a view for the other loops, and switch between them with `set.view`. Walking then costs nothing per cycle, but each switch loads a view and may move ego (see [Changing ego's view](../agi-backend.md#changing-egos-view)). The split views also take two script buffer entries and two view numbers instead of one.
 
-The per-cycle cost of the first option is to be measured on XT-class hardware (phaistos) before choosing.
+**The first option is chosen, provisionally.** At about XT speed in DOSBox-X, it costs less than 1% (see [the probe](#the-probe)). The plan was to measure it on XT-class hardware (phaistos) before choosing, but that machine is not available for now, so the measurement is deferred and does not hold up the implementation. An emulator's cycle count is not a physical measurement, and the choice can be revisited once phaistos is.
 
 ## Room changes, saving and restarting
 
@@ -78,9 +78,40 @@ The per-cycle cost of the first option is to be measured on XT-class hardware (p
 - A save holds every animated object's state, including its motion, its target and flag, its cycle type and whether its loop is fixed (`ReadSave(fd, aniObj)` in `RESTGAME.C`), as well as every variable and flag. So a game saved during a scripted move or a one-shot loop goes on with them after a restore, apart from the question about `userCtrl` above.
 - A restart resets all of this as for a new game (`ResetAll` in `INIT.C`).
 
+## The probe
+
+[`agi-scripted-motion/probe.py`](agi-scripted-motion/probe.py) writes hand-assembled games that play scenarios by themselves and log `ego`'s state each cycle, and [its README](agi-scripted-motion/README.md) describes them and how to run them. They were run on interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, which emulates 2.917 for such a game. [The log from 2.936](agi-scripted-motion/results-2.936.txt) is kept with them. ScummVM's was the same in every scenario, line for line, except for the flag noted below.
+
+**`move.obj`:**
+
+- With `end.of.loop(o0, f100)` after a `move.obj` to column 120, `ego` stopped at column 100, the flag's number.
+- With `move.obj` to column 77 after `end.of.loop`, 2.936 set flag 77 when the loop ended, and never the loop's own flag. ScummVM set neither.
+- After `stop.motion` during a `move.obj` with a step of 4, `ego` went on walking by 4. After a second `move.obj`, with a step of 2, had replaced the first and ended normally, `ego` also walked by 4.
+
+**Steering through `v6`,** as [the design](../DESIGN.md#scripted-reactions) proposes:
+
+- `ego` walked and played a loop at once, whichever started first and whichever ended first, and when both ended together. Walks stopped where they should, and no other flag changed.
+- `ego` stood still for one cycle when its loop ended, and `v6` was 0 in the next. Setting `v6` again in that cycle continued the walk.
+- Walks that an edge or the horizon cut short set `v2` and were blocked. Walks that ended exactly at an edge, or stopped short of it only because of the step, did not set `v2` and were reached.
+- Walks against a control line were blocked after two cycles without getting nearer. A loop that ended during a walk, or cels that widened beside the right edge, did not end the walk early.
+- Pressing the arrow keys all the time changed no walk. `ego` obeyed them again once a walk had ended.
+
+**Turning.** A view of six loops with compiler-managed selection showed the same loop and cel in every cycle as a view of four loops that the interpreter turns, through all eight directions and stops.
+
+**Restoring.** Both interpreters kept program control, and the player's, across a restore in the same session. `ego` did not move while the arrow keys were pressed after a restore under program control, with or without logic 0 clearing `v6`.
+
+**Speed.** `ego` walked to and fro among three other animated objects, with the logic `qvc` generates to show it standing still, for 30 seconds with no delay between cycles (`v10` = 0) and `cycles=300`, about the speed of an XT. Two runs of each gave the same counts:
+
+| Build | Cycles | Per second | Slower by |
+|---|---|---|---|
+| Four loops, turned by the interpreter | 491 | 16.4 | |
+| Six loops, never turned | 491 | 16.4 | 0% |
+| Six loops, turned by logic 0 | 488 | 16.3 | 0.6% |
+| The same, with a scripted walk's checks in every cycle | 466 | 15.5 | 5.1% |
+
+At normal speed the interpreter runs 10 cycles a second, so all of them leave time to spare in this small game. The walk's checks are only needed while a walk is under way. ScummVM does not limit its speed as an XT does, so it was not measured.
+
 ## To verify
 
-- What happens to `userCtrl` across a save and a restore on 2.936.
-- On 2.936: that `move.obj` and `end.of.loop` overwrite each other as described, and that ego under program control with normal motion follows `v6`.
-- On 2.936 and ScummVM: scripted moves that end at the target, at a screen edge with and without an exit, at the horizon, against a control line and against another object; a one-shot loop alongside a move, ending before, after and in the same cycle; saving, restoring and restarting during each; and a room change during each.
-- The per-cycle cost of compiler-managed loop selection on phaistos, compared with a game without it.
+- On 2.936 and ScummVM, with the implementation: a scripted walk against another object; exits, which the probe does not have; restarting; and a room change during a walk or a one-shot loop. A restore during a walk or a loop, and one in a new session, were not tested either.
+- On physical hardware: all of the above. On phaistos, once it is available: the speed builds, compared with the table above.
