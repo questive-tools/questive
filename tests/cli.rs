@@ -959,13 +959,26 @@ warning: `ego` walks with cels of different widths, which can stop it near obsta
         warning("walking_three_loops", &view_of(&[&[7, 7], &[9], &[3, 12]])),
         ""
     );
-    // With five loops, only loop 0 is.
+    // With five or more loops, the first four are, as if it had four, and
+    // the others may hold animations of any size.
     assert_eq!(
         warning(
             "walking_five_loops",
-            &view_of(&[&[7], &[1, 2], &[1, 2], &[1, 2], &[1, 2]])
+            &view_of(&[&[7], &[5, 5], &[6], &[7], &[1, 2]])
         ),
         ""
+    );
+    let found = warning(
+        "walking_six_loops",
+        &view_of(&[&[7], &[7], &[7, 8], &[7], &[1, 2], &[3, 9]]),
+    );
+    let notes: Vec<_> = found
+        .lines()
+        .filter(|l| l.contains("the cels of loop"))
+        .collect();
+    assert_eq!(
+        notes,
+        ["  = note: the cels of loop 2, shown as `ego` walks down, are from 7 to 8 pixels wide"]
     );
     let found = warning("walking_two_loops", &view_of(&[&[7, 8], &[7]]));
     assert!(found.contains("loop 0, shown as `ego` walks right, are from 7 to 8"));

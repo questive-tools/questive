@@ -65,7 +65,7 @@ ScummVM stores the two separately but reproduces this deliberately, since Sierra
 
 Without `fix.loop`, `Animate` picks the loop from the direction, and changes it only on cycles in which the object moves. With two or three loops it uses the table `twoLoop`, and with four `fourLoop`. With one loop it never changes the loop.
 
-**With five or more loops, interpreters differ.** In the recovered source, and in ScummVM except for King's Quest IV, the loop never changes. But interpreter 2.936 itself, run in DOSBox-X, turned views of five and six loops with loops 0 to 3, just as it turned a view of four (see [the probe](#the-probe)). So the recovered source is not exactly 2.936 here. Questive's documents and compiler had relied on it: `walking_loops` in `src/agi/view.rs` counts only loop 0 of such a view, which #178 is to correct.
+**With five or more loops, interpreters differ.** In the recovered source, and in ScummVM except for King's Quest IV, the loop never changes. But interpreter 2.936 itself, run in DOSBox-X, turned views of five and six loops with loops 0 to 3, just as it turned a view of four (see [the probe](#the-probe)). So the recovered source is not exactly 2.936 here. Questive's documents and compiler had relied on it, until #178 made logic 0 choose the loop (see [Views with five or more loops](../agi-backend.md#views-with-five-or-more-loops)).
 
 `fix.loop` stops the selection, and `release.loop` allows it again. The selection does not depend on who controls the object, so a scripted walk of ego also turns it unless its loop is fixed.
 

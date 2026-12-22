@@ -93,6 +93,15 @@ pub enum Instr {
     /// `last.cel(oN, vV)`: stores the number of the last cel of object N's
     /// current loop in variable V.
     LastCel(u8, u8),
+    /// `set.loop`: shows a loop of the object's view, which must have it,
+    /// keeping the object's cel if the loop has it.
+    SetLoop(u8, u8),
+    /// `current.loop`: the number of the loop the object shows, into a
+    /// variable.
+    CurrentLoop(u8, u8),
+    /// `number.of.loops`: how many loops the object's view has, into a
+    /// variable.
+    NumberOfLoops(u8, u8),
     /// `current.cel(oN, vV)`: stores the number of object N's current cel in
     /// variable V.
     CurrentCel(u8, u8),
@@ -225,6 +234,9 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
             Instr::SetViewV(object, var) => out.extend([0x2A, *object, *var]),
             Instr::GetPosn(object, x, y) => out.extend([0x27, *object, *x, *y]),
             Instr::SetCel(object, cel) => out.extend([0x2F, *object, *cel]),
+            Instr::SetLoop(object, lp) => out.extend([0x2B, *object, *lp]),
+            Instr::CurrentLoop(object, var) => out.extend([0x33, *object, *var]),
+            Instr::NumberOfLoops(object, var) => out.extend([0x35, *object, *var]),
             Instr::LastCel(object, var) => out.extend([0x31, *object, *var]),
             Instr::CurrentCel(object, var) => out.extend([0x32, *object, *var]),
             Instr::StopCycling(object) => out.extend([0x46, *object]),

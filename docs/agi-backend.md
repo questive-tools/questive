@@ -193,7 +193,7 @@ With `palette = strict`, any other opaque colour is an error giving the colour a
 
 `ego` is animated object 0. If it has a view, every room logic adds it to the animated objects and draws it when the room is entered, because `new.room` removes every object from the screen. The interpreter then does the rest natively: the arrow keys move `ego` (pressing one again stops it), it is animated with the loop for its direction while it moves, and it is drawn in front of or behind parts of the picture according to the picture's priority screen. It cannot walk onto the picture's control lines that block movement (priority 0) or past the horizon. A view meant for walking has a loop for each direction, in the interpreter's order: right, left, down, up.
 
-The interpreter chooses `ego`'s loop from its direction only when the view has two, three or four loops (`twoLoop` and `fourLoop` in Sierra's `ANIMATE.C`): with two or three it uses loops 0 and 1, and with four all four. With one loop it never changes the loop, and `ego` walks with loop 0. `qvc` assumes the same of five or more, which is right for ScummVM, but interpreter 2.936 turns such a view with loops 0 to 3, as if it had four (see [the research](research/agi-scripted-motion.md#choosing-the-loop)). #178 is to make them turn everywhere, and to treat those four as walking loops. These are the walking loops; any other loop, such as loop 2 of a three-loop view, is never shown by walking and may hold a special animation of any size. The interpreter tests the whole width of `ego`'s bottom row, using the cel being shown, against block lines and the screen edges, so if the cels of a walking loop differ in width, how close `ego` can come to an obstacle on its right changes as the cels cycle, and `ego` can be stopped or moved back depending on which cel is showing. `qvc` therefore warns, at the `view` property of `ego`, or for a view `ego.set_view` gives it, where it is first given, about each walking loop whose cels differ in width, giving the loop and its narrowest and widest cels, whether or not the game has exits. Loops of different widths from each other are not warned about. The warning at an `east` exit described in [Moving between rooms](#moving-between-rooms) is separate, as it concerns a particular exit, so loop 0 can be warned about in both places.
+The interpreter chooses `ego`'s loop from its direction only when the view has two, three or four loops (`twoLoop` and `fourLoop` in Sierra's `ANIMATE.C`): with two or three it uses loops 0 and 1, and with four all four. With one loop it never changes the loop, and `ego` walks with loop 0. With five or more, interpreters differ, so logic 0 turns `ego` with loops 0 to 3, as if the view had four (see [Views with five or more loops](#views-with-five-or-more-loops)). These are the walking loops; any other loop, such as loop 2 of a three-loop view or loop 4 of a six-loop view, is never shown by walking and may hold a special animation of any size. The interpreter tests the whole width of `ego`'s bottom row, using the cel being shown, against block lines and the screen edges, so if the cels of a walking loop differ in width, how close `ego` can come to an obstacle on its right changes as the cels cycle, and `ego` can be stopped or moved back depending on which cel is showing. `qvc` therefore warns, at the `view` property of `ego`, or for a view `ego.set_view` gives it, where it is first given, about each walking loop whose cels differ in width, giving the loop and its narrowest and widest cels, whether or not the game has exits. Loops of different widths from each other are not warned about. The warning at an `east` exit described in [Moving between rooms](#moving-between-rooms) is separate, as it concerns a particular exit, so loop 0 can be warned about in both places.
 
 The interpreter goes on cycling an object's cels whether or not it moves, so on its own `ego` walks on the spot when it stops. Sierra's games stop the cycling in their own logic, and so does logic 0 of every game where `ego` has a view, after the room's logic has run:
 
@@ -219,6 +219,35 @@ assignv(v205, v6);
 ```
 
 `ego` is still when the player has stopped it, and when it walks into something without moving, such as a block line or an edge without an exit: its direction is unchanged, but so is its position. Space Quest II's logic 0 makes the same tests. Comparing the direction too means `ego` starts walking again at once: in the cycle a key is pressed, its direction changes before it has moved. While still, `ego` shows cel 0 of the loop for the direction it last faced. Using cel 0 of each loop as the standing pose is a convention of Questive's AGI backend, not part of the AGI view format, which gives no cel a special meaning; Sierra's games choose their own poses in their logic. A view for `ego` should draw it standing in cel 0 of each loop. Choosing other standing poses, or idle animations, is left for later. This runs after the room's logic because `set.cel` needs `ego`'s view, which `new.room` removes and the room's logic sets again.
+
+### Views with five or more loops
+
+Interpreter 2.936 turns such a view with loops 0 to 3, but ScummVM never changes its loop (see [the research](research/agi-scripted-motion.md#choosing-the-loop)). So if `ego` can have one, logic 0 chooses the loop, as both do for a view of four:
+
+```text
+if (greatern(v6, 0)) {             // ego has a direction
+    current.loop(o0, v203);
+    if (greatern(v6, 1) && lessn(v6, 5) && !equaln(v203, 0)) {
+        set.loop(o0, 0);           // right, and its diagonals
+    }
+    if (greatern(v6, 5) && !equaln(v203, 1)) {
+        set.loop(o0, 1);           // left, and its diagonals
+    }
+    if (equaln(v6, 5) && !equaln(v203, 2)) {
+        set.loop(o0, 2);           // down
+    }
+    if (equaln(v6, 1) && !equaln(v203, 3)) {
+        set.loop(o0, 3);           // up
+    }
+}
+```
+
+- It compares the loop shown in every cycle, instead of waiting for `v6` to change: `ego.set_view` can leave `ego` walking on in loop 0 of its new view. A standing `ego` keeps its loop.
+- It runs after the room's logic and the commands, which may change `ego`'s view, and before [the code for `walk_from`](#keeping-the-standing-cel-out-of-the-walk), which must see the loop turned to. The interpreter would choose the loop just after logic 0 ends, so `ego` turns in the same cycle as in a view of four loops. `v203` is free until logic 0 remembers `ego`'s position in it, last.
+- If `ego` can also have a view of fewer loops, `number.of.loops(o0, v203)` runs first, and the outer test also needs `greatern(v203, 4)`.
+- A game in which `ego` has no such view has none of this code, and compiles to the same bytes as before.
+
+**Checked** on interpreter 2.936 in DOSBox-X and on ScummVM 2026.1.0, with a test game whose loops and cels each have a colour, read from the screen continuously. The results were the same on both. A view of six loops, walking from cel 1, turned in the four directions and the four diagonals, and stood in the loop it last walked with. Walking on in a view of one loop, in each of the four directions, and given the view of six, `ego` turned at once. Given it while standing, `ego` kept loop 0 until it walked, even the way it had walked before. It also turned after switching between views of one, four, five and six loops, on entering a room whose `on draw` gave the view, and after restoring and restarting. On entering that room, 2.936 showed loop 0 for a moment before `ego` turned, as it does with a view of four loops. `cargo test` compares every cycle with a view of four loops, in a model of both interpreters.
 
 ### Keeping the standing cel out of the walk
 
@@ -247,7 +276,7 @@ assignv(v204, v202);
 assignv(v205, v6);
 ```
 
-- The interpreter also turns `ego` between the logics and the advance, and keeps its cel if the new loop has it. If the new loop is shorter, that can be its last cel, and the interpreter would advance to cel 0. `qvc` knows how many cels each loop has, so only a view of two to four loops whose lengths differ gets those two tests, and `ego.set_view` with such a view sets flag 204 after `set.view`, to start the walk again at the end of the cycle.
+- The interpreter also turns `ego` between the logics and the advance, and keeps its cel if the new loop has it. If the new loop is shorter, that can be its last cel, and the interpreter would advance to cel 0. `qvc` knows how many cels each loop has, so only a view of two or more loops whose lengths differ, among its first four, gets those two tests, and `ego.set_view` with such a view sets flag 204 after `set.view`, to start the walk again at the end of the cycle.
 - If `ego` can also have views that differ in this, the tests are inside `if (equaln(v206, VIEW))` for each view with `walk_from = 1`.
 - It is the last thing logic 0 does. A command's handler, which runs before it, may change `ego`'s view, and drawing or erasing an object in one redraws `ego` with the cel it has, which must not be cel 0 yet. It therefore comes just before the lines that remember `ego`'s position and direction, whose variables it uses until then, so it needs no variables of its own. Flag 204 is reserved only in a game where `ego.set_view` gives a view with `walk_from = 1`. There, every `ego.set_view`, in `on draw` too, resets it before anything else, so that a restart one view asked for is never applied to another given before the cycle ends.
 - A game in which `ego` has no such view has none of this code, and compiles to the same bytes as before.

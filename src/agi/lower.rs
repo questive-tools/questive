@@ -350,6 +350,67 @@ fn remember() -> [Instr; 3] {
     ]
 }
 
+/// Every view `ego` can have, by its index in `game.views`.
+fn ego_views(game: &Game) -> BTreeSet<usize> {
+    game.ego_view
+        .into_iter()
+        .chain(game.ego_views.iter().map(|&(view, _)| view))
+        .collect()
+}
+
+/// Turns `ego` to the walking loop for its direction, if its view has five
+/// or more loops.
+///
+/// Interpreter 2.936 does this itself, but Sierra's `ANIMATE.C` and ScummVM
+/// turn only views of two to four loops. This chooses the loops they choose
+/// for a view of four, so on 2.936 it changes nothing.
+///
+/// It compares the loop shown in every cycle, rather than waiting for the
+/// direction to change, since `ego.set_view` or a new room can leave another
+/// loop showing while `ego` walks on. Without a direction, `ego` keeps the
+/// loop it has.
+///
+/// The interpreter turns `ego` after the logics have run, so this comes after
+/// the commands, whose handlers may change `ego`'s view, and before
+/// [`Walks::code`], which must see the loop turned to. It uses a variable
+/// [`remember`] sets, which must follow it.
+fn turning(game: &Game, views: &[Option<view::Checked>]) -> Vec<Instr> {
+    let all = ego_views(game);
+    let turned = all
+        .iter()
+        // An invalid view has been reported.
+        .filter(|&&view| views[view].is_some_and(|view| view.loops > 4))
+        .count();
+    if turned == 0 {
+        return Vec::new();
+    }
+    let scratch = LAST_X_VAR;
+    let after = |dir| Cond::GreaterN(EGO_DIR_VAR, dir);
+    let turn = |mut toward: Vec<Cond>, lp| {
+        toward.push(Cond::Not(Box::new(Cond::EqualN(scratch, lp))));
+        Instr::If(Cond::All(toward), vec![Instr::SetLoop(EGO, lp)])
+    };
+    // Directions go clockwise from 1, up. A diagonal is right or left.
+    let choose = vec![
+        Instr::CurrentLoop(EGO, scratch),
+        turn(vec![after(1), Cond::LessN(EGO_DIR_VAR, 5)], 0),
+        turn(vec![after(5)], 1),
+        turn(vec![Cond::EqualN(EGO_DIR_VAR, 5)], 2),
+        turn(vec![Cond::EqualN(EGO_DIR_VAR, 1)], 3),
+    ];
+    if turned == all.len() {
+        return vec![Instr::If(after(0), choose)];
+    }
+    // `ego` can also have views the interpreter turns, or that never turn.
+    vec![
+        Instr::NumberOfLoops(EGO, scratch),
+        Instr::If(
+            Cond::All(vec![after(0), Cond::GreaterN(scratch, 4)]),
+            choose,
+        ),
+    ]
+}
+
 /// The views `ego` can have that walk from cel 1, with `walk_from = 1`,
 /// so that their standing cel is not part of the walk.
 struct Walks {
@@ -364,11 +425,7 @@ struct Walks {
 
 impl Walks {
     fn new(game: &Game, views: &[Option<view::Checked>], numbers: &[Option<u8>]) -> Self {
-        let all: BTreeSet<usize> = game
-            .ego_view
-            .into_iter()
-            .chain(game.ego_views.iter().map(|&(view, _)| view))
-            .collect();
+        let all = ego_views(game);
         let walks: Vec<(u8, bool)> = all
             .iter()
             .filter(|&&view| game.views[view].walk_from == 1)
@@ -745,6 +802,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         })
         .collect();
 
+    let turning = turning(game, views);
     let walks = Walks::new(game, views, &view_numbers);
     let walks_by_view = walks.by_view(&view_numbers);
 
@@ -854,7 +912,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     main.push(Instr::CallV(ROOM_VAR));
     if ego.is_some() {
         main.extend(standing());
-        if walks.views.is_empty() {
+        if walks.views.is_empty() && turning.is_empty() {
             main.extend(remember());
         }
     }
@@ -893,7 +951,8 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         ));
         commands_shown = code.shown().clone();
     }
-    if ego.is_some() && !walks.views.is_empty() {
+    if ego.is_some() && !(walks.views.is_empty() && turning.is_empty()) {
+        main.extend(turning);
         main.extend(walks.code());
         main.extend(remember());
     }
@@ -4961,12 +5020,11 @@ mod tests {
         assert_eq!(cels(&mut game, 0, 2), [0, 0]);
         assert_eq!(cels(&mut game, RIGHT, 9), [1, 2, 3, 4, 5, 6, 7, 8, 1]);
 
-        // One walking cel, one cel, and views that never turn.
+        // One walking cel, one cel, and a view that never turns.
         for (loops, wanted) in [
             (&[2, 2][..], [1, 1, 1, 1]),
             (&[1], [0, 0, 0, 0]),
             (&[3], [1, 2, 1, 2]),
-            (&[3, 1, 1, 1, 7], [1, 2, 1, 2]),
         ] {
             let mut game = walking(&from_1, &[("v.agv", loops)]);
             assert_eq!(cels(&mut game, RIGHT, 4), wanted, "{loops:?}");
@@ -4998,6 +5056,168 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Directions in an order that turns between each kind, with stops.
+    const WANDER: [u8; 16] = [3, 7, 1, 5, 2, 0, 6, 4, 8, 0, 1, 3, 5, 7, 0, 5];
+
+    /// Runs `test` on machines that turn views of five or more loops
+    /// themselves, as 2.936 does, and that do not, as ScummVM does not.
+    fn on_both(
+        text: &str,
+        views: &[(&str, &[u8])],
+        test: impl Fn(&mut super::super::sim::Machine),
+    ) {
+        for turns_all in [false, true] {
+            let mut game = walking(text, views);
+            game.turns_all = turns_all;
+            test(&mut game);
+        }
+    }
+
+    #[test]
+    fn views_of_five_or_more_loops_turn_like_views_of_four() {
+        // The same loops and cels in every cycle, however many cels the
+        // other loops have, as a view of the first four loops alone, which
+        // the interpreter turns.
+        for walk_from in ["", "walk_from = 1;"] {
+            let text = walker(walk_from);
+            for four in [[4, 4, 4, 4], [6, 3, 5, 4], [9, 2, 4, 1]] {
+                for more in [&[1][..], &[4, 4], &[9, 1, 2, 7]] {
+                    let loops = [&four[..], more].concat();
+                    for cycles in 1..=7 {
+                        let wander = |game: &mut super::super::sim::Machine| {
+                            WANDER.map(|dir| steps(game, dir, cycles))
+                        };
+                        let wanted = wander(&mut walking(&text, &[("v.agv", &four)]));
+                        on_both(&text, &[("v.agv", &loops)], |game| {
+                            assert_eq!(wander(game), wanted, "{walk_from} {loops:?} {cycles}");
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ego_turns_at_once_when_given_a_view_of_five_or_more_loops() {
+        // The view of one loop shows loop 0 whichever way `ego` walks.
+        let text = "object ego { location = r; view = one; x = 80; y = 100; }\n\
+             view one { file = \"one.agv\"; }\n\
+             view five { file = \"five.agv\"; }\n\
+             view six { file = \"six.agv\"; walk_from = 1; }\n\
+             managed object hat { location = ego; name = \"hat\"; words = \"hat\";\n\
+                 on drop { default(); ego.set_view(six); } }\n\
+             room r { east = s; west = s; north = s; south = s;\n\
+                 on key(F1) { ego.set_view(one); } on key(F2) { ego.set_view(five); }\n\
+                 on key(F3) { ego.set_view(six); } }\n\
+             room s { on draw { ego.set_view(six); } }";
+        let views: [(&str, &[u8]); 3] = [
+            ("one.agv", &[4]),
+            ("five.agv", &[4, 4, 4, 4, 1]),
+            ("six.agv", &[5, 3, 4, 2, 7, 1]),
+        ];
+        type Change = fn(&mut super::super::sim::Machine);
+        let changes: [Change; 3] = [
+            |game| assert!(!game.press(0, 0x3C)),
+            |game| assert!(!game.press(0, 0x3D)),
+            |game| assert!(!game.type_line("drop hat")),
+        ];
+        for (dir, lp) in [
+            (1, 3),
+            (2, 0),
+            (3, 0),
+            (4, 0),
+            (5, 2),
+            (6, 1),
+            (7, 1),
+            (8, 1),
+        ] {
+            for change in changes {
+                on_both(text, &views, |game| {
+                    assert_eq!(steps(game, dir, 3).last().unwrap().0, 0);
+                    change(game);
+                    assert_eq!(game.objects[0].lp, lp, "{dir}");
+                    assert!(steps(game, dir, 9).iter().all(|&(shown, _)| shown == lp));
+                });
+                // Standing, it keeps the loop until it walks, even the way it
+                // faced before.
+                on_both(text, &views, |game| {
+                    steps(game, dir, 3);
+                    steps(game, 0, 1);
+                    change(game);
+                    assert_eq!(steps(game, 0, 3), [(0, 0); 3]);
+                    assert_eq!(steps(game, dir, 1)[0].0, lp, "{dir}");
+                });
+            }
+        }
+        // Entering a room, walking on. The edges are 1 to 4 clockwise from
+        // the top.
+        for (edge, dir, lp) in [(1, 1, 3), (2, 3, 0), (3, 5, 2), (4, 7, 1)] {
+            on_both(text, &views, |game| {
+                steps(game, dir, 3);
+                game.walk(edge);
+                assert_eq!((game.room(), game.objects[0].lp), (2, lp));
+                let steps = steps(game, dir, 9);
+                assert!(steps.iter().all(|&(shown, cel)| shown == lp && cel != 0));
+            });
+        }
+        // The view of one loop still never turns, after the others.
+        on_both(text, &views, |game| {
+            game.press(0, 0x3D);
+            steps(game, LEFT, 3);
+            game.press(0, 0x3B);
+            assert!(steps(game, UP, 3).iter().all(|&(lp, _)| lp == 0));
+        });
+    }
+
+    #[test]
+    fn a_view_of_five_or_more_loops_turns_after_restoring_and_restarting() {
+        on_both(&walker(""), &[("v.agv", &[4, 4, 4, 4, 2])], |game| {
+            steps(game, LEFT, 3);
+            let saved = game.save();
+            let wanted = steps(game, LEFT, 6);
+            steps(game, UP, 2);
+            game.restore(&saved);
+            // Restoring runs a cycle.
+            assert_eq!(steps(game, LEFT, 5), wanted[1..]);
+            game.restart();
+            assert_eq!(steps(game, DOWN, 1)[0].0, 2);
+        });
+    }
+
+    #[test]
+    fn only_games_with_a_view_of_five_or_more_loops_choose_the_loop() {
+        let main = |text: &str, views: &[(&str, &[u8])]| {
+            let files: Vec<_> = views.iter().map(|&(n, l)| (n, loops_view(l))).collect();
+            decode(&compile(text, &files).unwrap().logics[0]).0
+        };
+        let chosen = [Instr::CurrentLoop(EGO, LAST_X_VAR)];
+        let counted = [Instr::NumberOfLoops(EGO, LAST_X_VAR)];
+        for loops in [&[2][..], &[2, 2], &[2, 2, 2], &[2, 2, 2, 2]] {
+            let main = main(&walker(""), &[("v.agv", loops)]);
+            assert!(!contains(&main, &chosen) && !contains(&main, &counted));
+        }
+        let five: &[u8] = &[2; 5];
+        let alone = main(&walker(""), &[("v.agv", five)]);
+        assert!(contains(&alone, &chosen) && !contains(&alone, &counted));
+        // With another kind of view, it tests which kind `ego` has.
+        let text = "object ego { location = r; view = v; x = 80; y = 100; }\n\
+             view v { file = \"v.agv\"; } view w { file = \"w.agv\"; }\n\
+             room r { on key(F1) { ego.set_view(w); } }";
+        let mixed = main(text, &[("v.agv", five), ("w.agv", &[2])]);
+        assert!(contains(&mixed, &chosen) && contains(&mixed, &counted));
+        let both = main(text, &[("v.agv", five), ("w.agv", five)]);
+        assert!(contains(&both, &chosen) && !contains(&both, &counted));
+        // A view of five loops only an unmanaged object has does not count.
+        let text = "object ego { location = r; view = v; x = 80; y = 100; }\n\
+             view v { file = \"v.agv\"; } view w { file = \"w.agv\"; }\n\
+             unmanaged object box { view = w; }\n\
+             room r { on enter { box.show(9, 100); } }";
+        assert!(!contains(
+            &main(text, &[("v.agv", &[2]), ("w.agv", five)]),
+            &chosen
+        ));
     }
 
     #[test]
