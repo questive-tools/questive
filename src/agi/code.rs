@@ -110,9 +110,10 @@ pub const EGO: u8 = 0;
 /// The cel of each loop that shows `ego` standing.
 pub const STANDING_CEL: u8 = 0;
 
-/// Set when `ego` is to start its walk again at the end of the cycle, in a
-/// game that gives it a view with `walk_from = 1` (see
-/// [`gives_walking_view`]), which is the only kind that reserves it.
+/// Set when `ego` is to start its walk again at the end of the cycle, for
+/// the view it was given last: `ego.set_view` clears it first. Only a game
+/// that gives `ego` a view with `walk_from = 1` reserves and uses it (see
+/// [`gives_walking_view`]).
 pub const RESTART_WALK_FLAG: u8 = 204;
 
 /// Whether `game` gives `ego`, with `ego.set_view`, a view whose standing
@@ -601,6 +602,8 @@ pub struct Code<'a> {
     /// For each view that walks from cel 1, whether being given it restarts
     /// `ego`'s walk.
     walks: &'a [Option<bool>],
+    /// Whether the game uses [`RESTART_WALK_FLAG`].
+    restarts: bool,
     /// The logic number of each of the game's rooms.
     rooms: &'a [u8],
     /// The animated objects showing the game's objects.
@@ -651,6 +654,7 @@ impl<'a> Code<'a> {
             pictures: &[],
             views: &[],
             walks: &[],
+            restarts: false,
             rooms: &[],
             animated: &NO_ANIMATED,
             world: None,
@@ -677,9 +681,11 @@ impl<'a> Code<'a> {
 
     /// Gives, for each of the game's views with `walk_from = 1`, whether
     /// being given it restarts `ego`'s walk (see [`super::lower`]'s
-    /// `Walks`).
-    pub fn with_walks(mut self, walks: &'a [Option<bool>]) -> Self {
+    /// `Walks`), and whether the game gives `ego` any of them (see
+    /// [`gives_walking_view`]).
+    pub fn with_walks(mut self, walks: &'a [Option<bool>], given: bool) -> Self {
         self.walks = walks;
+        self.restarts = given;
         self
     }
 
@@ -1010,6 +1016,11 @@ impl<'a> Code<'a> {
             Stmt::SetView { view, .. } => {
                 let number = self.views[*view].expect("a view `ego` is given is used");
                 out.push(Instr::AssignN(EGO_VIEW_VAR, number));
+                // A restart the last view asked for, in this cycle or
+                // before leaving the last room, is not this view's.
+                if self.restarts {
+                    out.push(Instr::Reset(RESTART_WALK_FLAG));
+                }
                 if !self.drawing {
                     out.extend([Instr::LoadView(number), Instr::SetView(EGO, number)]);
                     if let Some(restarts) = self.walks[*view] {

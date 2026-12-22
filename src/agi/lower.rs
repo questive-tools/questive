@@ -867,7 +867,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             .for_commands()
             .with_rooms(&room_numbers)
             .with_views(&view_numbers)
-            .with_walks(&walks_by_view)
+            .with_walks(&walks_by_view, walks.given)
             .with_animated(&animated);
         main.push(command_block(
             game,
@@ -1023,7 +1023,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             let mut code = Code::new(&storage, Some(index), &mut messages, &mut diagnostics)
                 .with_pictures(&numbers)
                 .with_views(&view_numbers)
-                .with_walks(&walks_by_view)
+                .with_walks(&walks_by_view, walks.given)
                 .with_rooms(&room_numbers)
                 .with_animated(&animated)
                 .with_world(game, &folded);
@@ -4769,6 +4769,93 @@ mod tests {
         // At the start, it stands.
         let game = walking(text, &views);
         assert!(game.redrawn.iter().all(|&cel| cel == 0));
+    }
+
+    #[test]
+    fn a_pending_restart_belongs_to_the_last_view_given() {
+        // `whole` walks with every cel. Each change gives it after a view
+        // that asks for the walk to start again, `uneven` always and `short`
+        // when it lacks `ego`'s cel, before the cycle ends. The box is drawn
+        // last, which records the cel the interpreter then advances.
+        let text = "object ego { location = r; view = long; x = 80; y = 100; }\n\
+             view long { file = \"long.agv\"; walk_from = 1; }\n\
+             view short { file = \"short.agv\"; walk_from = 1; }\n\
+             view uneven { file = \"uneven.agv\"; walk_from = 1; }\n\
+             view whole { file = \"whole.agv\"; }\n\
+             unmanaged object box { view = whole; }\n\
+             managed object hat { location = ego; name = \"hat\"; words = \"hat\";\n\
+                 on drop { ego.set_view(uneven); ego.set_view(whole); box.show(9, 100); } }\n\
+             area a {\n\
+                 on key(F1) { ego.set_view(uneven); ego.set_view(whole); box.show(9, 100); }\n\
+                 on key(F2) { ego.set_view(short); ego.set_view(whole); box.show(9, 100); }\n\
+                 on key(F3) { ego.set_view(uneven); ego.move_to(s); }\n\
+                 on key(F4) { ego.set_view(short); ego.move_to(s); }\n\
+                 on key(F6) { ego.set_view(whole); ego.set_view(uneven); box.show(9, 100); }\n\
+                 room r { }\n\
+                 room s { on draw { ego.set_view(uneven); ego.set_view(whole); }\n\
+                     on enter { box.show(9, 100); } }\n\
+             }";
+        let views: [(&str, &[u8]); 4] = [
+            ("long.agv", &[9, 9, 9, 9]),
+            ("short.agv", &[3, 3, 3, 3]),
+            ("uneven.agv", &[6, 3, 5, 4]),
+            ("whole.agv", &[8, 8, 8, 8]),
+        ];
+        type Change = fn(&mut super::super::sim::Machine);
+        let changes: [Change; 5] = [
+            |game| assert!(!game.press(0, 0x3B)),
+            |game| assert!(!game.press(0, 0x3C)),
+            |game| assert!(!game.type_line("drop hat")),
+            |game| {
+                assert!(game.press(0, 0x3D));
+                game.settle();
+            },
+            |game| {
+                assert!(game.press(0, 0x3E));
+                game.settle();
+            },
+        ];
+        for (i, change) in changes.into_iter().enumerate() {
+            for before in 1..=9 {
+                let mut game = walking(text, &views);
+                steps(&mut game, LEFT, before);
+                change(&mut game);
+                assert_eq!(game.objects[0].view, Some(3));
+                let cel = *game.redrawn.last().unwrap();
+                assert_eq!(game.objects[0].cel, (cel + 1) % 8, "{i} {before}");
+                let wanted: Vec<u8> = (2..12).map(|n| (cel + n) % 8).collect();
+                assert_eq!(cels(&mut game, LEFT, 10), wanted, "{i} {before}");
+            }
+        }
+        // The other way round, the last view starts its walk again.
+        for before in 1..=9 {
+            let mut game = walking(text, &views);
+            steps(&mut game, LEFT, before);
+            game.press(0, 0x40);
+            assert_eq!(game.objects[0].cel, 1);
+            assert_eq!(cels(&mut game, LEFT, 3), [2, 1, 2]);
+        }
+    }
+
+    #[test]
+    fn only_games_given_a_view_that_walks_from_1_use_the_restart_flag() {
+        // `ego`'s own view walks from cel 1, but the one it is given does
+        // not, so the flag may hold a binding, and is never touched.
+        let game = |walk_from: &str| {
+            let text = format!(
+                "object ego {{ location = r; view = v; x = 80; y = 100; }}\n\
+                 view v {{ file = \"v.agv\"; walk_from = 1; }}\n\
+                 view w {{ file = \"v.agv\"; {walk_from} }}\n\
+                 room r {{ on key(F1) {{ ego.set_view(w); }} }}"
+            );
+            let resources = compile(&text, &[("v.agv", loops_view(&[3, 3]))]).unwrap();
+            resources
+                .logics
+                .iter()
+                .any(|logic| contains(&decode(logic).0, &[Instr::Reset(code::RESTART_WALK_FLAG)]))
+        };
+        assert!(!game(""));
+        assert!(game("walk_from = 1;"));
     }
 
     #[test]
