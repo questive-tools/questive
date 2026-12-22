@@ -90,6 +90,12 @@ pub enum Instr {
     /// `set.cel(oN, C)`: shows cel C of object N's current loop. The object
     /// must have a view.
     SetCel(u8, u8),
+    /// `last.cel(oN, vV)`: stores the number of the last cel of object N's
+    /// current loop in variable V.
+    LastCel(u8, u8),
+    /// `current.cel(oN, vV)`: stores the number of object N's current cel in
+    /// variable V.
+    CurrentCel(u8, u8),
     /// `stop.cycling(oN)`: stops animating object N's cels.
     StopCycling(u8),
     /// `start.cycling(oN)`: animates object N's cels again.
@@ -213,6 +219,8 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
             Instr::SetViewV(object, var) => out.extend([0x2A, *object, *var]),
             Instr::GetPosn(object, x, y) => out.extend([0x27, *object, *x, *y]),
             Instr::SetCel(object, cel) => out.extend([0x2F, *object, *cel]),
+            Instr::LastCel(object, var) => out.extend([0x31, *object, *var]),
+            Instr::CurrentCel(object, var) => out.extend([0x32, *object, *var]),
             Instr::StopCycling(object) => out.extend([0x46, *object]),
             Instr::StartCycling(object) => out.extend([0x47, *object]),
             Instr::Erase(object) => out.extend([0x24, *object]),

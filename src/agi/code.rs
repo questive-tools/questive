@@ -104,6 +104,9 @@ pub const EGO_VIEW_VAR: u8 = 206;
 /// The animated object showing `ego`.
 pub const EGO: u8 = 0;
 
+/// The cel of each loop that shows `ego` standing.
+pub const STANDING_CEL: u8 = 0;
+
 /// Whether `game` changes `ego`'s view with `ego.set_view`, and so keeps
 /// it in [`EGO_VIEW_VAR`].
 pub fn changes_ego_view(game: &Game) -> bool {
@@ -541,6 +544,8 @@ pub struct Code<'a> {
     pictures: &'a [Option<u8>],
     /// The number of each of the game's views that is used.
     views: &'a [Option<u8>],
+    /// Whether being given each view restarts `ego`'s walk.
+    restarting: &'a [bool],
     /// The logic number of each of the game's rooms.
     rooms: &'a [u8],
     /// The animated objects showing the game's objects.
@@ -590,6 +595,7 @@ impl<'a> Code<'a> {
             shown: BTreeSet::new(),
             pictures: &[],
             views: &[],
+            restarting: &[],
             rooms: &[],
             animated: &NO_ANIMATED,
             world: None,
@@ -611,6 +617,13 @@ impl<'a> Code<'a> {
     /// Gives the numbers of the game's views, for `ego.set_view`.
     pub fn with_views(mut self, views: &'a [Option<u8>]) -> Self {
         self.views = views;
+        self
+    }
+
+    /// Gives whether being given each of the game's views restarts `ego`'s
+    /// walk (see [`super::lower`]'s `Walks`).
+    pub fn with_restarting(mut self, restarting: &'a [bool]) -> Self {
+        self.restarting = restarting;
         self
     }
 
@@ -943,6 +956,9 @@ impl<'a> Code<'a> {
                 out.push(Instr::AssignN(EGO_VIEW_VAR, number));
                 if !self.drawing {
                     out.extend([Instr::LoadView(number), Instr::SetView(EGO, number)]);
+                    if self.restarting[*view] {
+                        out.push(Instr::SetCel(EGO, STANDING_CEL));
+                    }
                 }
             }
             Stmt::Show { object, x, y, .. } => {

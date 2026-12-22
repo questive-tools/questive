@@ -220,6 +220,48 @@ assignv(v205, v6);
 
 `ego` is still when the player has stopped it, and when it walks into something without moving, such as a block line or an edge without an exit: its direction is unchanged, but so is its position. Space Quest II's logic 0 makes the same tests. Comparing the direction too means `ego` starts walking again at once: in the cycle a key is pressed, its direction changes before it has moved. While still, `ego` shows cel 0 of the loop for the direction it last faced. Using cel 0 of each loop as the standing pose is a convention of Questive's AGI backend, not part of the AGI view format, which gives no cel a special meaning; Sierra's games choose their own poses in their logic. A view for `ego` should draw it standing in cel 0 of each loop. Choosing other standing poses, or idle animations, is left for later. This runs after the room's logic because `set.cel` needs `ego`'s view, which `new.room` removes and the room's logic sets again.
 
+### Keeping the standing cel out of the walk
+
+The interpreter's normal cycling goes through every cel of a loop, so cel 0 is part of the walk. For a view with `walk_from = 1` (see [Keeping the standing pose out of the walk](DESIGN.md#keeping-the-standing-pose-out-of-the-walk)), logic 0 leaves it out. The interpreter advances `ego`'s cel after the logics have run and before it draws `ego` (`Animate` and `AdvanceCel` in Sierra's `ANIMATE.C` and `ADVANCEL.C`), so in the cycle in which `ego` shows the last cel, setting cel 0 makes the interpreter advance to cel 1, and cel 0 is never drawn:
+
+```text
+if (!isset(f202)) {                // ego is walking (see above)
+    current.cel(o0, v203);
+    last.cel(o0, v204);
+    if (equalv(v203, v204)) {
+        set.cel(o0, 0);            // the interpreter goes on to cel 1
+    }
+    if (!equalv(v6, v205)) {       // only if the view's loops have
+        set.cel(o0, 0);            // different numbers of cels:
+    }                              // ego is turning,
+    if (isset(f5)) {               // or has just entered the room
+        set.cel(o0, 0);
+    }
+}
+assignv(v203, v201);               // remember for the next cycle
+assignv(v204, v202);
+assignv(v205, v6);
+```
+
+- The interpreter also turns `ego` between the logics and the advance, and keeps its cel if the new loop has it. If the new loop is shorter, that can be its last cel, and the interpreter would advance to cel 0. `qvc` knows how many cels each loop has, so only a view of two to four loops whose lengths differ gets the last two tests, and `ego.set_view` with such a view also sets cel 0 after `set.view`.
+- If `ego` can also have views that differ in this, the tests are inside `if (equaln(v206, VIEW))` for each view with `walk_from = 1`.
+- It is the last thing logic 0 does. A command's handler, which runs before it, may change `ego`'s view, and drawing or erasing an object in one redraws `ego` with the cel it has, which must not be cel 0 yet. It therefore comes just before the lines that remember `ego`'s position and direction, whose variables it uses until then, so it needs no variables or flags of its own.
+- A game in which `ego` has no such view has none of this code, and compiles to the same bytes as before.
+- When a room's `on draw` gives a walking `ego` a view whose loop is too short for its current cel, the interpreter itself falls back to cel 0, and the room is first shown with `ego` in that cel, until the end of that cycle. The walk starts in the next.
+
+This was run on interpreter 2.936 under DOSBox-X and on ScummVM 2026.1.0, with a test game, not part of the repository, whose cels each have a colour of their own, reading the colours from the screen about 80 times a second. The results were the same on both, except where noted:
+
+- With four loops of nine cels, `ego` walked `1 2 3 4 5 6 7 8 1 2 ...` in each direction for several rounds, and stood in cel 0 when stopped. Turning went on at the next cel.
+- With loops of 6, 3, 5 and 4 cels, turning between them at different moments always started at cel 1, and cel 0 was never seen.
+- `ego.set_view` while walking, among those views, one of two loops of three cels, one of a single cel, and one without `walk_from`, kept each view's own cycle. The view without it still walked through cel 0.
+- Saving while walking, restoring and restarting: the restored `ego` walked on without cel 0, and after a restart it stood in cel 0.
+- Walking from one room to another with the same view did not show cel 0 (seen on 2.936). Entering a room whose `on draw` gave a view with fewer cels showed it once on 2.936, as described above, and it was not seen on ScummVM.
+- Under DOSBox-X with `cycles=300`, about the speed of an XT, `ego` walked at 10 cycles a second both with and without `walk_from = 1`, in an empty room. It has not been run on physical hardware yet.
+
+`cargo test` covers the same cases with a model of the interpreter's cycling, for turns and view changes at every cel.
+
+### Placing ego
+
 `ego` is moved to its starting position, `x` and `y`, only at the start of a game: flag 201 is set for the first room's entry and reset once `ego` has been placed. On later entries, `new.room` places it (see [Moving between rooms](#moving-between-rooms)).
 
 On AGI, `x` is the column of `ego`'s left edge and `y` the row of its bottom edge, on the 160 × 168 picture. When the interpreter draws an object that cannot be where it is, it moves it (`FindPosn` and `GoodPos` in Sierra's `FINDPOSN.C`). It steps along a square spiral, one pixel left, one down, two right, two up, three left and so on, and stops at the first acceptable position, which is near the original one but not always the nearest. So that `ego` appears where the source says, the starting position must be one the interpreter accepts as it stands, checked against cel 0 of loop 0 of `ego`'s view, the cel it is first drawn with, and of each view an `ego.set_view` in the starting room's `on draw` can give it, as `on draw` runs before `ego` is placed (see [Changing ego's view](#changing-egos-view)). Every such `set_view` counts, even one that can never run, and views given anywhere else are not checked, as `ego` has left its starting position by then:
