@@ -7,7 +7,8 @@
 GAMEDIR is written by probe.py. INTERPRETERDIR holds a legally obtained AGI 2
 interpreter, whose files are copied to a temporary directory with the game.
 
-    --arrows        press the right and left arrow keys all the time
+    --arrows        tap the right and left arrow keys all the time
+    --hold          hold the right arrow key down all the time
     --enter         press Enter while there is no report, for save dialogs
     --cycles=N      DOSBox-X's CPU cycles (default 3000)
     --reports=N     stop after N reports (default 1)
@@ -33,6 +34,7 @@ from Xlib.ext import xtest
 INTERPRETER = ("SIERRA.COM", "AGI", "AGIDATA.OVL", "HGC_FONT", "CGA_GRAF.OVL",
                "EGA_GRAF.OVL", "HGC_GRAF.OVL", "HGC_OBJS.OVL", "IBM_OBJS.OVL",
                "JR_GRAF.OVL", "VG_GRAF.OVL")
+SAVED = 12  # seconds after which --hold no longer answers the save dialog
 F1, ENTER, LEFT, RIGHT = 67, 36, 113, 114  # raw X keycodes
 
 args = [a for a in sys.argv[1:] if not a.startswith("--")]
@@ -77,6 +79,16 @@ x.sync()
 log = open(work + "/log", "w")
 player = subprocess.Popen(command, env=env, stdout=log, stderr=log, cwd=work,
                           start_new_session=True)
+
+
+def hold():
+    # Down again each time, as another key ends this one's repeating.
+    if "hold" in opts:
+        xtest.fake_input(x, X.KeyRelease, RIGHT)
+        x.sync()
+        time.sleep(0.05)  # or the emulator sees no new press
+        xtest.fake_input(x, X.KeyPress, RIGHT)
+        x.sync()
 
 
 def press(key):
@@ -127,6 +139,7 @@ def text(image):
 
 
 reports, last, begun, arrow = 0, None, time.time(), 0
+held = saved = False
 try:
     while reports < wanted and time.time() - begun < timeout:
         image = screen()
@@ -139,10 +152,16 @@ try:
             print(flush=True)
         if time.time() - begun < 3:
             continue  # keys before the game starts can stop ScummVM
+        if not held:
+            hold()
+            held = True
         if rows:
             press(F1)
-        elif "enter" in opts:
+            hold()
+        elif "enter" in opts and not saved:
             press(ENTER)
+            hold()
+            saved = "hold" in opts and time.time() - begun > SAVED
         if "arrows" in opts and not rows:
             press((RIGHT, RIGHT, LEFT)[arrow % 3])
             arrow += 1

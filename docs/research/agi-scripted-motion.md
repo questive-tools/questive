@@ -93,12 +93,14 @@ So for a view with five or more loops, such as Dino Family's Graham with walking
 - `ego` walked and played a loop at once, whichever started first and whichever ended first, and when both ended together. Walks stopped where they should, and no other flag changed.
 - `ego` stood still for one cycle when its loop ended, and `v6` was 0 in the next. Setting `v6` again in that cycle continued the walk.
 - Walks that an edge or the horizon cut short set `v2` and were blocked. Walks that ended exactly at an edge, or stopped short of it only because of the step, did not set `v2` and were reached.
-- Walks against a control line were blocked after two cycles without getting nearer. A loop that ended during a walk, or cels that widened beside the right edge, did not end the walk early.
-- Pressing the arrow keys all the time changed no walk. `ego` obeyed them again once a walk had ended.
+- Walks against a control line were blocked after two cycles without moving forward. A loop that ended during a walk, or cels that widened beside the right edge, did not end the walk early.
+- **Displacement.** The probe's first version worked out the distance left from where the walk started, modulo 256, and did not handle an `ego` that is moved by a change of cel. It now adds up the movement of each cycle, between 0 and 255. Cels that pushed `ego` past its target ended the walk, reached. Cels that pushed it back from a target 255 pixels away did not end the walk early, and it ended blocked at the edge. Cels that pushed it back from the right edge again and again, which would have gone on for ever, were blocked after 8 cycles without getting nearer than before. The limit of 8 is only the probe's. Moves of `ego` by `FindPosn`, as after a change of view, were not tried.
+- **Tapped arrow keys.** Tapping the right and left arrow keys all the time changed none of the 20 walks. `ego` obeyed them again after a walk.
+- **A held arrow key.** Holding the right arrow key down, with the game slowed to 0.3 seconds a cycle so that the key repeats during the walks, changed none of them either. This is weaker evidence: the key was seen to act after the walk in only 9 of the 20 on 2.936, and in 3 on ScummVM, so it may not have reached the game in the others. A key held while control returns is left to the tests of the implementation.
 
 **Turning.** A view of six loops with compiler-managed selection showed the same loop and cel in every cycle as a view of four loops that the interpreter turns, through all eight directions and stops.
 
-**Restoring.** Both interpreters kept program control, and the player's, across a restore in the same session. `ego` did not move while the arrow keys were pressed after a restore under program control, with or without logic 0 clearing `v6`.
+**Restoring.** Both interpreters kept program control, and the player's, across a restore in the same session. `ego` did not move after a restore under program control, with or without logic 0 clearing `v6`, while the right arrow key was held down from before the save until long after the restore. After a restore under the player's control, the same key moved it. On 2.936 the key's repeats make `ego` start and stop by turns, as each is another press.
 
 **Speed.** `ego` walked to and fro among three other animated objects, with the logic `qvc` generates to show it standing still, for 30 seconds with no delay between cycles (`v10` = 0) and `cycles=300`, about the speed of an XT. Two runs of each gave the same counts:
 
@@ -107,11 +109,11 @@ So for a view with five or more loops, such as Dino Family's Graham with walking
 | Four loops, turned by the interpreter | 491 | 16.4 | |
 | Six loops, never turned | 491 | 16.4 | 0% |
 | Six loops, turned by logic 0 | 488 | 16.3 | 0.6% |
-| The same, with a scripted walk's checks in every cycle | 466 | 15.5 | 5.1% |
+| The same, with a scripted walk's checks in every cycle | 458 | 15.3 | 6.7% |
 
 At normal speed the interpreter runs 10 cycles a second, so all of them leave time to spare in this small game. The walk's checks are only needed while a walk is under way. ScummVM does not limit its speed as an XT does, so it was not measured.
 
 ## To verify
 
-- On 2.936 and ScummVM, with the implementation: a scripted walk against another object; exits, which the probe does not have; restarting; and a room change during a walk or a one-shot loop. A restore during a walk or a loop, and one in a new session, were not tested either.
+- On 2.936 and ScummVM, with the implementation: an arrow key held from before a scripted walk until after control returns; `ego` moved by `FindPosn` during a walk; a scripted walk against another object; exits, which the probe does not have; restarting; and a room change during a walk or a one-shot loop. A restore during a walk or a loop, and one in a new session, were not tested either.
 - On physical hardware: all of the above. On phaistos, once it is available: the speed builds, compared with the table above.

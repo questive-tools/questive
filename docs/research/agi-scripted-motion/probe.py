@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes the hand-assembled AGI 2 probe games of agi-scripted-motion.md.
 
-    python3 probe.py OUTDIR motion [A-B]     # motion scenarios, or A to B
+    python3 probe.py OUTDIR motion [A-B [slow]]  # motion scenarios, or A to B
     python3 probe.py OUTDIR restore CASE     # CASE: program, player or fixed
     python3 probe.py OUTDIR speed VARIANT    # VARIANT: native4, none6,
                                              # select6 or steer6
@@ -50,6 +50,8 @@ o = Op()
 equaln = lambda v, n: bytes([0x01, v, n])
 equalv = lambda v, w: bytes([0x02, v, w])
 lessn = lambda v, n: bytes([0x03, v, n])
+lessv = lambda v, w: bytes([0x04, v, w])
+greaterv = lambda v, w: bytes([0x06, v, w])
 isset = lambda f: bytes([0x07, f])
 controller = lambda c: bytes([0x0C, c])
 NOT = lambda c: b"\xfd" + c
@@ -114,6 +116,7 @@ VIEWS = [
     view(WALKS + [loop(5), loop(6, (8, 10, 12, 14))]),  # 0: six loops
     view(WALKS),                                        # 1: four loops
     view([loop(9), loop(10)]),                          # 2: background
+    view([loop(1, (5, 12, 8))]),                        # 3: uneven cels
 ]
 PICTURES = [
     bytes([0xFF]),
@@ -153,8 +156,9 @@ def write(logics):
 EDGE, DIR = 2, 6                # v2, the edge ego touched; v6, ego's direction
 ROWS, COLUMNS, LOG = 22, 8, 40  # v40 to v215
 CYCLE, PTR, A, B, C = 27, 28, 29, 30, 31
-START, LEFT, LAST, STUCK, RESULT, DELAY = 32, 33, 34, 35, 36, 37
+WAIT, LEFT, LAST, STUCK, RESULT, BEST = 32, 33, 34, 35, 36, 37
 COUNT, FLAG = 38, 39
+PATIENCE = 8
 STARTED, WALKING, DONE, RESTORED = 250, 251, 252, 253
 END_FLAG, MOVE_FLAG = 100, 101
 NEXT, QUIT = 1, 2               # controllers
@@ -217,28 +221,44 @@ class Walk:
 
     def start(self):
         steering = self.direction if self.distance >= self.step else 0
-        return (self.position(START) + o.assignn(LAST, self.distance)
-                + o.assignn(STUCK, 0) + o.assignn(RESULT, 0)
+        return (self.position(LAST) + o.assignn(LEFT, self.distance)
+                + o.assignn(BEST, self.distance) + o.assignn(STUCK, 0)
+                + o.assignn(WAIT, 0) + o.assignn(RESULT, 0)
                 + o.assignn(C, self.step) + o.step_size(0, C)
                 + o.program_control() + o.fix_loop(0)
                 + o.assignn(DIR, steering) + o.set(WALKING))
 
+    def measure(self):
+        """Takes what ego has moved since the last cycle from LEFT, or adds
+        it if ego was moved back, staying within 0 and 255. No journey on
+        the screen is as long as 255, so nothing is lost there."""
+        ahead, behind = (A, LAST) if self.direction in (3, 5) else (LAST, A)
+        return (self.position(A)
+                + o.assignv(C, ahead) + o.subv(C, behind)
+                + IF([greaterv(ahead, behind)],
+                     IF([lessv(LEFT, C)], o.assignn(LEFT, 0), o.subv(LEFT, C))
+                     + o.assignn(STUCK, 0),
+                     o.addn(STUCK, 1)
+                     + IF([NOT(equalv(ahead, behind))],
+                          o.assignv(C, behind) + o.subv(C, ahead)
+                          + o.addv(LEFT, C)
+                          + IF([lessv(LEFT, C)], o.assignn(LEFT, 255))))
+                + o.assignv(LAST, A))
+
     def check(self):
         end = (o.reset(WALKING) + o.assignn(DIR, 0) + o.assignn(C, 1)
                + o.step_size(0, C) + o.player_control())
-        # LEFT = distance - |position - start|
-        left = self.position(A) + o.assignn(LEFT, self.distance)
-        if self.direction in (3, 5):
-            left += o.addv(LEFT, START) + o.subv(LEFT, A)
-        else:
-            left += o.addv(LEFT, A) + o.subv(LEFT, START)
-        code = left + IF(
+        blocked = o.assignn(RESULT, 2) + end
+        # Blocked after two cycles without a step forward, or PATIENCE cycles
+        # without getting nearer than ever before.
+        code = self.measure() + IF(
             [NOT(equaln(EDGE, 0))],
-            o.assignn(EDGE, 0) + o.assignn(RESULT, 2) + end,
+            o.assignn(EDGE, 0) + blocked,
             IF([lessn(LEFT, self.step)], o.assignn(RESULT, 1) + end,
-               IF([equalv(LEFT, LAST)], o.addn(STUCK, 1), o.assignn(STUCK, 0))
-               + IF([equaln(STUCK, 2)], o.assignn(RESULT, 2) + end)
-               + o.assignv(LAST, LEFT)))
+               IF([lessv(LEFT, BEST)],
+                  o.assignv(BEST, LEFT) + o.assignn(WAIT, 0), o.addn(WAIT, 1))
+               + IF([equaln(STUCK, 2)], blocked,
+                    IF([equaln(WAIT, PATIENCE)], blocked))))
         code += IF([isset(WALKING)],
                    o.program_control() + o.assignn(DIR, self.direction))
         return IF([isset(WALKING)], code)
@@ -316,6 +336,14 @@ SCENARIOS = [
      walk_and_play(152, 100, 1, 12, 2, 5, play_first=True)),
     ("turning, four loops, native", turning(1)),
     ("turning, six loops, selected", turning(0)),
+    # Cels that push ego back from the right edge, over and over.
+    ("uneven cels, right edge", walk_and_play(145, 100, 3, 30, 1, view=3)),
+    # Cels that push ego past its target, 3 pixels away.
+    ("pushed past the target",
+     walk_and_play(152, 100, 7, 3, 1, 5, play_first=True, play_at=1)),
+    # Cels that push ego away from a target 255 pixels away.
+    ("pushed back, distance 255",
+     walk_and_play(147, 100, 3, 255, 1, 5, play_first=True)),
 ]
 
 
@@ -403,8 +431,9 @@ def speed_logic(variant):
     if variant == "steer6":
         # A walk that never ends, so that its checks run in every cycle.
         walk = Walk(3, 200, 1)
-        enter += o.assignn(START, 40) + o.assignn(LAST, 0) + o.assignn(STUCK, 0)
+        enter += o.assignn(LAST, 40) + o.assignn(LEFT, 200) + o.assignn(BEST, 0)
         code += o.set(WALKING) + o.assignn(EDGE, 0) + o.assignv(230, DIR)
+        code += o.assignn(STUCK, 0) + o.assignn(WAIT, 0)
         code += walk.check() + o.assignv(DIR, 230)
     if variant in ("select6", "steer6"):
         code += IF([NOT(equalv(DIR, 205))], select(DIR))
@@ -422,7 +451,8 @@ def speed_logic(variant):
 
 
 if mode == "motion":
-    logics = [main_logic(1)]
+    # Slowly, a held key starts repeating before the walks are over.
+    logics = [main_logic(6 if "slow" in sys.argv else 1)]
     first, last = map(int, (arg or f"1-{len(SCENARIOS)}").split("-"))
     for number in range(first, last + 1):
         next_room = 1 if number == last else number - first + 2

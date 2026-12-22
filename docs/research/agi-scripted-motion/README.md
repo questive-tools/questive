@@ -3,8 +3,9 @@
 [`probe.py`](probe.py) writes the hand-assembled AGI 2 games used in [Scripted motion and one-shot animation on AGI 2](../agi-scripted-motion.md#the-probe). It needs only Python 3, and writes game data only. Sierra's interpreter files are not part of Questive and must not be committed.
 
 ```sh
-python3 probe.py build motion            # 23 scenarios, one after another
+python3 probe.py build motion            # 26 scenarios, one after another
 python3 probe.py build motion 13-23      # some of them
+python3 probe.py build motion 5-7 slow   # slowly, for run.py --hold
 python3 probe.py build restore program   # or player, or fixed
 python3 probe.py build speed select6     # or native4, none6 or steer6
 ```
@@ -28,12 +29,17 @@ The restore builds save in cycle 3 and restore in cycle 8. `program` saves under
 [`run.py`](run.py) plays a build off screen and without sound, and prints the numbers it reads from the screen:
 
 ```sh
-python3 run.py build scummvm --reports=23
-python3 run.py build dosbox INTERPRETERDIR --reports=23
-python3 run.py build dosbox INTERPRETERDIR --enter --arrows      # restore
+python3 run.py build scummvm --reports=26
+python3 run.py build dosbox INTERPRETERDIR --reports=26
+python3 run.py build dosbox INTERPRETERDIR --enter --hold        # restore
 python3 run.py build dosbox INTERPRETERDIR --cycles=300 --timeout=85  # speed
 ```
 
-`INTERPRETERDIR` holds a legally obtained AGI 2 interpreter. `--arrows` presses the arrow keys all the time, and `--enter` answers the save dialog. [`results-2.936.txt`](results-2.936.txt) holds the output for interpreter 2.936. All 23 motion scenarios in one build take longer than the default 55 seconds, so split them or raise `--timeout`.
+`INTERPRETERDIR` holds a legally obtained AGI 2 interpreter. `--enter` answers the save dialog. Two options test the arrow keys, and they are not the same:
+
+- `--arrows` taps the right and left arrow keys all the time, each for 60 milliseconds.
+- `--hold` holds the right arrow key down. A key starts to repeat only after half a second or so, longer than most walks take, so use it with a `slow` build. F1 and Enter interrupt the repeating, so the key is pressed again after each. Compare what `ego` does after the walk to see whether the key reached the game.
+
+[`results-2.936.txt`](results-2.936.txt) holds the output for interpreter 2.936. All 26 motion scenarios in one build take longer than the default 55 seconds, so split them or raise `--timeout`.
 
 To run a build by hand, for example on physical hardware, copy the interpreter's files into its directory.
