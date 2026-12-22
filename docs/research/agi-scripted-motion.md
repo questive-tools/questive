@@ -43,9 +43,27 @@ That last step matters when an object both moves and plays a loop. In the cycle 
 
 `set.loop` fails with interpreter error 5 if the loop number is too large. However, the test is `l > loopcnt` (`SetLoop` in `VIEW.C`), so a loop equal to the number of loops passes the test and reads past the end of the view's loop table. A loop that might not exist must be checked before `set.loop`, for example against `number.of.loops`. `set.loop` keeps the current cel if the new loop has it.
 
+## Moving and playing at once
+
+**`move.obj` and `end.of.loop` cannot safely run on one object at the same time.** An object has one array of four bytes, `parms` (`ANIOBJ.H`), for the parameters of both its motion and its cycling. `move.obj` keeps the target column in `parms[0]` (`xt` in `MOVETO.C`), and `end.of.loop` keeps its completion flag there (`CYCLE.C`). Whichever starts second overwrites the first:
+
+- `end.of.loop` after `move.obj` changes the target column to the number of the flag, so the object walks to the wrong place.
+- `move.obj` after `end.of.loop` changes the flag to the target column. When the loop ends, the flag with that number is set, whatever the game uses it for, and the loop's own flag never is.
+
+ScummVM stores the two separately but reproduces this deliberately, since Sierra's games depend on it (`motionActivated` and `cyclerActivated` in `motion.cpp`). It differs in one way: in the second case, it sets no flag at all.
+
+**Steering an object without `move.obj`** avoids this. Under program control, `v6` is copied from ego's direction before logic 0 runs, and ego's direction from `v6` after it (`main` in `MAIN.C`, `interpretCycle` in ScummVM's `cycle.cpp`). An ego with normal motion therefore keeps moving in the direction logic 0 puts in `v6`, by its step size, and uses none of `parms`. Obstacles, edges, the horizon and `v2` work as for any move. Nothing gives control back by itself, because that is done only by `EndMoveObj`. Logic 0 has to notice the target, and has to set `v6` again after a loop ends, as that clears the direction. One limit is that `block` rectangles are tested before logic 0 runs, so setting `v6` each cycle would walk ego through them. Questive does not use `block`.
+
+## Step size and cycle time
+
+- **Only the end of a `move.obj` restores its step size** (`EndMoveObj`). `stop.motion`, `start.motion`, `normal.motion` and `player.control` end the motion without restoring it, in both Sierra's source and ScummVM (`cmdStopMotion` and the others in `op_cmd.cpp`). Ego would then go on walking at the scripted speed until the next room.
+- **A `move.obj` that replaces another loses the original step size**, because it saves the current one, which is the first move's. Even when it ends normally, the object keeps the first move's speed.
+- `cycle.time` stays as it was set when a loop ends or its cycle type changes.
+- `new.room` sets the step size, step time and cycle time of every object to 1 in both interpreters.
+
 ## Choosing the loop
 
-Without `fix.loop`, `Animate` picks the loop from the direction only for views with two, three or four loops (`twoLoop` and `fourLoop`), and changes it only on cycles in which the object moves. With one loop or five or more, it never changes the loop. This is already described in [Ego](../agi-backend.md#ego). `fix.loop` stops the selection, and `release.loop` allows it again.
+Without `fix.loop`, `Animate` picks the loop from the direction only for views with two, three or four loops (`twoLoop` and `fourLoop`), and changes it only on cycles in which the object moves. With one loop or five or more, it never changes the loop. This is already described in [Ego](../agi-backend.md#ego). `fix.loop` stops the selection, and `release.loop` allows it again. The selection does not depend on who controls the object, so a scripted walk of ego also turns it unless its loop is fixed.
 
 So for a view with five or more loops, such as Dino Family's Graham with walking loops 0 to 3 and knockback loops 4 and 5, the interpreter will never turn the character as it walks. Something else has to choose loops 0 to 3. There are two options:
 
@@ -63,5 +81,6 @@ The per-cycle cost of the first option is to be measured on XT-class hardware (p
 ## To verify
 
 - What happens to `userCtrl` across a save and a restore on 2.936.
+- On 2.936: that `move.obj` and `end.of.loop` overwrite each other as described, and that ego under program control with normal motion follows `v6`.
 - On 2.936 and ScummVM: scripted moves that end at the target, at a screen edge with and without an exit, at the horizon, against a control line and against another object; a one-shot loop alongside a move, ending before, after and in the same cycle; saving, restoring and restarting during each; and a room change during each.
 - The per-cycle cost of compiler-managed loop selection on phaistos, compared with a game without it.
