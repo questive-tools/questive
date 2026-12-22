@@ -1,0 +1,45 @@
+# Scripted motion probe
+
+[`probe.py`](probe.py) writes the hand-assembled AGI 2 games used in [Scripted motion and one-shot animation on AGI 2](../agi-scripted-motion.md#the-probe). It needs only Python 3, and writes game data only. Sierra's interpreter files are not part of Questive and must not be committed.
+
+```sh
+python3 probe.py build motion            # 31 scenarios, one after another
+python3 probe.py build motion 13-23      # some of them
+python3 probe.py build motion 5-7 slow   # slowly, for run.py --hold
+python3 probe.py build restore program   # or player, or fixed
+python3 probe.py build speed select6     # or native4, none6, check6 or steer6
+```
+
+Each scenario plays itself for 22 cycles. In each cycle, logic 0 first logs what it finds, and at the end the game shows the log as text, a line for each cycle:
+
+| Column | Meaning |
+|---|---|
+| 1, 2 | `ego`'s x and y |
+| 3, 4 | its loop and cel |
+| 5, 6 | `v6`, its direction, and `v2`, the edge it touched |
+| 7 | the walk's result (1 reached, 2 blocked), plus 10 while a walk is under way, 20 after a restore, and 100 once the loop has ended |
+| 8 | the cycle |
+
+The line below counts the flags from 50 to 249 that are set, and gives the highest. F1 goes on to the next scenario, and Alt+Z quits.
+
+The restore builds save in cycle 3 and restore in cycle 8. `program` saves under program control and gives control to the player before restoring. `player` does the opposite. `fixed` is `program` with logic 0 taking control and clearing `v6` in every cycle after the restore. The speed builds show how many cycles ran in 30 seconds, as 256 times the first number plus the second.
+
+## Running it
+
+[`run.py`](run.py) plays a build off screen and without sound, and prints the numbers it reads from the screen:
+
+```sh
+python3 run.py build scummvm --reports=31
+python3 run.py build dosbox INTERPRETERDIR --reports=31
+python3 run.py build dosbox INTERPRETERDIR --enter --hold        # restore
+python3 run.py build dosbox INTERPRETERDIR --cycles=300 --timeout=85  # speed
+```
+
+`INTERPRETERDIR` holds a legally obtained AGI 2 interpreter. `--enter` answers the save dialog. Two options test the arrow keys, and they are not the same:
+
+- `--arrows` taps the right and left arrow keys all the time, each for 60 milliseconds.
+- `--hold` holds the right arrow key down. A key starts to repeat only after half a second or so, longer than most walks take, so use it with a `slow` build. F1 and Enter interrupt the repeating, so the key is pressed again after each. Compare what `ego` does after the walk to see whether the key reached the game.
+
+[`results-2.936.txt`](results-2.936.txt) holds the output for interpreter 2.936. The two interpreters differ in scenarios 2, 29, 30 and 31, as the research document explains. All 31 motion scenarios in one build take longer than the default 55 seconds, so split them or raise `--timeout`.
+
+To run a build by hand, for example on physical hardware, copy the interpreter's files into its directory.
