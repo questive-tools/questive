@@ -533,7 +533,7 @@ room shore {
 - Outside `on draw`, the new view takes effect at once: it is `ego`'s view from that statement on, for everything that follows, though the target may only draw it when it next updates the screen. On AGI that is at the end of the interpreter's cycle, so a message printed after `set_view` in the same handler appears over `ego` still drawn with its old view, which changes once the message is dismissed. Drawing `ego` at once, for example before such a message, is a possible later addition, if the target can do it reliably. Nothing else about `ego` changes: its room, the player's inventory, whether the player controls it, whether it is walking or standing and in which direction, and its position. The room is not entered again and its picture is not redrawn.
 - `ego`'s position is anchored as always: `x` is the column of its left edge and `y` the row of its bottom edge. A wider view grows to the right, and a taller one upward.
 - `ego` keeps the loop it is shown with if the new view has that loop, and otherwise shows loop 0.
-- A walking `ego` keeps its cel if its loop in the new view has it, and otherwise shows cel 0; it goes on cycling through the cels of that loop. A standing `ego` shows cel 0 of its loop in the new view at once, the standing pose, by the convention that [cel 0 is the standing pose](#views-from-directories-of-png-frames), and goes on standing until the player moves it.
+- A walking `ego` keeps its cel if its loop in the new view has it, and otherwise shows cel 0; it goes on cycling through the cels of that loop. A view with [`walk_from = 1`](#keeping-the-standing-pose-out-of-the-walk) keeps cel 0 out of that cycle, and may start it again. A standing `ego` shows cel 0 of its loop in the new view at once, the standing pose, by the convention that [cel 0 is the standing pose](#views-from-directories-of-png-frames), and goes on standing until the player moves it.
 - No other frames are made up. A view of one loop of one cel is valid, and `ego` then shows that cel whichever way it walks, and when it stands.
 - Which loop `ego` faces as it walks depends on the new view's number of loops, by the target's rules: on AGI, four loops face right, left, down and up, loops 0 and 1 of a view with two or three face right and left, and any other number never changes as `ego` walks.
 - **Facing is the loop shown.** `ego`'s facing is not remembered apart from its loop. Switching to a view without that loop shows loop 0, and the earlier facing is lost: `ego` standing facing left, given a view of one loop and then its first view again, stands facing right, in loop 0, until the player moves it. This is an accepted limitation. Giving the views a character switches between the same number of loops avoids it.
@@ -956,7 +956,7 @@ object ego {
 **Declarations.**
 
 - `picture NAME { ... }` and `view NAME { ... }` are top-level declarations, like `room` and `object`. Declaring them inside other declarations, or in areas, is not supported yet.
-- A picture block takes exactly one property, `file`, whose value is a string literal. A missing `file`, a repeated property or any other property is a source-located error. A view block takes `file` in the same way, or instead `directory` and optionally `palette`, to build the view from PNG frames (see [Views from directories of PNG frames](#views-from-directories-of-png-frames)); any other property is an error.
+- A picture block takes exactly one property, `file`, whose value is a string literal. A missing `file`, a repeated property or any other property is a source-located error. A view block takes `file` in the same way, or instead `directory` and optionally `palette`, to build the view from PNG frames (see [Views from directories of PNG frames](#views-from-directories-of-png-frames)). Either kind of view can have `walk_from` (see [Keeping the standing pose out of the walk](#keeping-the-standing-pose-out-of-the-walk)). Any other property is an error.
 - Each declaration is one resource. Declaring the same file under two names gives two resources.
 - Resource names follow the naming conventions (`snake_case`) and share one namespace with the other named world declarations: areas, rooms, objects and classes. Using one name for two different kinds of declaration is an error, so `room beach` and `picture beach` cannot both exist, and neither can `picture beach` and `view beach`.
 - Pictures and views are not open declarations. Declaring the same picture or view name twice is an error. Repeating the name of a room, object, area or class is governed by the [open declaration rules](#open-named-declarations).
@@ -1006,7 +1006,7 @@ view graham_view {
 - An entry whose name ends in `.png` is a frame and must be a regular file. Symbolic links are followed, as they are for `file`, so a link to a regular file is a frame. Anything else named like a frame is an error naming it, without trying to read it: a directory or a link to one, a broken link, or a special file such as a FIFO or a device, which could block or never end if it were read. The entries' types are checked when the directory is listed, before any frame is read.
 - A file whose name ends in `.png` (in any case) but whose stem is not exactly `LL-CC` is an error, such as `0-1.png`, `00_01.png` or `00-01-old.png`. So is the same loop and cel named twice, for example as `00-00.png` and `00-00.PNG` on a host whose file names are case-sensitive.
 - Frames are ordered numerically by loop and then cel, never by the order in which the host lists the directory. The loops must be numbered from 0 with no gaps, and each loop's cels from 0 with no gaps. A missing frame is an error naming it. An empty directory, with no frames, is an error.
-- A view needs only one loop of one cel. Nothing requires four loops or any number of walking frames, so a partial animation can be built while it is drawn. By convention, cel 0 of a loop is the standing pose, which is what `ego` shows when it stops (see the [AGI backend](agi-backend.md#ego)), but the language does not require it.
+- A view needs only one loop of one cel. Nothing requires four loops or any number of walking frames, so a partial animation can be built while it is drawn. By convention, cel 0 of a loop is the standing pose, which is what `ego` shows when it stops (see the [AGI backend](agi-backend.md#ego)), but the language does not require it. It is also a step of the walk, unless the view [keeps it out](#keeping-the-standing-pose-out-of-the-walk).
 - Each loop is stored as drawn. `qvc` never infers that one loop mirrors another, so an asymmetric detail such as a bag carried in one hand is kept as drawn. Declaring mirrored loops explicitly is a possible later addition.
 
 **Images.** Each file holds one still image, one cel. An animated PNG (APNG, a PNG with an `acTL` chunk) is an error rather than being read as its first or default image, as a loop's frames are separate files. Colours are compared as the sample values stored in the file: embedded colour profiles (`iCCP`), `sRGB`, `gAMA` and `cHRM` chunks are ignored, and no gamma or colour-space conversion is applied, so a pixel stored as `#AA5500` is EGA brown whatever profile a paint program attached. The target decides which images are valid and how they are encoded. For AGI 2 this is in [Views from PNG frames](agi-backend.md#views-from-png-frames). The source PNG files are read and never changed, and no intermediate file is written. The result for a given set of frames is deterministic, whatever the host, the order of directory entries, or the files' timestamps.
@@ -1016,6 +1016,27 @@ view graham_view {
 **Diagnostics.** An error or warning about a frame is located at the `directory` string, or at `palette` where it concerns the mode, and names the frame's file. A problem with particular pixels gives the coordinates of the first such pixel in the PNG file and how many others the file has. `qvc --check` reads and validates every frame, as a build does.
 
 **Status.** Implemented, with both palette modes. [The lighthouse keeper](examples/lighthouse-keeper/README.md) has also run on physical hardware (see [agi-backend.md](agi-backend.md#physical-hardware)).
+
+### Keeping the standing pose out of the walk
+
+Accepted for #173, as a single exception to the [feature freeze](#tutorial-driven-development-and-feature-freeze) and not a wider lifting of it. `ego` stands in cel 0 of its loop. By default cel 0 is also a step of its walk, which suits a view whose standing pose is one of its steps. A view whose standing pose is not a step says so:
+
+```text
+view graham_view {
+    directory = "art/graham/";
+    walk_from = 1;
+}
+```
+
+- `walk_from` is the first cel of the walk in every loop: `0`, the default, or `1`. It is written as an integer literal, and any other value is a source-located error at the value. A view with `file` or with `directory` can have it; a picture cannot.
+- With `walk_from = 1`, `ego` walks through cel 1 to the loop's last cel and round to cel 1 again, and stands in cel 0. Starting to walk starts at cel 1.
+- It is opt-in because views that walk through cel 0 are common and correct: the tutorial's `ego` and the lighthouse keeper pass their legs in cel 0, and a view of one loop, such as the gull, may only have a whole cycle with it. Leaving cel 0 out of every walk would have broken them.
+- Loops may have any number of cels, and different numbers. A loop of one cel shows it whether `ego` walks or stands, so a view can have `walk_from = 1` while its steps are still being drawn. A loop of two shows cel 1 for as long as `ego` walks.
+- When `ego` turns, it goes on with the walk at the next cel, as without `walk_from`, if the view's loops all have the same number of cels. If they differ, it starts the walk of its new loop at cel 1. It does the same when it is given such a view, or enters a room with it.
+- It belongs to the view, so it applies whenever `ego` has the view, including one given by [`ego.set_view`](#changing-egos-view), and views with and without it can be mixed.
+- It only says how `ego` walks. An unmanaged object with the view cycles through every cel of its loop, and so would an animation played for its own sake, such as those proposed in #171.
+
+**Status.** Implemented for AGI 2 (see [the AGI backend](agi-backend.md#keeping-the-standing-cel-out-of-the-walk)), and tested with Sierra's interpreter 2.936 and with ScummVM. [The stowaway](examples/the-stowaway/README.md) is an example.
 
 ### Decorative animated objects
 

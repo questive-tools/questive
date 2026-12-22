@@ -94,6 +94,10 @@ pub struct Checked {
     pub loop_0_size: (u8, u8),
     /// The number of cels in loop 0.
     pub loop_0_cels: u8,
+    /// Whether the interpreter can change an object showing the view, as it
+    /// turns, to a loop with another number of cels. Only a view of two,
+    /// three or four loops turns.
+    pub turns_unevenly: bool,
     /// The widest cel of any loop, and the tallest: the first in loop and
     /// cel order if several are as wide or as tall.
     pub widest: Largest,
@@ -118,6 +122,7 @@ pub fn check(view: &Resource) -> Result<Checked, Diagnostic> {
         walking_widths: walking_widths(&view.data),
         loop_0_size: loop_0_size(&view.data),
         loop_0_cels: loop_0_cels(&view.data),
+        turns_unevenly: turns_unevenly(&view.data),
         widest: largest(&view.data, 0),
         tallest: largest(&view.data, 1),
     })
@@ -224,6 +229,18 @@ fn walking_widths(data: &[u8]) -> [Option<(u8, u8)>; 4] {
         *widths = Some((narrowest, cels.max().expect("a valid loop has cels")));
     }
     found
+}
+
+/// Whether the loops of a valid view that turns have different numbers of
+/// cels. Loop 2 of a view of three counts, though walking never chooses it:
+/// `ego` may show it, given the view while showing loop 2 of another, and
+/// turn from it.
+fn turns_unevenly(data: &[u8]) -> bool {
+    let cels = |lp: usize| {
+        let at = HEADER_LEN + 2 * lp;
+        data[usize::from(u16::from_le_bytes([data[at], data[at + 1]]))]
+    };
+    matches!(data[2], 2..=4) && (1..usize::from(data[2])).any(|lp| cels(lp) != cels(0))
 }
 
 /// The width of the widest cel of loop 0 of a valid view, and the height
@@ -1271,6 +1288,7 @@ mod tests {
             path_span: Span::new(10, 17),
             data: data.to_vec(),
             frames: None,
+            walk_from: 0,
             used: true,
         }
     }
@@ -1287,6 +1305,7 @@ mod tests {
         assert_eq!(
             check(&resource(&MINIMAL)),
             Ok(Checked {
+                turns_unevenly: false,
                 first_cel: (1, 1),
                 walking_widths: [Some((1, 1)), None, None, None],
                 loop_0_size: (1, 1),

@@ -1833,7 +1833,8 @@ fn resource(
     let noun = kind.noun();
     let properties_note = || match kind {
         Kind::View => "a view's properties are `file`, the path of its file, or instead \
-                       `directory`, the path of a directory of frames, with `palette`"
+                       `directory`, the path of a directory of frames, with `palette`; either \
+                       can have `walk_from`"
             .to_string(),
         _ => format!(
             "{} {noun}'s only property is `file`, the path of its file",
@@ -1841,11 +1842,13 @@ fn resource(
         ),
     };
     let (mut file, mut directory, mut palette): (Option<&Property>, _, _) = (None, None, None);
+    let mut walk_from = None;
     for property in &decl.properties {
         let slot = match property.name.name.as_str() {
             "file" => &mut file,
             "directory" if kind == Kind::View => &mut directory,
             "palette" if kind == Kind::View => &mut palette,
+            "walk_from" if kind == Kind::View => &mut walk_from,
             _ => {
                 diagnostics.push(
                     Diagnostic::error(format!("unknown {noun} property `{}`", property.name.name))
@@ -1867,8 +1870,12 @@ fn resource(
         path_span: decl.name.span,
         data: Vec::new(),
         frames: None,
+        walk_from: 0,
         used: false,
     };
+    if let Some(property) = walk_from {
+        resource.walk_from = first_walking_cel(property, diagnostics);
+    }
     if let (Some(palette), None) = (palette, directory) {
         diagnostics.push(
             Diagnostic::error("`palette` is only allowed with `directory`")
@@ -1970,6 +1977,27 @@ fn palette_mode(palette: &Property, diagnostics: &mut Vec<Diagnostic>) -> Option
                     .with_span(value.span()),
             );
             None
+        }
+    }
+}
+
+/// Checks a view's `walk_from`, the first cel of its walking cycle. A value
+/// that is not allowed is reported, and counts as the default, 0.
+fn first_walking_cel(property: &Property, diagnostics: &mut Vec<Diagnostic>) -> u8 {
+    match &property.value {
+        Expr::Int { digits, .. } if digits == "0" => 0,
+        Expr::Int { digits, .. } if digits == "1" => 1,
+        value => {
+            diagnostics.push(
+                Diagnostic::error("`walk_from` must be `0` or `1`")
+                    .with_span(value.span())
+                    .with_note(
+                        "it is the first cel `ego` walks with: with `0`, the default, every \
+                         cel of a loop is part of the walk, and with `1`, cel 0 is only shown \
+                         standing",
+                    ),
+            );
+            0
         }
     }
 }
@@ -3339,7 +3367,7 @@ mod tests {
         assert_eq!(
             errors[0].notes[0].message,
             "a view's properties are `file`, the path of its file, or instead `directory`, \
-             the path of a directory of frames, with `palette`"
+             the path of a directory of frames, with `palette`; either can have `walk_from`"
         );
         assert_eq!(
             messages(&view("file = \"/v.agv\";")),
@@ -3400,6 +3428,55 @@ mod tests {
             (Some(game), _) => Ok(game.views[0].frames.clone().unwrap().loops),
             (None, diagnostics) => Err(diagnostics.into_iter().map(|d| d.message).collect()),
         }
+    }
+
+    #[test]
+    fn walk_from() {
+        let entries = [("00-00.png", EntryKind::File)];
+        for (body, walk_from) in [
+            (r#"file = "v.agv";"#, 0),
+            (r#"file = "v.agv"; walk_from = 0;"#, 0),
+            (r#"file = "v.agv"; walk_from = 1;"#, 1),
+            (r#"walk_from = 1; directory = "art/";"#, 1),
+        ] {
+            let (game, diagnostics) = check_dir(body, &entries);
+            assert!(diagnostics.is_empty(), "{body}: {diagnostics:?}");
+            assert_eq!(game.unwrap().views[0].walk_from, walk_from, "{body}");
+        }
+        let errors = |body: &str| -> Vec<(String, usize)> {
+            let (game, diagnostics) = check_dir(body, &entries);
+            assert!(game.is_none(), "{body}");
+            diagnostics
+                .into_iter()
+                .map(|d| (d.message, d.span.unwrap().start))
+                .collect()
+        };
+        // Errors are located at the value.
+        let start = "object ego { location = r; view = v; x = 0; y = 50; } room r {}\n\
+                     view v { file = \"v.agv\"; walk_from = "
+            .len();
+        for value in ["2", "256", "true", "one", "\"1\"", "0 + 1"] {
+            let body = format!(r#"file = "v.agv"; walk_from = {value};"#);
+            let found = errors(&body);
+            assert_eq!(found.len(), 1, "{body}");
+            assert_eq!(found[0].0, "`walk_from` must be `0` or `1`", "{body}");
+            assert_eq!(found[0].1, start, "{body}");
+        }
+        assert_eq!(
+            errors(r#"file = "v.agv"; walk_from = 1; walk_from = 1;"#)[0].0,
+            "`walk_from` is set more than once"
+        );
+        // A picture has none.
+        let errors = check_text(
+            "object ego { location = r; } room r { picture = p; }\n\
+             picture p { file = \"p.agp\"; walk_from = 1; }",
+        )
+        .unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message == "unknown picture property `walk_from`")
+        );
     }
 
     #[test]

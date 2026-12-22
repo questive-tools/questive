@@ -37,7 +37,10 @@
 //! }
 //! call.v(v0);                    // run the current room's logic
 //! ...                            // if ego has a view: show it standing
-//! return();                      // while it is not moving (see below)
+//!                                // while it is not moving (see below)
+//! ...                            // the built-in commands, if any
+//! ...                            // if a view of ego's has `walk_from = 1`:
+//! return();                      // keep cel 0 out of the walk
 //! ```
 //!
 //! Restoring a saved game runs logic 0 again from the start, with the saved
@@ -125,7 +128,7 @@ use crate::source::Span;
 
 use super::code::{
     self, ARRIVAL_FLAG, ARRIVAL_X_VAR, ARRIVAL_Y_VAR, Code, DESTINATION_VAR, EGO, EGO_EDGE_VAR,
-    EGO_VIEW_VAR, PICTURE_VAR,
+    EGO_VIEW_VAR, PICTURE_VAR, RESTART_WALK_FLAG, STANDING_CEL,
 };
 use super::logic::{self, Cond, Instr};
 use super::{v2, view};
@@ -155,17 +158,15 @@ const STARTED_FLAG: u8 = 200;
 const PLACE_EGO_FLAG: u8 = 201;
 /// The direction `ego` is moving in, set by the interpreter from the
 /// arrow keys: 0 when it is not moving.
-const EGO_DIR_VAR: u8 = 6;
+pub(super) const EGO_DIR_VAR: u8 = 6;
 /// `ego`'s position this cycle, and its position and direction last cycle.
-const EGO_X_VAR: u8 = 201;
+pub(super) const EGO_X_VAR: u8 = 201;
 const EGO_Y_VAR: u8 = 202;
-const LAST_X_VAR: u8 = 203;
+pub(super) const LAST_X_VAR: u8 = 203;
 const LAST_Y_VAR: u8 = 204;
 const LAST_DIR_VAR: u8 = 205;
 /// Set while `ego` is standing still.
-const STILL_FLAG: u8 = 202;
-/// The cel of each loop that shows `ego` standing.
-const STANDING_CEL: u8 = 0;
+pub(super) const STILL_FLAG: u8 = 202;
 /// The keys of the interpreter's standard interfaces, as Sierra's games
 /// bind them, each with the controller it sets and the command run when
 /// it is set. Each key has no ASCII code, and is given by its scan code.
@@ -312,7 +313,8 @@ pub struct Resources {
 /// 0 of its loop is shown, which is the standing pose.
 ///
 /// This runs after the room's logic, which has given `ego` its view: in the
-/// first cycle in a room, `set.cel` would fail before that.
+/// first cycle in a room, `set.cel` would fail before that. [`remember`]
+/// follows it.
 fn standing() -> Vec<Instr> {
     let still = Instr::Set(STILL_FLAG);
     vec![
@@ -335,10 +337,123 @@ fn standing() -> Vec<Instr> {
             Cond::Not(Box::new(Cond::IsSet(STILL_FLAG))),
             vec![Instr::StartCycling(EGO)],
         ),
+    ]
+}
+
+/// Remembers `ego`'s position and direction for [`standing`] to compare in
+/// the next cycle.
+fn remember() -> [Instr; 3] {
+    [
         Instr::AssignV(LAST_X_VAR, EGO_X_VAR),
         Instr::AssignV(LAST_Y_VAR, EGO_Y_VAR),
         Instr::AssignV(LAST_DIR_VAR, EGO_DIR_VAR),
     ]
+}
+
+/// The views `ego` can have that walk from cel 1, with `walk_from = 1`,
+/// so that their standing cel is not part of the walk.
+struct Walks {
+    /// Each such view's number, and whether it turns between loops with
+    /// different numbers of cels.
+    views: Vec<(u8, bool)>,
+    /// Whether every view `ego` can have is one.
+    all: bool,
+    /// Whether `ego.set_view` gives one.
+    given: bool,
+}
+
+impl Walks {
+    fn new(game: &Game, views: &[Option<view::Checked>], numbers: &[Option<u8>]) -> Self {
+        let all: BTreeSet<usize> = game
+            .ego_view
+            .into_iter()
+            .chain(game.ego_views.iter().map(|&(view, _)| view))
+            .collect();
+        let walks: Vec<(u8, bool)> = all
+            .iter()
+            .filter(|&&view| game.views[view].walk_from == 1)
+            // An invalid view has been reported.
+            .filter_map(|&view| Some((numbers[view]?, views[view]?.turns_unevenly)))
+            .collect();
+        Walks {
+            all: walks.len() == all.len(),
+            given: code::gives_walking_view(game),
+            views: walks,
+        }
+    }
+
+    /// Keeps the standing cel out of the walk.
+    ///
+    /// The interpreter advances `ego`'s cel after the logics have run, and
+    /// goes from a loop's last cel to cel 0 (`Animate` and `AdvanceCel` in
+    /// Sierra's `ANIMATE.C` and `ADVANCEL.C`). So when `ego` shows the last
+    /// cel, this sets cel 0 first, which the interpreter advances to cel 1
+    /// before drawing it. A loop of one cel stays at cel 0.
+    ///
+    /// The interpreter turns `ego` between the two, keeping its cel if the
+    /// new loop has it. That cel may be the last of the new loop, and
+    /// advance to cel 0, if the loops' lengths differ. So a view with such
+    /// loops starts the walk again, by setting cel 0, when `ego`'s direction
+    /// changes, in the first cycle in a room, which may have given it the
+    /// view, and after `ego.set_view`, which sets [`RESTART_WALK_FLAG`]
+    /// rather than showing the standing cel while its handler still runs.
+    ///
+    /// This must be the last thing the main logic does before [`remember`]:
+    /// a command's handler may change `ego`'s view, and one that draws an
+    /// object draws `ego` too, with the cel it then has. The variables
+    /// `remember` sets are used until then.
+    fn code(&self) -> Vec<Instr> {
+        let restart = || vec![Instr::SetCel(EGO, STANDING_CEL)];
+        let not = |cond| Cond::Not(Box::new(cond));
+        let (cel, last) = (LAST_X_VAR, LAST_Y_VAR);
+        let wrap = |uneven: bool| {
+            let mut code = vec![
+                Instr::CurrentCel(EGO, cel),
+                Instr::LastCel(EGO, last),
+                Instr::If(Cond::EqualV(cel, last), restart()),
+            ];
+            if uneven {
+                code.extend([
+                    Instr::If(not(Cond::EqualV(EGO_DIR_VAR, LAST_DIR_VAR)), restart()),
+                    Instr::If(Cond::IsSet(NEW_ROOM_FLAG), restart()),
+                ]);
+            }
+            code
+        };
+        let uneven = self.views.iter().any(|&(_, uneven)| uneven);
+        let body = if self.views.is_empty() {
+            return Vec::new();
+        } else if self.all && (self.views.len() == 1 || !uneven) {
+            wrap(uneven)
+        } else {
+            self.views
+                .iter()
+                .map(|&(view, uneven)| Instr::If(Cond::EqualN(EGO_VIEW_VAR, view), wrap(uneven)))
+                .collect()
+        };
+        let mut code = vec![Instr::If(not(Cond::IsSet(STILL_FLAG)), body)];
+        if self.given {
+            // A standing `ego` shows this cel already.
+            code.push(Instr::If(
+                Cond::IsSet(RESTART_WALK_FLAG),
+                vec![
+                    Instr::Reset(RESTART_WALK_FLAG),
+                    Instr::SetCel(EGO, STANDING_CEL),
+                ],
+            ));
+        }
+        code
+    }
+
+    /// For each of the game's views, numbered by `numbers`, that is one,
+    /// whether `ego.set_view` starts the walk again.
+    fn by_view(&self, numbers: &[Option<u8>]) -> Vec<Option<bool>> {
+        let uneven = |number| self.views.iter().find(|&&(view, _)| view == number);
+        numbers
+            .iter()
+            .map(|number| number.and_then(uneven).map(|&(_, uneven)| uneven))
+            .collect()
+    }
 }
 
 /// Warnings about features of `game` that its views keep from working well
@@ -630,6 +745,9 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         })
         .collect();
 
+    let walks = Walks::new(game, views, &view_numbers);
+    let walks_by_view = walks.by_view(&view_numbers);
+
     // `ego`'s view number and starting position, if it is drawn. A starting
     // position is checked even without a view.
     let first_cel = game
@@ -722,6 +840,9 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     main.push(Instr::CallV(ROOM_VAR));
     if ego.is_some() {
         main.extend(standing());
+        if walks.views.is_empty() {
+            main.extend(remember());
+        }
     }
     // The unmanaged objects objects' handlers show, which every room sets
     // up, as the handlers run in any room.
@@ -746,6 +867,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             .for_commands()
             .with_rooms(&room_numbers)
             .with_views(&view_numbers)
+            .with_walks(&walks_by_view, walks.given)
             .with_animated(&animated);
         main.push(command_block(
             game,
@@ -756,6 +878,10 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             &mut code,
         ));
         commands_shown = code.shown().clone();
+    }
+    if ego.is_some() && !walks.views.is_empty() {
+        main.extend(walks.code());
+        main.extend(remember());
     }
     main.push(Instr::Return);
     // The main logic is small: at most a few messages, a few dozen
@@ -897,6 +1023,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             let mut code = Code::new(&storage, Some(index), &mut messages, &mut diagnostics)
                 .with_pictures(&numbers)
                 .with_views(&view_numbers)
+                .with_walks(&walks_by_view, walks.given)
                 .with_rooms(&room_numbers)
                 .with_animated(&animated)
                 .with_world(game, &folded);
@@ -1039,6 +1166,21 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                     ],
                 ));
             }
+            // A view `on draw` has chosen may not have the cel `ego` walks
+            // in with.
+            let mut chosen = Vec::new();
+            set_view_calls(&folded_room.on_draw, &mut chosen);
+            let chosen: BTreeSet<u8> = chosen
+                .into_iter()
+                .filter(|&(view, _)| walks_by_view[view].is_some())
+                .filter_map(|(view, _)| view_numbers[view])
+                .collect();
+            on_enter.extend(chosen.into_iter().map(|view| {
+                Instr::If(
+                    Cond::EqualN(EGO_VIEW_VAR, view),
+                    vec![code::show_step(EGO_X_VAR)],
+                )
+            }));
             on_enter.push(Instr::Draw(EGO));
         }
         // Every managed object that can be in the room is set up, so that
@@ -4348,6 +4490,421 @@ mod tests {
         assert_eq!(view(&game), (2, Some(1)));
     }
 
+    /// A valid view whose loops have these numbers of 1 × 1 cels.
+    fn loops_view(loops: &[u8]) -> Vec<u8> {
+        let mut data = vec![1, 1, u8::try_from(loops.len()).unwrap(), 0, 0];
+        let mut at = data.len() + 2 * loops.len();
+        for &cels in loops {
+            data.extend(u16::try_from(at).unwrap().to_le_bytes());
+            at += 1 + 7 * usize::from(cels);
+        }
+        for &cels in loops {
+            data.push(cels);
+            for cel in 0..u16::from(cels) {
+                data.extend((1 + 2 * u16::from(cels) + 5 * cel).to_le_bytes());
+            }
+            data.extend([1, 1, 0, 0x41, 0].repeat(usize::from(cels)));
+        }
+        assert_eq!(view::validate(&data), Ok(()));
+        data
+    }
+
+    /// AGI's directions.
+    const UP: u8 = 1;
+    const RIGHT: u8 = 3;
+    const DOWN: u8 = 5;
+    const LEFT: u8 = 7;
+
+    /// Compiles `text`, whose view files are `views`, which must be all its
+    /// views, in declaration order, and starts it.
+    fn walking(text: &str, views: &[(&str, &[u8])]) -> super::super::sim::Machine {
+        let files: Vec<_> = views
+            .iter()
+            .map(|&(name, loops)| (name, loops_view(loops)))
+            .collect();
+        let resources = compile(text, &files).unwrap();
+        let loops: Vec<&[u8]> = views.iter().map(|&(_, loops)| loops).collect();
+        let mut game = super::super::sim::Machine::with_items(resources.logics, &resources.items)
+            .with_views(&loops)
+            .with_words(&resources.words);
+        game.settle();
+        game
+    }
+
+    /// The loop and cel shown after each of `cycles` cycles walking `dir`.
+    fn steps(game: &mut super::super::sim::Machine, dir: u8, cycles: usize) -> Vec<(u8, u8)> {
+        (0..cycles)
+            .map(|_| {
+                game.vars[usize::from(EGO_DIR_VAR)] = dir;
+                assert!(!game.cycle(), "changed rooms");
+                (game.objects[0].lp, game.objects[0].cel)
+            })
+            .collect()
+    }
+
+    fn cels(game: &mut super::super::sim::Machine, dir: u8, cycles: usize) -> Vec<u8> {
+        let steps = steps(game, dir, cycles);
+        steps.into_iter().map(|(_, cel)| cel).collect()
+    }
+
+    fn walker(walk_from: &str) -> String {
+        format!(
+            "object ego {{ location = r; view = v; x = 80; y = 100; }} room r {{}}\n\
+             view v {{ file = \"v.agv\"; {walk_from} }}"
+        )
+    }
+
+    #[test]
+    fn walks_without_the_standing_cel() {
+        let from_1 = walker("walk_from = 1;");
+        let mut game = walking(&from_1, &[("v.agv", &[9, 9, 9, 9])]);
+        assert_eq!(cels(&mut game, 0, 3), [0, 0, 0]);
+        // Several revolutions each way, starting at cel 1, and stopping.
+        for (dir, lp) in [(RIGHT, 0), (LEFT, 1), (DOWN, 2), (UP, 3)] {
+            let wanted: Vec<(u8, u8)> = (0..20).map(|i| (lp, 1 + i % 8)).collect();
+            assert_eq!(steps(&mut game, dir, 20), wanted);
+            assert_eq!(steps(&mut game, 0, 2), [(lp, 0); 2]);
+        }
+        // Turning between loops of one length goes on with the walk.
+        assert_eq!(cels(&mut game, RIGHT, 7), [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(steps(&mut game, LEFT, 3), [(1, 8), (1, 1), (1, 2)]);
+        // Walking into something stands, and walking on starts again.
+        game.blocked = true;
+        assert_eq!(cels(&mut game, LEFT, 4)[1..], [0, 0, 0]);
+        game.blocked = false;
+        assert_eq!(cels(&mut game, UP, 3), [1, 2, 3]);
+        // A saved game goes on where it was.
+        let saved = game.save();
+        assert_eq!(cels(&mut game, UP, 9), [4, 5, 6, 7, 8, 1, 2, 3, 4]);
+        game.restore(&saved);
+        assert_eq!(cels(&mut game, UP, 6), [5, 6, 7, 8, 1, 2]);
+        game.restart();
+        assert_eq!(cels(&mut game, 0, 2), [0, 0]);
+        assert_eq!(cels(&mut game, RIGHT, 9), [1, 2, 3, 4, 5, 6, 7, 8, 1]);
+
+        // One walking cel, one cel, and views that never turn.
+        for (loops, wanted) in [
+            (&[2, 2][..], [1, 1, 1, 1]),
+            (&[1], [0, 0, 0, 0]),
+            (&[3], [1, 2, 1, 2]),
+            (&[3, 1, 1, 1, 7], [1, 2, 1, 2]),
+        ] {
+            let mut game = walking(&from_1, &[("v.agv", loops)]);
+            assert_eq!(cels(&mut game, RIGHT, 4), wanted, "{loops:?}");
+            assert_eq!(cels(&mut game, 0, 1), [0]);
+        }
+
+        // By default, every cel is part of the walk.
+        for walk_from in ["", "walk_from = 0;"] {
+            let mut game = walking(&walker(walk_from), &[("v.agv", &[4, 4])]);
+            assert_eq!(cels(&mut game, RIGHT, 6), [1, 2, 3, 0, 1, 2]);
+        }
+    }
+
+    #[test]
+    fn turning_between_loops_of_different_lengths_never_shows_the_standing_cel() {
+        let text = walker("walk_from = 1;");
+        let loops = [9, 2, 4, 1];
+        let directions = [(RIGHT, 0), (LEFT, 1), (DOWN, 2), (UP, 3)];
+        for (first, _) in directions {
+            for (second, lp) in directions.into_iter().filter(|&(dir, _)| dir != first) {
+                for before in 1..=10 {
+                    let mut game = walking(&text, &[("v.agv", &loops)]);
+                    steps(&mut game, first, before);
+                    let last = loops[usize::from(lp)] - 1;
+                    let wanted: Vec<(u8, u8)> = (0..10)
+                        .map(|i| (lp, if last == 0 { 0 } else { 1 + i % last }))
+                        .collect();
+                    assert_eq!(steps(&mut game, second, 10), wanted, "{first} {second}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn views_given_while_walking_keep_their_own_cycles() {
+        // `long`, `short` and `uneven` walk from cel 1; `whole` walks with
+        // every cel, and `dot` has one.
+        let text = |event: &str| {
+            format!(
+                "object ego {{ location = r; view = long; x = 80; y = 100; }}\n\
+                 view long {{ file = \"long.agv\"; walk_from = 1; }}\n\
+                 view short {{ file = \"short.agv\"; walk_from = 1; }}\n\
+                 view uneven {{ file = \"uneven.agv\"; walk_from = 1; }}\n\
+                 view whole {{ file = \"whole.agv\"; }}\n\
+                 view dot {{ file = \"dot.agv\"; walk_from = 1; }}\n{event}"
+            )
+        };
+        let views: [(&str, &[u8]); 5] = [
+            ("long.agv", &[9, 9, 9, 9]),
+            ("short.agv", &[3, 3]),
+            ("uneven.agv", &[6, 3, 5, 4]),
+            ("whole.agv", &[4, 4]),
+            ("dot.agv", &[1]),
+        ];
+        let keys = "room r { on key(F1) { ego.set_view(long); } on key(F2) { ego.set_view(short); }\n\
+                    on key(F3) { ego.set_view(uneven); } on key(F4) { ego.set_view(whole); }\n\
+                    on key(F6) { ego.set_view(dot); } }";
+        let scans = [0x3B, 0x3C, 0x3D, 0x3E, 0x40];
+        let mut game = walking(&text(keys), &views);
+        for dir in [RIGHT, LEFT, UP, DOWN] {
+            for from in 0..scans.len() {
+                for to in 0..scans.len() {
+                    for before in 0..10 {
+                        steps(&mut game, 0, 1);
+                        game.press(0, scans[from]);
+                        steps(&mut game, dir, before + 1);
+                        game.press(0, scans[to]);
+                        let mut shown = vec![(game.objects[0].lp, game.objects[0].cel)];
+                        shown.extend(steps(&mut game, dir, 12));
+                        let case = format!("{dir} {from} {to} {before}: {shown:?}");
+                        for pair in shown.windows(2) {
+                            let ((lp, cel), (next_lp, next)) = (pair[0], pair[1]);
+                            assert_eq!(lp, next_lp, "{case}");
+                            let last = views[to].1[usize::from(lp)] - 1;
+                            let first = u8::from(views[to].0 != "whole.agv").min(last);
+                            assert!((first..=last).contains(&cel), "{case}");
+                            assert_eq!(next, if cel == last { first } else { cel + 1 }, "{case}");
+                        }
+                        // Given the view standing, it stands.
+                        steps(&mut game, 0, 1);
+                        game.press(0, scans[from]);
+                        assert_eq!(game.objects[0].cel, 0);
+                    }
+                }
+            }
+        }
+
+        // A command's handler gives a view after the room's logic has run,
+        // and `on draw` as `ego` arrives, still walking.
+        let world = "managed object hat { location = ego; name = \"hat\"; words = \"hat\";\n\
+                         on drop { default(); ego.set_view(uneven); } }\n\
+                     room r { east = s; }\n\
+                     room s { west = r; on draw { ego.set_view(uneven); } }";
+        for before in 1..=9 {
+            let mut game = walking(&text(world), &views);
+            steps(&mut game, LEFT, before);
+            game.type_line("drop hat");
+            assert_eq!((game.objects[0].lp, game.objects[0].cel), (1, 1));
+            assert_eq!(cels(&mut game, LEFT, 4), [2, 1, 2, 1]);
+
+            let mut game = walking(&text(world), &views);
+            steps(&mut game, DOWN, before);
+            game.walk(2);
+            assert_eq!(game.room(), 2);
+            let first = game.objects[0].cel;
+            assert_ne!(first, 0);
+            assert!(!cels(&mut game, DOWN, 10).contains(&0));
+        }
+    }
+
+    #[test]
+    fn redraws_after_a_view_change_never_show_the_standing_cel() {
+        // Handlers that give `ego` a view and then draw an object, which
+        // redraws `ego`, before a message leaves it on the screen.
+        let text = "object ego { location = r; view = long; x = 80; y = 100; }\n\
+             view long { file = \"long.agv\"; walk_from = 1; }\n\
+             view short { file = \"short.agv\"; walk_from = 1; }\n\
+             view uneven { file = \"uneven.agv\"; walk_from = 1; }\n\
+             view two { file = \"two.agv\"; walk_from = 1; }\n\
+             unmanaged object box { view = long; }\n\
+             managed object hat { location = ego; name = \"hat\"; words = \"hat\";\n\
+                 on drop { ego.set_view(uneven); box.show(80, 100); print(\"hat\"); } }\n\
+             managed object cap { location = ego; name = \"cap\"; words = \"cap\";\n\
+                 on drop { ego.set_view(short); box.show(80, 100); print(\"cap\"); } }\n\
+             area a {\n\
+                 on key(F1) { ego.set_view(short); box.show(80, 100); print(\"short\"); }\n\
+                 on key(F2) { ego.set_view(uneven); box.show(80, 100); print(\"uneven\"); }\n\
+                 on key(F3) { ego.set_view(two); box.show(80, 100); print(\"two\"); }\n\
+                 room r { east = s; north = t; }\n\
+                 room s { west = r; on draw { ego.set_view(short); } }\n\
+                 room t { on draw { ego.set_view(uneven); } }\n\
+             }";
+        let views: [(&str, &[u8]); 4] = [
+            ("long.agv", &[9, 9, 9, 9]),
+            ("short.agv", &[3, 3, 3, 3]),
+            ("uneven.agv", &[6, 3, 5, 4]),
+            ("two.agv", &[2, 2, 2, 2]),
+        ];
+        type Change = fn(&mut super::super::sim::Machine);
+        // Each change, and the number of cels of loop 1 in the view given.
+        let changes: [(Change, u8); 7] = [
+            (|game| assert!(!game.press(0, 0x3B)), 3),
+            (|game| assert!(!game.press(0, 0x3C)), 3),
+            (|game| assert!(!game.press(0, 0x3D)), 2),
+            (|game| assert!(!game.type_line("drop hat")), 3),
+            (|game| assert!(!game.type_line("drop cap")), 3),
+            (|game| game.walk(2), 3),
+            (|game| game.walk(1), 3),
+        ];
+        for (i, (change, count)) in changes.into_iter().enumerate() {
+            for before in 1..=9 {
+                let mut game = walking(text, &views);
+                steps(&mut game, LEFT, before);
+                game.redrawn.clear();
+                change(&mut game);
+                assert!(!game.redrawn.is_empty(), "{i}");
+                assert!(
+                    !game.redrawn.contains(&0),
+                    "{i} {before}: {:?}",
+                    game.redrawn
+                );
+                // The walk goes on without a gap.
+                let cel = game.objects[0].cel;
+                assert_ne!(cel, 0, "{i} {before}");
+                let wanted: Vec<u8> = (0..4).map(|n| 1 + (cel + n) % (count - 1)).collect();
+                assert_eq!(cels(&mut game, LEFT, 4), wanted, "{i} {before}");
+            }
+            // Standing, or walking into something, `ego` keeps standing.
+            for dir in [0, LEFT] {
+                let mut game = walking(text, &views);
+                steps(&mut game, LEFT, 4);
+                game.blocked = true;
+                steps(&mut game, dir, 3);
+                game.redrawn.clear();
+                change(&mut game);
+                assert!(game.redrawn.iter().all(|&cel| cel == 0), "{i} {dir}");
+            }
+        }
+        // At the start, it stands.
+        let game = walking(text, &views);
+        assert!(game.redrawn.iter().all(|&cel| cel == 0));
+    }
+
+    #[test]
+    fn a_pending_restart_belongs_to_the_last_view_given() {
+        // `whole` walks with every cel. Each change gives it after a view
+        // that asks for the walk to start again, `uneven` always and `short`
+        // when it lacks `ego`'s cel, before the cycle ends. The box is drawn
+        // last, which records the cel the interpreter then advances.
+        let text = "object ego { location = r; view = long; x = 80; y = 100; }\n\
+             view long { file = \"long.agv\"; walk_from = 1; }\n\
+             view short { file = \"short.agv\"; walk_from = 1; }\n\
+             view uneven { file = \"uneven.agv\"; walk_from = 1; }\n\
+             view whole { file = \"whole.agv\"; }\n\
+             unmanaged object box { view = whole; }\n\
+             managed object hat { location = ego; name = \"hat\"; words = \"hat\";\n\
+                 on drop { ego.set_view(uneven); ego.set_view(whole); box.show(9, 100); } }\n\
+             area a {\n\
+                 on key(F1) { ego.set_view(uneven); ego.set_view(whole); box.show(9, 100); }\n\
+                 on key(F2) { ego.set_view(short); ego.set_view(whole); box.show(9, 100); }\n\
+                 on key(F3) { ego.set_view(uneven); ego.move_to(s); }\n\
+                 on key(F4) { ego.set_view(short); ego.move_to(s); }\n\
+                 on key(F6) { ego.set_view(whole); ego.set_view(uneven); box.show(9, 100); }\n\
+                 room r { }\n\
+                 room s { on draw { ego.set_view(uneven); ego.set_view(whole); }\n\
+                     on enter { box.show(9, 100); } }\n\
+             }";
+        let views: [(&str, &[u8]); 4] = [
+            ("long.agv", &[9, 9, 9, 9]),
+            ("short.agv", &[3, 3, 3, 3]),
+            ("uneven.agv", &[6, 3, 5, 4]),
+            ("whole.agv", &[8, 8, 8, 8]),
+        ];
+        type Change = fn(&mut super::super::sim::Machine);
+        let changes: [Change; 5] = [
+            |game| assert!(!game.press(0, 0x3B)),
+            |game| assert!(!game.press(0, 0x3C)),
+            |game| assert!(!game.type_line("drop hat")),
+            |game| {
+                assert!(game.press(0, 0x3D));
+                game.settle();
+            },
+            |game| {
+                assert!(game.press(0, 0x3E));
+                game.settle();
+            },
+        ];
+        for (i, change) in changes.into_iter().enumerate() {
+            for before in 1..=9 {
+                let mut game = walking(text, &views);
+                steps(&mut game, LEFT, before);
+                change(&mut game);
+                assert_eq!(game.objects[0].view, Some(3));
+                let cel = *game.redrawn.last().unwrap();
+                assert_eq!(game.objects[0].cel, (cel + 1) % 8, "{i} {before}");
+                let wanted: Vec<u8> = (2..12).map(|n| (cel + n) % 8).collect();
+                assert_eq!(cels(&mut game, LEFT, 10), wanted, "{i} {before}");
+            }
+        }
+        // The other way round, the last view starts its walk again.
+        for before in 1..=9 {
+            let mut game = walking(text, &views);
+            steps(&mut game, LEFT, before);
+            game.press(0, 0x40);
+            assert_eq!(game.objects[0].cel, 1);
+            assert_eq!(cels(&mut game, LEFT, 3), [2, 1, 2]);
+        }
+    }
+
+    #[test]
+    fn only_games_given_a_view_that_walks_from_1_use_the_restart_flag() {
+        // `ego`'s own view walks from cel 1, but the one it is given does
+        // not, so the flag may hold a binding, and is never touched.
+        let game = |walk_from: &str| {
+            let text = format!(
+                "object ego {{ location = r; view = v; x = 80; y = 100; }}\n\
+                 view v {{ file = \"v.agv\"; walk_from = 1; }}\n\
+                 view w {{ file = \"v.agv\"; {walk_from} }}\n\
+                 room r {{ on key(F1) {{ ego.set_view(w); }} }}"
+            );
+            let resources = compile(&text, &[("v.agv", loops_view(&[3, 3]))]).unwrap();
+            resources
+                .logics
+                .iter()
+                .any(|logic| contains(&decode(logic).0, &[Instr::Reset(code::RESTART_WALK_FLAG)]))
+        };
+        assert!(!game(""));
+        assert!(game("walk_from = 1;"));
+    }
+
+    #[test]
+    fn only_games_that_need_it_test_the_cel() {
+        let main = |text: &str, loops: &[u8]| {
+            let resources = compile(text, &[("v.agv", loops_view(loops))]).unwrap();
+            decode(&resources.logics[0]).0
+        };
+        let current = [Instr::CurrentCel(EGO, LAST_X_VAR)];
+        let default = main(&walker(""), &[3, 3]);
+        assert!(!contains(&default, &current));
+        // It is the last thing logic 0 does before remembering `ego`'s
+        // position.
+        let wrap = |more: Vec<Instr>| {
+            let mut body = vec![
+                Instr::CurrentCel(EGO, LAST_X_VAR),
+                Instr::LastCel(EGO, LAST_Y_VAR),
+                Instr::If(
+                    Cond::EqualV(LAST_X_VAR, LAST_Y_VAR),
+                    vec![Instr::SetCel(EGO, 0)],
+                ),
+            ];
+            body.extend(more);
+            let mut end = vec![Instr::If(
+                Cond::Not(Box::new(Cond::IsSet(STILL_FLAG))),
+                body,
+            )];
+            end.extend(remember());
+            end.push(Instr::Return);
+            logic::encode(&end).unwrap()
+        };
+        let text = walker("walk_from = 1;");
+        assert!(main(&text, &[3, 3]).ends_with(&wrap(vec![])));
+        // Only loops of different lengths start again on turning.
+        assert!(main(&text, &[3, 4]).ends_with(&wrap(vec![
+            Instr::If(
+                Cond::Not(Box::new(Cond::EqualV(EGO_DIR_VAR, LAST_DIR_VAR))),
+                vec![Instr::SetCel(EGO, 0)]
+            ),
+            Instr::If(Cond::IsSet(NEW_ROOM_FLAG), vec![Instr::SetCel(EGO, 0)]),
+        ])));
+        // A view `ego` never has does not matter.
+        let other = "object ego { location = r; view = v; x = 80; y = 100; }\n\
+                     view v { file = \"v.agv\"; } view w { file = \"v.agv\"; walk_from = 1; }\n\
+                     unmanaged object o { view = w; }\n\
+                     room r { on enter { o.show(10, 100); } }";
+        assert!(!contains(&main(other, &[3, 3]), &current));
+    }
+
     #[test]
     fn views_ego_is_given_fill_the_script_buffer() {
         // A room with no picture records its logic and the black picture,
@@ -6082,6 +6639,7 @@ mod tests {
             path_span: Span::new(0, 0),
             data: vec![0xF0, name.len() as u8, 0xFF],
             frames: None,
+            walk_from: 0,
             used,
         }
     }

@@ -569,6 +569,7 @@ mod tests {
             path_span: Span::new(10, 16),
             data: Vec::new(),
             frames: None,
+            walk_from: 0,
             used: true,
         };
         let frames = Frames {
@@ -967,6 +968,7 @@ mod tests {
             path_span: Span::new(10, 15),
             data: Vec::new(),
             frames: None,
+            walk_from: 0,
             used: true,
         };
         let frames = Frames {
