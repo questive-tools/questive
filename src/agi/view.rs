@@ -1271,6 +1271,7 @@ mod tests {
             path_span: Span::new(10, 17),
             data: data.to_vec(),
             frames: None,
+            walk_from: 0,
             used: true,
         }
     }

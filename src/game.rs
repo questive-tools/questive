@@ -324,6 +324,9 @@ pub struct Resource {
     /// For a view declared with `directory`, its frames, which the target
     /// reads and encodes; `path` is then the directory.
     pub frames: Option<Frames>,
+    /// For a view, the first cel of each loop's walking cycle while `ego`
+    /// has the view: 0, or 1 if cel 0 is only shown standing.
+    pub walk_from: u8,
     /// Whether anything refers to the resource. An unused resource is
     /// still validated, but not packaged.
     pub used: bool,

@@ -6082,6 +6082,7 @@ mod tests {
             path_span: Span::new(0, 0),
             data: vec![0xF0, name.len() as u8, 0xFF],
             frames: None,
+            walk_from: 0,
             used,
         }
     }
