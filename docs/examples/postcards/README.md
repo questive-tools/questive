@@ -146,7 +146,7 @@ Taking the shell runs `default()`, which takes it and prints `Taken.`, then prin
 
 ## Where it can be used
 
-`ego.move_to` can be used in `on key`, `on take` and `on drop`, which run when the player acts. `on draw`, `on enter` and `on exit` run as rooms change, so they cannot move `ego`, and the caves' `on enter` cannot send the keeper back out:
+`ego.move_to` can be used in `on key`, `on take` and `on drop`, which run when the player acts, and in `on walk_end`, which runs when a scripted walk of `ego` ends. `on draw`, `on enter` and `on exit` run as rooms change, so they cannot move `ego`, and the caves' `on enter` cannot send the keeper back out:
 
 ```console
 error: `ego.move_to` cannot be used in `on enter`
@@ -155,7 +155,7 @@ error: `ego.move_to` cannot be used in `on enter`
 71 |             ego.move_to(beach);
    |             ^^^^^^^^^^^^^^^^^^
   = note: `on draw`, `on enter` and `on exit` run as rooms change, so they cannot move `ego` to a room
-  = note: `ego.move_to` can be used in `on key`, `on take` and `on drop`
+  = note: `ego.move_to` can be used in `on key`, `on walk_end`, `on take` and `on drop`
 ```
 
 Each visit to a room starts afresh, so stepping through the rooms any number of times never runs out of anything, unlike changing one room's picture again and again, which `on key` cannot do on AGI.

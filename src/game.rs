@@ -183,6 +183,10 @@ pub struct Area {
     /// The keys the area handles, in any room in it or in its nested
     /// areas.
     pub on_key: Vec<KeyHandler>,
+    /// The bodies of the area's `on walk_end(ego)` handlers, one for each
+    /// fragment that has one, in declaration order. Each runs only if the
+    /// event still stands.
+    pub on_walk_end: Vec<Vec<Stmt>>,
     /// The bindings declared in the area's handlers and their blocks, in
     /// declaration order.
     pub locals: Vec<Local>,
@@ -212,9 +216,37 @@ pub struct Room {
     pub on_enter: Vec<Stmt>,
     /// The keys the room handles.
     pub on_key: Vec<KeyHandler>,
+    /// The bodies of the room's `on walk_end(ego)` handlers, as for
+    /// [`Area::on_walk_end`].
+    pub on_walk_end: Vec<Vec<Stmt>>,
     /// The bindings declared in the room's handlers and their blocks, in
     /// declaration order. Each is initialized by a [`Stmt::Declare`].
     pub locals: Vec<Local>,
+}
+
+impl Area {
+    /// The bodies of the handlers that can run any number of times while
+    /// the player stays in a room: those of keys and of the ends of walks.
+    pub fn repeated(&self) -> impl Iterator<Item = &[Stmt]> {
+        repeated(&self.on_key, &self.on_walk_end)
+    }
+}
+
+impl Room {
+    /// As [`Area::repeated`].
+    pub fn repeated(&self) -> impl Iterator<Item = &[Stmt]> {
+        repeated(&self.on_key, &self.on_walk_end)
+    }
+}
+
+fn repeated<'a>(
+    on_key: &'a [KeyHandler],
+    on_walk_end: &'a [Vec<Stmt>],
+) -> impl Iterator<Item = &'a [Stmt]> {
+    on_key
+        .iter()
+        .map(|handler| handler.body.as_slice())
+        .chain(on_walk_end.iter().map(Vec::as_slice))
 }
 
 /// A `var` or `let` binding declared in a handler or a block. It lives
@@ -475,7 +507,8 @@ pub enum Stmt {
     /// to a room, an index into [`Game::rooms`], which may be the current
     /// one, as a transition, ending the handler and everything else the
     /// player did in the same moment. Without a position, two integers,
-    /// `ego` keeps its own. Only in `on key`, `on take` and `on drop`.
+    /// `ego` keeps its own. Only in `on key`, `on walk_end`, `on take` and
+    /// `on drop`.
     MoveEgo {
         room: usize,
         position: Option<(Expr, Expr)>,
@@ -501,6 +534,25 @@ pub enum Stmt {
         /// From `with` to `suspend_control`.
         span: Span,
     },
+    /// `ego.walk(DIRECTION, DISTANCE, STEP)`: starts a scripted walk,
+    /// replacing any under way, which takes control from the player until it
+    /// ends. `distance` is worked out once, now, and `step`, at least 1, is
+    /// known when the game is compiled. Never in `on draw`.
+    Walk {
+        direction: Direction,
+        distance: Expr,
+        step: Expr,
+        /// The whole call.
+        span: Span,
+    },
+    /// `ego.stop()`: ends a scripted walk at once, without its event, and
+    /// discards the event of one that has just ended.
+    Stop { span: Span },
+    /// The end of a handler that has a [`Stmt::Stop`], which may have ended
+    /// the last thing a hold on `ego`'s control was waiting for: then the
+    /// hold ends here. The handlers of walks' ends leave that to the last of
+    /// them.
+    EndHandler,
 }
 
 /// One `if CONDITION { ... }` of an `if` chain.
@@ -623,6 +675,10 @@ pub enum EgoQuery {
     Y,
     /// `ego.has_control()`: whether the player can move `ego`.
     HasControl,
+    /// `ego.walk_blocked()`: whether the last scripted walk ended before it
+    /// reached its target. False while one is under way, after one was
+    /// cancelled, and before the first.
+    WalkBlocked,
     /// `ego.is_facing(DIRECTION)`: whether that is the way the player last
     /// walked `ego`, or `east` if they have not yet.
     IsFacing(Direction),
@@ -632,7 +688,7 @@ impl EgoQuery {
     pub fn ty(self) -> Type {
         match self {
             EgoQuery::X | EgoQuery::Y => Type::Int,
-            EgoQuery::HasControl | EgoQuery::IsFacing(_) => Type::Bool,
+            EgoQuery::HasControl | EgoQuery::WalkBlocked | EgoQuery::IsFacing(_) => Type::Bool,
         }
     }
 }

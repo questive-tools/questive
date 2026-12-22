@@ -15,6 +15,7 @@ pub mod picture;
 mod sim;
 pub mod v2;
 pub mod view;
+mod walk;
 
 use crate::check::Files;
 use crate::diagnostic::Diagnostic;

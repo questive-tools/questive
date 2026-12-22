@@ -791,6 +791,15 @@ mod tests {
     }
 
     #[test]
+    fn scripted_walks() {
+        assert_eq!(
+            fmt("area a{on walk_end ( ego ){ego . walk(west,$n+1 ,2) ;ego.stop( );}}"),
+            "area a {\n    on walk_end(ego) {\n        ego.walk(west, $n + 1, 2);\n        \
+             ego.stop();\n    }\n}\n"
+        );
+    }
+
+    #[test]
     fn with_statements() {
         assert_eq!(
             fmt(

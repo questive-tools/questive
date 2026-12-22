@@ -115,6 +115,14 @@ pub enum Instr {
     /// `player.control()`: lets the arrow keys move `ego`, as `new.room`
     /// does.
     PlayerControl,
+    /// `step.size(oN, vM)`: moves object N by the number of pixels in
+    /// variable M at a time.
+    StepSize(u8, u8),
+    /// `fix.loop(oN)`: keeps object N's loop as it moves.
+    FixLoop(u8),
+    /// `release.loop(oN)`: lets the interpreter choose object N's loop from
+    /// its direction again.
+    ReleaseLoop(u8),
     /// `ignore.horizon(oN)`: lets object N be above the horizon.
     IgnoreHorizon(u8),
     /// `ignore.objs(oN)`: object N neither collides with other objects nor
@@ -237,6 +245,9 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
             Instr::SetLoop(object, lp) => out.extend([0x2B, *object, *lp]),
             Instr::CurrentLoop(object, var) => out.extend([0x33, *object, *var]),
             Instr::NumberOfLoops(object, var) => out.extend([0x35, *object, *var]),
+            Instr::StepSize(object, var) => out.extend([0x4F, *object, *var]),
+            Instr::FixLoop(object) => out.extend([0x2D, *object]),
+            Instr::ReleaseLoop(object) => out.extend([0x2E, *object]),
             Instr::LastCel(object, var) => out.extend([0x31, *object, *var]),
             Instr::CurrentCel(object, var) => out.extend([0x32, *object, *var]),
             Instr::StopCycling(object) => out.extend([0x46, *object]),

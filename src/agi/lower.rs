@@ -131,7 +131,7 @@ use super::code::{
     EGO_VIEW_VAR, PICTURE_VAR, RESTART_WALK_FLAG, STANDING_CEL,
 };
 use super::logic::{self, Cond, Instr};
-use super::{v2, view};
+use super::{v2, view, walk};
 
 /// Set by the interpreter during the first cycle after `new.room`.
 pub(super) const NEW_ROOM_FLAG: u8 = 5;
@@ -161,7 +161,7 @@ pub(super) const PLACE_EGO_FLAG: u8 = 201;
 pub(super) const EGO_DIR_VAR: u8 = 6;
 /// `ego`'s position this cycle, and its position and direction last cycle.
 pub(super) const EGO_X_VAR: u8 = 201;
-const EGO_Y_VAR: u8 = 202;
+pub(super) const EGO_Y_VAR: u8 = 202;
 pub(super) const LAST_X_VAR: u8 = 203;
 const LAST_Y_VAR: u8 = 204;
 const LAST_DIR_VAR: u8 = 205;
@@ -374,7 +374,7 @@ fn ego_views(game: &Game) -> BTreeSet<usize> {
 /// the commands, whose handlers may change `ego`'s view, and before
 /// [`Walks::code`], which must see the loop turned to. It uses a variable
 /// [`remember`] sets, which must follow it.
-fn turning(game: &Game, views: &[Option<view::Checked>]) -> Vec<Instr> {
+fn turning(game: &Game, views: &[Option<view::Checked>], uses: code::EgoUses) -> Vec<Instr> {
     let all = ego_views(game);
     let turned = all
         .iter()
@@ -398,16 +398,24 @@ fn turning(game: &Game, views: &[Option<view::Checked>]) -> Vec<Instr> {
         turn(vec![Cond::EqualN(EGO_DIR_VAR, 5)], 2),
         turn(vec![Cond::EqualN(EGO_DIR_VAR, 1)], 3),
     ];
-    if turned == all.len() {
-        return vec![Instr::If(after(0), choose)];
+    // A scripted walk keeps the loop it started with.
+    let mut when = vec![after(0)];
+    if uses.walks {
+        when.push(Cond::Not(Box::new(Cond::IsSet(walk::WALK_FLAG))));
     }
+    if turned == all.len() {
+        let when = if when.len() == 1 {
+            when.remove(0)
+        } else {
+            Cond::All(when)
+        };
+        return vec![Instr::If(when, choose)];
+    }
+    when.push(Cond::GreaterN(scratch, 4));
     // `ego` can also have views the interpreter turns, or that never turn.
     vec![
         Instr::NumberOfLoops(EGO, scratch),
-        Instr::If(
-            Cond::All(vec![after(0), Cond::GreaterN(scratch, 4)]),
-            choose,
-        ),
+        Instr::If(Cond::All(when), choose),
     ]
 }
 
@@ -757,6 +765,25 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                 )
         }));
     }
+    let mut pictures = Vec::new();
+    for body in game
+        .areas
+        .iter()
+        .flat_map(|area| &area.on_walk_end)
+        .chain(game.rooms.iter().flat_map(|room| &room.on_walk_end))
+    {
+        picture_spans(body, &mut pictures);
+    }
+    diagnostics.extend(pictures.into_iter().map(|span| {
+        Diagnostic::error("`on walk_end` cannot change the picture on AGI")
+            .with_span(span)
+            .with_note(
+                "the interpreter records every picture change in a buffer of 50 entries until \
+                 the player leaves the room, and stops the game when it is full; any number of \
+                 walks can end in one visit",
+            )
+            .with_note("a game that steps through backgrounds can give each one a room of its own")
+    }));
     // Values are checked before storage is allocated, which needs to know
     // which `let` bindings have known values.
     let storage = fold::fold(game, LIMITS).and_then(|folded| {
@@ -774,13 +801,13 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     for area in &folded.areas {
         check_shows(&area.on_enter, game, views, &mut diagnostics);
         check_shows(&area.on_exit, game, views, &mut diagnostics);
-        for stmts in &area.on_key {
+        for stmts in area.repeated() {
             check_shows(stmts, game, views, &mut diagnostics);
         }
     }
     for room in &folded.rooms {
         check_shows(&room.on_enter, game, views, &mut diagnostics);
-        for stmts in &room.on_key {
+        for stmts in room.repeated() {
             check_shows(stmts, game, views, &mut diagnostics);
         }
     }
@@ -802,7 +829,8 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         })
         .collect();
 
-    let turning = turning(game, views);
+    let uses = code::EgoUses::new(game);
+    let turning = turning(game, views, uses);
     let walks = Walks::new(game, views, &view_numbers);
     let walks_by_view = walks.by_view(&view_numbers);
 
@@ -867,7 +895,6 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     if let (true, Some((view, _, _))) = (ego_given, ego) {
         new_game.push(Instr::AssignN(EGO_VIEW_VAR, view));
     }
-    let uses = code::EgoUses::new(game);
     if uses.facing {
         // `ego` starts with loop 0, which faces right.
         let east = code::direction(Direction::East);
@@ -1007,15 +1034,14 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             .iter()
             .any(|room| room.picture.is_some() == picture)
     };
-    let shows =
-        folded.rooms.iter().any(|room| {
-            has_show(&room.on_enter) || room.on_key.iter().any(|stmts| has_show(stmts))
-        }) || !commands_shown.is_empty()
-            || folded.areas.iter().any(|area| {
-                has_show(&area.on_enter)
-                    || has_show(&area.on_exit)
-                    || area.on_key.iter().any(|stmts| has_show(stmts))
-            });
+    let shows = folded
+        .rooms
+        .iter()
+        .any(|room| has_show(&room.on_enter) || room.repeated().any(has_show))
+        || !commands_shown.is_empty()
+        || folded.areas.iter().any(|area| {
+            has_show(&area.on_enter) || has_show(&area.on_exit) || area.repeated().any(has_show)
+        });
 
     // The rooms in each area, and the areas nested in it, are numbered
     // together, so their numbers are a range: the first and last room's.
@@ -1090,6 +1116,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         let mut prepare = Vec::new();
         let mut handler = Vec::new();
         let mut exits = Vec::new();
+        let mut walk_ends = Vec::new();
         let mut keys = Vec::new();
         let mut commanded_moves = Vec::new();
         let shown = {
@@ -1161,6 +1188,22 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                 body.extend([Instr::AssignN(EGO_EDGE_VAR, 0), Instr::NewRoom(number)]);
                 commanded_moves.push(Instr::If(Cond::EqualN(DESTINATION_VAR, number), body));
             }
+            // A scripted walk that has ended, which logic 0 has found before
+            // calling this logic.
+            let endings: Vec<(Option<usize>, &[Stmt])> = chain
+                .iter()
+                .flat_map(|&area| {
+                    let bodies = &folded.areas[area].on_walk_end;
+                    bodies.iter().map(move |body| (Some(area), body.as_slice()))
+                })
+                .chain(
+                    folded_room
+                        .on_walk_end
+                        .iter()
+                        .map(|body| (None, body.as_slice())),
+                )
+                .collect();
+            code.walk_end(&endings, &mut walk_ends);
             // Each key the room or its areas handle, in ascending order:
             // the areas' handlers, outermost first, then the room's.
             let keys_here: BTreeSet<Key> = chain
@@ -1313,14 +1356,14 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             let mut given = BTreeSet::new();
             let handlers = [&folded_room.on_draw, &folded_room.on_enter]
                 .into_iter()
-                .chain(&folded_room.on_key)
                 .map(Vec::as_slice)
+                .chain(folded_room.repeated())
                 .chain(chain.iter().flat_map(|&area| {
                     let area = &folded.areas[area];
                     [&area.on_enter, &area.on_exit]
                         .into_iter()
-                        .chain(&area.on_key)
                         .map(Vec::as_slice)
+                        .chain(area.repeated())
                 }))
                 .chain(live_handlers(game, &folded));
             for stmts in handlers {
@@ -1354,8 +1397,8 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         targets.extend(&commanded);
         for stmts in chain
             .iter()
-            .flat_map(|&area| &folded.areas[area].on_key)
-            .chain(&folded_room.on_key)
+            .flat_map(|&area| folded.areas[area].repeated())
+            .chain(folded_room.repeated())
         {
             code::ego_moves(stmts, &mut |target, _| targets.push(target));
         }
@@ -1436,6 +1479,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         let mut code = commanded_moves;
         code.push(Instr::If(Cond::IsSet(NEW_ROOM_FLAG), on_enter));
         code.extend(exits);
+        code.extend(walk_ends);
         code.extend(keys);
         code.push(Instr::Return);
         let resource = logic::encode(&code)
@@ -1615,17 +1659,16 @@ fn animated(
         .flat_map(|room| {
             [&room.on_draw, &room.on_enter]
                 .into_iter()
-                .chain(&room.on_key)
+                .map(Vec::as_slice)
+                .chain(room.repeated())
         })
         .chain(folded.areas.iter().flat_map(|area| {
             [&area.on_enter, &area.on_exit]
                 .into_iter()
-                .chain(&area.on_key)
+                .map(Vec::as_slice)
+                .chain(area.repeated())
         }));
-    for stmts in handlers
-        .map(Vec::as_slice)
-        .chain(live_handlers(game, folded))
-    {
+    for stmts in handlers.chain(live_handlers(game, folded)) {
         moves(stmts, &mut |object, room| rooms[object][room] = true);
     }
     for (object, managed) in game.managed.iter().enumerate() {
@@ -1703,6 +1746,9 @@ fn moves(stmts: &[Stmt], found: &mut impl FnMut(usize, usize)) {
             | Stmt::Default { .. }
             | Stmt::Show { .. }
             | Stmt::MoveEgo { .. }
+            | Stmt::Walk { .. }
+            | Stmt::Stop { .. }
+            | Stmt::EndHandler
             | Stmt::SetView { .. } => {}
         }
     }
@@ -2190,6 +2236,9 @@ fn set_view_calls(stmts: &[Stmt], found: &mut Vec<(usize, Span)>) {
             | Stmt::Show { .. }
             | Stmt::Default { .. }
             | Stmt::MoveEgo { .. }
+            | Stmt::Walk { .. }
+            | Stmt::Stop { .. }
+            | Stmt::EndHandler
             | Stmt::Move { .. } => {}
         }
     }
@@ -2261,6 +2310,9 @@ fn check_shows(
             | Stmt::Default { .. }
             | Stmt::Move { .. }
             | Stmt::MoveEgo { .. }
+            | Stmt::Walk { .. }
+            | Stmt::Stop { .. }
+            | Stmt::EndHandler
             | Stmt::SetView { .. } => {}
         }
     }
@@ -2380,6 +2432,9 @@ fn picture_changes(stmts: &[Stmt]) -> usize {
             | Stmt::Default { .. }
             | Stmt::Move { .. }
             | Stmt::MoveEgo { .. }
+            | Stmt::Walk { .. }
+            | Stmt::Stop { .. }
+            | Stmt::EndHandler
             | Stmt::SetView { .. } => 0,
         })
         .sum()
@@ -2408,6 +2463,9 @@ fn picture_spans(stmts: &[Stmt], found: &mut Vec<Span>) {
             | Stmt::Default { .. }
             | Stmt::Move { .. }
             | Stmt::MoveEgo { .. }
+            | Stmt::Walk { .. }
+            | Stmt::Stop { .. }
+            | Stmt::EndHandler
             | Stmt::SetView { .. } => {}
         }
     }
@@ -2430,6 +2488,9 @@ fn has_show(stmts: &[Stmt]) -> bool {
         | Stmt::Default { .. }
         | Stmt::Move { .. }
         | Stmt::MoveEgo { .. }
+        | Stmt::Walk { .. }
+        | Stmt::Stop { .. }
+        | Stmt::EndHandler
         | Stmt::SetView { .. } => false,
     })
 }
@@ -2725,6 +2786,7 @@ mod tests {
             on_draw: Vec::new(),
             on_enter,
             on_key: Vec::new(),
+            on_walk_end: Vec::new(),
             locals: Vec::new(),
         }
     }
@@ -4825,6 +4887,584 @@ mod tests {
         assert_eq!(game.printed(), free);
     }
 
+    type Machine = super::super::sim::Machine;
+
+    /// Prints that a walk has ended, and how, and whether the player has
+    /// control.
+    fn told(name: &str) -> String {
+        format!(
+            "if ego.walk_blocked() {{ print(\"{name} blocked\"); }} \
+             else {{ print(\"{name} reached\"); }} {TELL}"
+        )
+    }
+
+    /// Runs cycles until something is printed, and returns it and how many
+    /// cycles it took.
+    fn until_told(game: &mut Machine) -> (Vec<String>, usize) {
+        for cycles in 1..=400 {
+            assert!(!game.cycle(), "changed rooms");
+            let printed = game.printed();
+            if !printed.is_empty() {
+                return (printed, cycles);
+            }
+        }
+        panic!("the walk does not end");
+    }
+
+    fn whereabouts(game: &Machine) -> (u8, u8) {
+        (game.objects[0].x, game.objects[0].y)
+    }
+
+    fn press(game: &mut Machine, key: (u8, u8)) {
+        assert!(!game.press(key.0, key.1), "changed rooms");
+    }
+
+    #[test]
+    fn a_walk_stops_less_than_a_step_from_its_target() {
+        for (way, dx, dy) in [
+            ("north", 0, -1),
+            ("south", 0, 1),
+            ("east", 1, 0),
+            ("west", -1, 0),
+        ] {
+            for (distance, step) in [
+                (0, 1),
+                (1, 1),
+                (8, 1),
+                (8, 2),
+                (9, 2),
+                (1, 2),
+                (3, 4),
+                (15, 4),
+                (20, 7),
+            ] {
+                // Worked out once, as it starts.
+                let mut game = play(
+                    &format!(
+                        "var $d = {distance}; room r {{ on key(F2) {{ ego.walk({way}, $d, {step}); \
+                         $d = 100; }} on walk_end(ego) {{ {} }} }}",
+                        told("walk")
+                    ),
+                    "",
+                );
+                press(&mut game, F2_KEY);
+                assert!(!game.control);
+                let (printed, cycles) = until_told(&mut game);
+                let case = format!("{way} {distance} {step}");
+                // It had a hold of its own, which has ended.
+                assert_eq!(printed, ["walk reached", "free"], "{case}");
+                let steps = distance / step;
+                // It ends in the cycle after its last step.
+                assert_eq!(cycles, usize::try_from(steps.max(1)).unwrap(), "{case}");
+                let moved = |from: u8, by: i32| u8::try_from(i32::from(from) + by).unwrap();
+                let wanted = (moved(80, dx * steps * step), moved(140, dy * steps * step));
+                assert_eq!(whereabouts(&game), wanted, "{case}");
+                assert!(game.control);
+                // Once only, and the player then moves it as usual.
+                for _ in 0..3 {
+                    game.cycle();
+                }
+                assert_eq!(
+                    (game.printed(), whereabouts(&game)),
+                    (vec![], wanted),
+                    "{case}"
+                );
+                game.steer(3);
+                game.cycle();
+                assert_eq!(whereabouts(&game), (wanted.0 + 1, wanted.1), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_walk_never_takes_an_exit() {
+        let game = |x: u8, y: u8, walk: &str| {
+            let text = controlled(&format!(
+                "room r {{ north = s; south = s; east = s; west = s;\n\
+                 on key(F2) {{ ego.walk({walk}); }} on walk_end(ego) {{ {} }} }}\n\
+                 room s {{ on enter {{ print(\"left\"); }} }}",
+                told("walk")
+            ))
+            .replace("DROP", "")
+            .replace("x = 80; y = 140;", &format!("x = {x}; y = {y};"));
+            let resources = compile(&text, &[("v.agv", DOT.to_vec())]).unwrap();
+            let mut game =
+                Machine::with_items(resources.logics, &resources.items).with_views(&[&[1]]);
+            game.settle();
+            press(&mut game, F2_KEY);
+            game
+        };
+        for (x, y, walk, to, result) in [
+            // Exactly to each edge, and the horizon.
+            (8, 100, "west, 8, 2", (0, 100), "reached"),
+            (151, 100, "east, 8", (159, 100), "reached"),
+            (80, 45, "north, 8, 4", (80, 37), "reached"),
+            (80, 159, "south, 8", (80, 167), "reached"),
+            // Past them, with steps they cut short or that fit.
+            (5, 100, "west, 8, 2", (0, 100), "blocked"),
+            (6, 100, "west, 8, 2", (0, 100), "blocked"),
+            (157, 100, "east, 200, 4", (159, 100), "blocked"),
+            (80, 40, "north, 255", (80, 37), "blocked"),
+            (80, 160, "south, 255, 3", (80, 167), "blocked"),
+            // The target is past the edge, but the last whole step is not.
+            (4, 100, "west, 5, 2", (0, 100), "reached"),
+            // A step cut short less than a step from the target.
+            (3, 100, "west, 4, 2", (0, 100), "blocked"),
+            // Starting there.
+            (0, 100, "west, 4", (0, 100), "blocked"),
+            (159, 100, "east, 4, 4", (159, 100), "blocked"),
+            (80, 37, "north, 4", (80, 37), "blocked"),
+            (80, 167, "south, 4", (80, 167), "blocked"),
+            (0, 100, "west, 1, 2", (0, 100), "reached"),
+            (80, 37, "north, 0", (80, 37), "reached"),
+        ] {
+            let mut game = game(x, y, walk);
+            let (printed, _) = until_told(&mut game);
+            assert_eq!(
+                printed,
+                [&format!("walk {result}"), "free"],
+                "{x} {y} {walk}"
+            );
+            assert_eq!(whereabouts(&game), to, "{x} {y} {walk}");
+            for _ in 0..3 {
+                assert!(!game.cycle(), "{x} {y} {walk}");
+            }
+        }
+        // The player still takes them.
+        let mut game = game(0, 100, "west, 4");
+        until_told(&mut game);
+        game.steer(7);
+        game.cycle();
+        assert!(game.cycle());
+    }
+
+    #[test]
+    fn a_walk_that_gets_no_nearer_is_blocked() {
+        let start = |walk: &str| {
+            let mut game = play(
+                &format!(
+                    "room r {{ on key(F2) {{ ego.walk({walk}); }} on walk_end(ego) {{ {} }} }}",
+                    told("walk")
+                ),
+                "",
+            );
+            press(&mut game, F2_KEY);
+            game
+        };
+        // Something in the way, met on the way or from the start.
+        let mut game = start("east, 50, 2");
+        game.cycle();
+        assert_eq!(whereabouts(&game).0, 84);
+        game.blocked = true;
+        let (printed, cycles) = until_told(&mut game);
+        assert_eq!(
+            (printed, cycles),
+            (vec!["walk blocked".into(), "free".into()], 3)
+        );
+        assert_eq!(whereabouts(&game).0, 84);
+        // `ego` standing still for one cycle, again and again, is not.
+        let mut game = start("east, 10");
+        for step in 0..9 {
+            game.blocked = true;
+            game.cycle();
+            game.blocked = false;
+            game.cycle();
+            assert_eq!((whereabouts(&game).0, game.printed().len()), (82 + step, 0));
+        }
+        assert_eq!(until_told(&mut game).0, ["walk reached", "free"]);
+        assert_eq!(whereabouts(&game).0, 90);
+        // A walk of less than a step reaches its target even then.
+        let mut game = play(
+            &format!(
+                "room r {{ on key(F2) {{ ego.walk(east, 3, 4); }} on walk_end(ego) {{ {} }} }}",
+                told("walk")
+            ),
+            "",
+        );
+        game.blocked = true;
+        press(&mut game, F2_KEY);
+        assert_eq!(
+            until_told(&mut game),
+            (vec!["walk reached".into(), "free".into()], 1)
+        );
+    }
+
+    #[test]
+    fn a_walk_allows_for_ego_being_moved() {
+        let start = |walk: &str| {
+            let mut game = play(
+                &format!(
+                    "room r {{ on key(F2) {{ ego.walk({walk}); }} on walk_end(ego) {{ {} }} }}",
+                    told("walk")
+                ),
+                "",
+            );
+            press(&mut game, F2_KEY);
+            game
+        };
+        let reached = ["walk reached", "free"];
+        // Moved back once by a cel or a view, it walks the whole way again,
+        // however slow it is, and in every direction.
+        for (walk, by, to) in [
+            ("east, 30", (-60, 0), (110, 140)),
+            ("west, 30", (60, 0), (50, 140)),
+            ("north, 30", (0, 20), (80, 110)),
+            ("south, 20, 2", (0, -90), (80, 160)),
+            // Aside, which does not matter.
+            ("east, 30, 3", (0, -50), (110, 90)),
+            // Forward, but not past the target.
+            ("east, 30, 2", (10, 0), (110, 140)),
+        ] {
+            let mut game = start(walk);
+            game.cycle();
+            let ego = &mut game.objects[0];
+            ego.x = ego.x.wrapping_add_signed(by.0);
+            ego.y = ego.y.wrapping_add_signed(by.1);
+            assert_eq!(until_told(&mut game).0, reached, "{walk}");
+            assert_eq!(whereabouts(&game), to, "{walk}");
+        }
+        // Moved past its target, it stops at once.
+        let mut game = start("east, 30");
+        game.objects[0].x = 130;
+        assert_eq!(until_told(&mut game).1, 1);
+        assert_eq!(whereabouts(&game).0, 130);
+        // A distance as long as can be, moved back, does not look short.
+        let mut game = start("east, 255");
+        game.objects[0].x = 0;
+        let (printed, cycles) = until_told(&mut game);
+        assert_eq!(printed, ["walk blocked", "free"]);
+        assert_eq!((whereabouts(&game).0, cycles), (159, 161));
+        // Moved back again and again, it ends.
+        let mut game = start("east, 75");
+        let mut cycles = 0;
+        while game.printed().is_empty() {
+            assert!(!game.cycle());
+            if whereabouts(&game).0 >= 153 {
+                game.objects[0].x = 149;
+            }
+            cycles += 1;
+            assert!(cycles < 200, "it never ends");
+        }
+        assert!(game.control);
+    }
+
+    #[test]
+    fn a_hold_lasts_until_walks_and_their_handlers_have_ended() {
+        let rooms = |end: &str, more: &str| {
+            format!(
+                "var $n = 0; area a {{ on walk_end(ego) {{ $n += 1; print(\"area $n\"); {TELL} {end} }}\n\
+                 room r {{ on walk_end(ego) {{ print(\"room $n\"); {TELL} }}\n\
+                 on key(F2) {{ with ego.suspend_control {{ ego.walk(west, 4, 2); }} {TELL} }}\n\
+                 on key(F3) {{ {TELL} {more} }} }} }}"
+            )
+        };
+        // The end handlers are held, and a key pressed in the same moment is
+        // not.
+        let mut game = play(&rooms("", ""), "");
+        press(&mut game, F2_KEY);
+        assert_eq!(game.printed(), ["held"]);
+        game.cycle();
+        assert_eq!(game.printed(), [""; 0]);
+        assert!(!game.control);
+        press(&mut game, F3_KEY);
+        assert_eq!(game.printed(), ["area 1", "held", "room 1", "held", "free"]);
+        assert!(game.control);
+        assert_eq!(whereabouts(&game).0, 76);
+
+        // A handler that starts another walk keeps the hold, and the room's
+        // does not run for the old one.
+        let mut game = play(&rooms("if $n < 3 { ego.walk(east, 2, 2); }", ""), "");
+        press(&mut game, F2_KEY);
+        game.printed();
+        for (n, x) in [(1, 78), (2, 80)] {
+            assert_eq!(until_told(&mut game).0, [&format!("area {n}"), "held"]);
+            assert!(!game.control);
+            assert_eq!(whereabouts(&game).0, x);
+        }
+        assert_eq!(
+            until_told(&mut game).0,
+            ["area 3", "held", "room 3", "held"]
+        );
+        assert!(game.control);
+
+        // `stop` in a handler discards the room's event, and the hold ends
+        // after it. A block in one joins the hold.
+        for end in ["ego.stop();", "with ego.suspend_control { ego.stop(); }"] {
+            let mut game = play(&rooms(&format!("{end} {TELL}"), ""), "");
+            press(&mut game, F2_KEY);
+            game.printed();
+            assert_eq!(until_told(&mut game).0, ["area 1", "held", "held"]);
+            assert!(game.control);
+        }
+
+        // Stopping a walk from a shortcut ends the hold as the handler ends.
+        let mut game = play(&rooms("", &format!("ego.stop(); {TELL}")), "");
+        press(&mut game, F2_KEY);
+        press(&mut game, F3_KEY);
+        assert_eq!(game.printed(), ["held", "held", "held"]);
+        assert!(game.control);
+        let x = whereabouts(&game).0;
+        press(&mut game, F3_KEY);
+        assert_eq!(game.printed(), ["free", "free"]);
+        assert_eq!(whereabouts(&game).0, x);
+
+        // A block that begins during a walk waits for it, and does not stop
+        // it. One that starts nothing ends at once.
+        let more = format!("with ego.suspend_control {{ {TELL} }} {TELL}");
+        let mut game = play(&rooms("", &more), "");
+        press(&mut game, F2_KEY);
+        press(&mut game, F3_KEY);
+        assert_eq!(game.printed(), ["held"; 4]);
+        assert_eq!(
+            until_told(&mut game).0,
+            ["area 1", "held", "room 1", "held"]
+        );
+        assert_eq!(whereabouts(&game).0, 76);
+        press(&mut game, F3_KEY);
+        assert_eq!(game.printed(), ["free", "held", "free"]);
+    }
+
+    #[test]
+    fn each_handler_of_a_key_ends_the_hold_it_stops() {
+        // Two fragments of the room handle the key and the walk's end. The
+        // hold ends with the first's handler, and `stop` in the first
+        // handler of the event keeps the second's from running.
+        let rooms = format!(
+            "room r {{ on key(F2) {{ with ego.suspend_control {{ ego.walk(west, 9); }} }}\n\
+             on key(F3) {{ ego.stop(); {TELL} }} on walk_end(ego) {{ print(\"one\"); ego.stop(); }} }}\n\
+             room r {{ on key(F3) {{ {TELL} }} on walk_end(ego) {{ print(\"two\"); }} }}"
+        );
+        let mut game = play(&rooms, "");
+        press(&mut game, F2_KEY);
+        press(&mut game, F3_KEY);
+        assert_eq!(game.printed(), ["held", "free"]);
+        press(&mut game, F2_KEY);
+        assert_eq!(until_told(&mut game).0, ["one"]);
+        assert!(game.control);
+    }
+
+    #[test]
+    fn a_walk_replaces_another() {
+        let rooms = format!(
+            "room r {{ on key(F2) {{ ego.walk(west, 40, 4); }} on key(F3) {{ ego.walk(east, 3); \
+             {TELL} }} on walk_end(ego) {{ {} }} }}",
+            told("walk")
+        );
+        let mut game = play(
+            &rooms,
+            "ego.stop(); if ego.walk_blocked() { print(\"b\"); }",
+        );
+        press(&mut game, F2_KEY);
+        game.cycle();
+        assert_eq!(whereabouts(&game).0, 72);
+        // The step is the new walk's from its first.
+        press(&mut game, F3_KEY);
+        assert_eq!(
+            (game.printed(), whereabouts(&game).0),
+            (vec!["held".to_string()], 73)
+        );
+        assert!(!game.control);
+        assert_eq!(until_told(&mut game).0, ["walk reached", "free"]);
+        assert_eq!(whereabouts(&game).0, 75);
+        // Stopped by a command, it has no event, and gives control back.
+        press(&mut game, F2_KEY);
+        game.type_line("drop shell");
+        assert_eq!(game.printed(), [""; 0]);
+        assert!(game.control);
+        let x = whereabouts(&game).0;
+        for _ in 0..3 {
+            game.cycle();
+        }
+        assert_eq!((game.printed(), whereabouts(&game).0), (vec![], x));
+        // `walk_blocked` lasts until the next walk.
+        game.objects[0].x = 0;
+        press(&mut game, F2_KEY);
+        assert_eq!(until_told(&mut game).0, ["walk blocked", "free"]);
+        press(&mut game, F3_KEY);
+        game.type_line("take shell");
+        game.printed();
+        game.type_line("drop shell");
+        assert_eq!(game.printed(), [""; 0]);
+    }
+
+    #[test]
+    fn arrow_keys_do_nothing_during_a_walk() {
+        let rooms = format!(
+            "room r {{ on key(F2) {{ ego.walk(west, 10, 2); }} on key(F3) {{ if ego.is_facing(north) \
+             {{ print(\"north\"); }} }} on walk_end(ego) {{ {TELL} }} }}"
+        );
+        let mut game = play(&rooms, "");
+        game.steer(1);
+        game.cycle();
+        press(&mut game, F2_KEY);
+        while game.printed().is_empty() {
+            // Even if a restore had given the player control.
+            game.control = true;
+            game.steer(3);
+            game.cycle();
+        }
+        assert_eq!(whereabouts(&game), (70, 139));
+        // Neither they nor the walk have turned `ego`.
+        press(&mut game, F3_KEY);
+        assert_eq!(game.printed(), ["north"]);
+        game.steer(3);
+        game.cycle();
+        assert_eq!(whereabouts(&game), (71, 139));
+    }
+
+    #[test]
+    fn a_room_change_cancels_a_walk() {
+        let rooms = format!(
+            "area a {{ on walk_end(ego) {{ {} }} room r {{ on key(F2) {{ \
+             with ego.suspend_control {{ ego.walk(west, 40, 4); }} }} \
+             on key(F3) {{ ego.move_to(s); }} }}\n\
+             room s {{ on enter {{ {TELL} if ego.walk_blocked() {{ print(\"b\"); }} }} \
+             on key(F2) {{ ego.walk(east, 2); }} }} }}",
+            told("walk")
+        );
+        for command in [false, true] {
+            let mut game = play(&rooms, "ego.move_to(s);");
+            press(&mut game, F2_KEY);
+            game.cycle();
+            assert!(if command {
+                game.type_line("drop shell")
+            } else {
+                game.press(F3_KEY.0, F3_KEY.1)
+            });
+            game.settle();
+            assert_eq!(game.printed(), ["free"]);
+            let x = whereabouts(&game).0;
+            for _ in 0..5 {
+                game.cycle();
+            }
+            assert_eq!((game.printed(), whereabouts(&game).0), (vec![], x));
+            // At its normal speed.
+            game.steer(7);
+            game.cycle();
+            assert_eq!(whereabouts(&game).0, x - 1);
+            press(&mut game, F2_KEY);
+            assert_eq!(until_told(&mut game).0, ["walk reached", "free"]);
+            assert_eq!(whereabouts(&game).0, x + 1);
+        }
+        // A handler may leave the room too, which discards the rest.
+        let mut game = play(
+            "area a { on walk_end(ego) { ego.move_to(s); }\n\
+             room r { on key(F2) { ego.walk(west, 1); } on walk_end(ego) { print(\"r\"); } }\n\
+             room s { on enter { print(\"s\"); } on walk_end(ego) { print(\"end\"); } } }",
+            "",
+        );
+        press(&mut game, F2_KEY);
+        assert!(game.cycle());
+        game.settle();
+        game.cycle();
+        assert_eq!(game.printed(), ["s"]);
+    }
+
+    #[test]
+    fn a_walk_is_saved_and_a_restart_forgets_it() {
+        let rooms = format!(
+            "room r {{ on key(F2) {{ with ego.suspend_control {{ ego.walk(west, 20, 2); }} }} \
+             on key(F3) {{ {TELL} }} on walk_end(ego) {{ {} }} }}",
+            told("walk")
+        );
+        let mut game = play(&rooms, "");
+        press(&mut game, F2_KEY);
+        for _ in 0..3 {
+            game.cycle();
+        }
+        let saved = game.save();
+        game.restart();
+        press(&mut game, F3_KEY);
+        assert_eq!(game.printed(), ["free"]);
+        let start = whereabouts(&game);
+        game.cycle();
+        assert_eq!(whereabouts(&game), start);
+        game.steer(3);
+        game.restore(&saved);
+        assert!(!game.control);
+        assert_eq!(until_told(&mut game).0, ["walk reached", "held"]);
+        assert_eq!(whereabouts(&game).0, 60);
+        press(&mut game, F3_KEY);
+        assert_eq!(game.printed(), ["free"]);
+    }
+
+    #[test]
+    fn walks_start_in_every_handler() {
+        // `on enter` starts one as the game does, and a command's handler
+        // after the room's logic has run.
+        let rooms = "area a { on enter { ego.walk(east, 2); }\n\
+             room r { on walk_end(ego) { let $x = ego.x(); print(\"at $x\"); } } }";
+        let mut game = play(rooms, "ego.walk(west, 6, 3);");
+        assert_eq!(until_told(&mut game).0, ["at 82"]);
+        game.type_line("drop shell");
+        assert_eq!(whereabouts(&game).0, 79);
+        assert_eq!(until_told(&mut game).0, ["at 76"]);
+    }
+
+    #[test]
+    fn a_walks_step_is_known_and_at_least_1() {
+        let errors = |walk: &str| {
+            let text = controlled(&format!(
+                "var $v = 2; let $two = 2; room r {{ on key(F2) {{ ego.walk({walk}); }} }}"
+            ));
+            match compile(&text.replace("DROP", ""), &[("v.agv", DOT.to_vec())]) {
+                Ok(_) => Vec::new(),
+                Err(errors) => errors.into_iter().map(|e| e.message).collect(),
+            }
+        };
+        assert_eq!(errors("west, $v * 9, $two * 2"), [""; 0]);
+        assert_eq!(errors("west, 255, 255"), [""; 0]);
+        assert_eq!(
+            errors("west, 4, $v"),
+            ["the step given to `ego.walk` must be known when the game is compiled"]
+        );
+        assert_eq!(
+            errors("west, 4, $two - 2"),
+            ["the step given to `ego.walk` must be at least 1"]
+        );
+        assert_eq!(errors("west, 256").len(), 1);
+        assert_eq!(errors("west, 4, 256").len(), 1);
+    }
+
+    #[test]
+    fn only_games_with_walks_have_their_code() {
+        let game = |body: &str| {
+            let text = controlled(&format!("room r {{ on key(F2) {{ {body} }} }}"));
+            compile(&text.replace("DROP", ""), &[("v.agv", DOT.to_vec())]).unwrap()
+        };
+        for (body, walks) in [
+            ("with ego.suspend_control {}", false),
+            ("ego.walk(west, 1);", true),
+            ("ego.stop();", true),
+            ("if ego.walk_blocked() { quit(); }", true),
+        ] {
+            let found = game(body)
+                .logics
+                .iter()
+                .any(|logic| contains(&decode(logic).0, &[Instr::Reset(walk::WALK_END_FLAG)]));
+            assert_eq!(found, walks, "{body}");
+        }
+        // They take 7 variables.
+        let fits = |count: usize, body: &str| {
+            let vars: String = (0..count).map(|i| format!("var $v{i} = 1;")).collect();
+            let text = controlled(&format!("{vars} room r {{ on key(F2) {{ {body} }} }}"));
+            compile(&text.replace("DROP", ""), &[("v.agv", DOT.to_vec())]).is_ok()
+        };
+        assert!(fits(218, "") && !fits(219, ""));
+        assert!(fits(211, "ego.walk(west, 1);") && !fits(212, "ego.walk(west, 1);"));
+    }
+
+    #[test]
+    fn on_walk_end_cannot_change_the_picture() {
+        let text = "object ego { location = r; view = v; x = 80; y = 140; }\n\
+             view v { file = \"v.agv\"; } picture p { file = \"p.agp\"; }\n\
+             room r { on walk_end(ego) { picture = p; } }";
+        let files = [("v.agv", DOT.to_vec()), ("p.agp", vec![0xFF])];
+        let errors = compile(text, &files).unwrap_err();
+        let messages: Vec<_> = errors.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(messages, ["`on walk_end` cannot change the picture on AGI"]);
+    }
+
     #[test]
     fn ego_faces_the_way_the_player_walks_it() {
         let ask = "if ego.is_facing(north) { print(\"n\"); } if ego.is_facing(south) \
@@ -5187,6 +5827,113 @@ mod tests {
     }
 
     #[test]
+    fn a_scripted_walk_keeps_the_loop_shown() {
+        // With views of one to six loops, `ego` turns with the player, and
+        // then backs away in each direction in the same loop, stepping
+        // through its cels.
+        let text = |walk_from: &str| {
+            format!(
+                "object ego {{ location = r; view = v; x = 80; y = 100; }}\n\
+                 view v {{ file = \"v.agv\"; {walk_from} }}\n\
+                 managed object hat {{ location = ego; name = \"hat\"; words = \"hat\";\n\
+                     on drop {{ default(); ego.walk(north, 20, 2); }} }}\n\
+                 room r {{ on key(F1) {{ ego.walk(east, 20, 2); }}\n\
+                     on key(F2) {{ ego.walk(west, 20, 2); }}\n\
+                     on key(F3) {{ ego.walk(south, 20, 2); }} }}"
+            )
+        };
+        type Start = fn(&mut Machine) -> bool;
+        let starts: [Start; 4] = [
+            |game| game.press(0, 0x3B),
+            |game| game.press(0, 0x3C),
+            |game| game.press(0, 0x3D),
+            |game| game.type_line("drop hat"),
+        ];
+        for loops in [
+            &[4][..],
+            &[4, 4],
+            &[4, 4, 4],
+            &[4, 4, 4, 4],
+            &[5, 3, 4, 2],
+            &[4, 4, 4, 4, 1],
+            &[5, 3, 4, 2, 7, 1],
+        ] {
+            for first in [0, u8::from(true)] {
+                let text = text(if first == 1 { "walk_from = 1;" } else { "" });
+                for dir in [UP, RIGHT, DOWN, LEFT] {
+                    for start in starts {
+                        for standing in [true, false] {
+                            on_both(&text, &[("v.agv", loops)], |game| {
+                                let (lp, _) = steps(game, dir, 3)[2];
+                                if standing {
+                                    steps(game, 0, 2);
+                                }
+                                assert!(!start(game));
+                                let last = loops[usize::from(lp)] - 1;
+                                let mut cel = game.objects[0].cel;
+                                for _ in 0..8 {
+                                    let case = format!("{loops:?} {dir} {first} {standing}");
+                                    assert_eq!(game.objects[0].lp, lp, "{case}");
+                                    assert!(cel >= first.min(last), "{case}");
+                                    game.cycle();
+                                    let next = game.objects[0].cel;
+                                    let wanted = if cel == last {
+                                        first.min(last)
+                                    } else {
+                                        cel + 1
+                                    };
+                                    assert_eq!(next, wanted, "{case}");
+                                    cel = next;
+                                }
+                                // It ends standing in that loop, and turns
+                                // when the player walks it.
+                                for _ in 0..5 {
+                                    game.cycle();
+                                }
+                                assert_eq!((game.objects[0].lp, game.objects[0].cel), (lp, 0));
+                                if loops.len() > 1 {
+                                    assert_eq!(steps(game, LEFT, 1)[0].0, 1);
+                                    assert_eq!(steps(game, RIGHT, 1)[0].0, 0);
+                                }
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_walk_goes_on_when_the_view_changes() {
+        // Facing left, `ego` is given views with and without its loop.
+        let text = "object ego { location = r; view = four; x = 80; y = 100; }\n\
+             view four { file = \"four.agv\"; walk_from = 1; }\n\
+             view six { file = \"six.agv\"; } view one { file = \"one.agv\"; walk_from = 1; }\n\
+             room r { on key(F1) { ego.walk(east, 20, 2); } on key(F2) { ego.set_view(six); }\n\
+                 on key(F3) { ego.set_view(one); } on walk_end(ego) { print(\"end\"); } }";
+        let views: [(&str, &[u8]); 3] = [
+            ("four.agv", &[4, 4, 4, 4]),
+            ("six.agv", &[4, 4, 4, 4, 2, 2]),
+            ("one.agv", &[3]),
+        ];
+        for (scan, lp) in [(0x3C, 1), (0x3D, 0)] {
+            on_both(text, &views, |game| {
+                steps(game, LEFT, 2);
+                game.press(0, 0x3B);
+                game.cycle();
+                game.press(0, scan);
+                assert!(!game.control);
+                while game.printed().is_empty() {
+                    assert_eq!(game.objects[0].lp, lp);
+                    game.cycle();
+                }
+                assert_eq!(game.objects[0].x, 98);
+                assert!(game.control);
+            });
+        }
+    }
+
+    #[test]
     fn only_games_with_a_view_of_five_or_more_loops_choose_the_loop() {
         let main = |text: &str, views: &[(&str, &[u8])]| {
             let files: Vec<_> = views.iter().map(|&(n, l)| (n, loops_view(l))).collect();
@@ -5250,6 +5997,7 @@ mod tests {
             for from in 0..scans.len() {
                 for to in 0..scans.len() {
                     for before in 0..10 {
+                        (game.objects[0].x, game.objects[0].y) = (80, 100);
                         steps(&mut game, 0, 1);
                         game.press(0, scans[from]);
                         steps(&mut game, dir, before + 1);
@@ -5342,6 +6090,9 @@ mod tests {
                 steps(&mut game, LEFT, before);
                 game.redrawn.clear();
                 change(&mut game);
+                // Away from the edge it may have come in at.
+                game.objects[0].x = 80;
+                game.vars[usize::from(code::EGO_EDGE_VAR)] = 0;
                 assert!(!game.redrawn.is_empty(), "{i}");
                 assert!(
                     !game.redrawn.contains(&0),

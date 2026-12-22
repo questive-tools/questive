@@ -366,7 +366,7 @@ if (isset(f205)) {
 }
 ```
 
-- The second test matters only once a hold can outlast its block, which needs scripted walks and plays (#179, #180). Then a restore cannot let an arrow key move `ego`.
+- The second test matters only when a hold outlasts its block, which needs a scripted walk (see [Scripted walks](#scripted-walks)). Then a restore cannot let an arrow key move `ego`.
 - A block can end in a room change: `ego.move_to` in it runs `new.room`, and its last two instructions never run. So the hold is cleared in the new room, and before the second test, which would otherwise take control from the player for good.
 - The `on exit` handlers such a move runs may have blocks of their own, which must not end the outer hold. In a room's logic `qvc` knows this, and generates only their statements. For a move in an object's `on take` or `on drop`, which reaches the room's logic through `v209`, it does not, so there the block records first whether `f205` was set, and ends the hold only if it was not.
 
@@ -377,6 +377,66 @@ if (isset(f205)) {
 `f205` is reserved only in a game that uses `with ego.suspend_control` or `ego.has_control()`, and `v210` only in one that uses `ego.is_facing`.
 
 **Checked** on interpreter 2.936 in DOSBox-X and on ScummVM 2026.1.0, with a game that shows these values: a block stopped a walking `ego` and `ego` stayed where it was until steered again, also when an arrow key was held down from before the block; `has_control()` was false in a block and true after it, in a shortcut and in `on take`, and after a move to another room from a block; the player could then steer `ego`; `is_facing` followed walks in the four directions and one diagonal; the positions in `on draw` were right after a move with a position and after walking through an exit; and another object went on cycling. Saving, restoring and restarting were checked only in the compiler's tests.
+
+### Scripted walks
+
+`ego.walk(DIRECTION, DISTANCE, STEP)` (see [Scripted reactions](DESIGN.md#scripted-reactions)) does not use `move.obj`, for the reasons the design gives. Logic 0 steers `ego` with `v6`, under program control (see `src/agi/walk.rs`). For 8 pixels west, 2 at a time:
+
+```text
+assignn(v213, 8);                  // the distance left
+assignv(v214, v213);               // the least that has been left
+assignn(v211, 7);                  // the direction
+assignn(v212, 2);                  // the step
+assignn(v217, 0);                  // the setbacks
+get.posn(o0, v215, v216);          // along the walk and across it
+muln(v215, 255);                   // west and north: 255 - x, or 255 - y,
+addn(v215, 255);                   // which grows as ego walks forward
+reset(f209);                       // not stalled
+reset(f208);                       // not blocked
+reset(f207);                       // no walk has ended
+set(f206);                         // a walk is under way
+program.control();
+step.size(o0, v212);
+fix.loop(o0);
+assignn(v6, 0);
+if (!lessv(v213, v212)) {
+    assignn(v6, 7);
+}
+```
+
+In an object's `on take` or `on drop`, which run after logic 0 has found `ego` standing and stopped its cels, the last block also resets `f202` and runs `start.cycling(o0)`.
+
+The interpreter moves `ego` after the logics have run. In each later cycle, before the room's logic, logic 0 does this while `f206` is set:
+
+1. It compares `ego`'s position with the last. Forward movement is taken from `v213`, down to 0, and backward movement added, up to 255. A move back or aside adds 1 to `v217`, and getting nearer than `v214` sets it to 0. `f209` is set when `ego` has not moved. If it was already set, `ego` is stuck, and `v217` becomes 8.
+2. If `v2` is set, the walk is blocked, and `v2` is cleared, so that the room's exits are not taken. Otherwise, if `v213` is less than `v212`, the target is reached. Otherwise, if `v217` is 8 or more, the walk is blocked.
+3. If the walk has ended, it sets `f207`, and `f208` if it was blocked, and ends it: it resets `f206`, sets `v6` to 0 and the step size to 1, runs `release.loop`, and runs `player.control` unless `f205` is set. Otherwise it runs `program.control` and sets `v6` to the direction again.
+
+While a walk is under way, logic 0 neither updates `v210` nor chooses a loop for [views with five or more](#views-with-five-or-more-loops). In the first cycle in a room, it resets `f206` and `f207`, and stops `ego` if a walk was under way.
+
+If `f207` is set, each room's logic runs the `on walk_end` handlers, outer areas first, after its exits and before its shortcuts. Every handler after the first tests `f207` again, as `walk` and `stop` reset it. Then `f207` is reset. This is there even in a room without handlers, so that no event is left for later.
+
+A game that uses `with ego.suspend_control` ends its hold only when nothing is left to wait for:
+
+```text
+if (isset(f205) && !isset(f206) && !isset(f207)) {
+    reset(f205);
+    player.control();
+}
+```
+
+This follows each `with` block, each handler that has an `ego.stop()`, and the `on walk_end` handlers, but is not in those handlers themselves. A block stops `ego` only if no walk is under way. `ego.has_control()` is `!isset(f205) && !isset(f206)`, and `ego.walk_blocked()` is `isset(f208)`.
+
+`v211` to `v217` and `f206` to `f209` are reserved, and all of this code generated, only in a game that uses `ego.walk`, `ego.stop`, `ego.walk_blocked` or `on walk_end`.
+
+**Checked** on interpreter 2.936 in DOSBox-X and on ScummVM 2026.1.0, with [a test game](research/agi-scripted-motion/README.md#scripted-walks) that both showed the same results for:
+
+- walks to exactly an edge, past each edge and the horizon with exits there, against a block line, of no distance, and of a distance that is not a multiple of the step; and one whose cels push `ego` back from the right edge;
+- walks chained by `on walk_end` under one hold, a walk started by `drop`, one stopped by a shortcut, and one left by `ego.move_to`;
+- the right arrow key held down from a walk's start until after its end, which neither moved `ego` nor changed where it stopped;
+- a walk saved half way, and restored after a restart, which went on to the same place.
+
+Another object went on cycling. In a second game, not part of the repository, `set_view` moved `ego` back from about x 130 to 120 during a walk to 150, by giving it a view 40 pixels wide: with its old view given back at once it still reached 150, and with the wide view it was blocked at 120. A walk against another object is checked only in the compiler's tests, with a simulated interpreter.
 
 ## Objects
 
@@ -499,7 +559,7 @@ Integers are the interpreter's unsigned 8-bit values, 0 to 255. Every compile-ti
 
 ## Bindings
 
-Integer bindings are variables and boolean bindings are flags (see `src/agi/code.rs`). They are allocated in declaration order from v32 to v199 and v206 to v255, and f32 to f199 and f203 to f255. That leaves out what the interpreter uses (v0 to v26 and f0 to f16, with a margin up to 31) and the backend's own bookkeeping (v200 to v205 and f200 to f202, v206 in a game that changes `ego`'s view, see [Changing ego's view](#changing-egos-view), v210 and f205 in games that ask about `ego`'s facing or suspend control, see [Suspending control, position and facing](#suspending-control-position-and-facing), v207, v208 and f203 in a game that moves `ego` to a position, and v209 in a game whose objects' handlers move `ego`, see [Moving ego to a room](#moving-ego-to-a-room)). The positions of managed objects with views come first, two variables for each (see [Placed objects](#placed-objects)), then the global bindings, then every area's bindings, each area's after the last, in declaration order, except those of an area with no rooms, which is never entered. Area bindings keep their slots for the whole game. So every area's bindings count against the slots, together, even those of areas whose lifetimes never overlap, such as sibling areas, or areas in different parts of the game: the language gives them separate lifetimes, but the current allocator does not use that. Letting areas that are never active at the same time share slots is an optimization left for later. Only one room's bindings are live at a time, so every room's bindings start where the areas' end. A binding declared in a handler or a block, including an area's handler, takes the next free slot when its declaration's code is generated, after the room's bindings and the locals still live, or, in an object's handler, after the bindings of the room with the most (see [Object handlers](#object-handlers)), and gives it back at the end of its block, so sibling blocks reuse the same slots. A shadowed binding keeps its slot. Temporaries are allocated after the live locals. Saving and restoring cannot observe a local: a handler runs within one interpreter cycle, the save and restore keys are only handled between cycles, and each declaration initializes its binding every time it runs. A `let` binding with a known value has no storage: its uses are replaced by its value. A `let` whose value is worked out at run time, from a `var`, has storage like a `var`, which is set when it is initialized and never assigned again. If the slots run out, the first binding or expression that does not fit is an error.
+Integer bindings are variables and boolean bindings are flags (see `src/agi/code.rs`). They are allocated in declaration order from v32 to v199 and v206 to v255, and f32 to f199 and f203 to f255. That leaves out what the interpreter uses (v0 to v26 and f0 to f16, with a margin up to 31) and the backend's own bookkeeping (v200 to v205 and f200 to f202, v206 in a game that changes `ego`'s view, see [Changing ego's view](#changing-egos-view), v210 and f205 in games that ask about `ego`'s facing or suspend control, see [Suspending control, position and facing](#suspending-control-position-and-facing), v211 to v217 and f206 to f209 in a game with scripted walks, see [Scripted walks](#scripted-walks), v207, v208 and f203 in a game that moves `ego` to a position, and v209 in a game whose objects' handlers move `ego`, see [Moving ego to a room](#moving-ego-to-a-room)). The positions of managed objects with views come first, two variables for each (see [Placed objects](#placed-objects)), then the global bindings, then every area's bindings, each area's after the last, in declaration order, except those of an area with no rooms, which is never entered. Area bindings keep their slots for the whole game. So every area's bindings count against the slots, together, even those of areas whose lifetimes never overlap, such as sibling areas, or areas in different parts of the game: the language gives them separate lifetimes, but the current allocator does not use that. Letting areas that are never active at the same time share slots is an optimization left for later. Only one room's bindings are live at a time, so every room's bindings start where the areas' end. A binding declared in a handler or a block, including an area's handler, takes the next free slot when its declaration's code is generated, after the room's bindings and the locals still live, or, in an object's handler, after the bindings of the room with the most (see [Object handlers](#object-handlers)), and gives it back at the end of its block, so sibling blocks reuse the same slots. A shadowed binding keeps its slot. Temporaries are allocated after the live locals. Saving and restoring cannot observe a local: a handler runs within one interpreter cycle, the save and restore keys are only handled between cycles, and each declaration initializes its binding every time it runs. A `let` binding with a known value has no storage: its uses are replaced by its value. A `let` whose value is worked out at run time, from a `var`, has storage like a `var`, which is set when it is initialized and never assigned again. If the slots run out, the first binding or expression that does not fit is an error.
 
 Global bindings are initialized in logic 0, in the first cycle of a new game, before `new.room`. A restart clears the flags, including f200, so they are initialized again. A room's bindings are initialized when the new room flag is set, which includes entering the room from itself, after its picture and `ego` are shown and its newly entered areas' bindings are initialized and their `on enter` handlers have run, and before its own `on enter` runs (see [Areas](#areas)).
 
@@ -790,7 +850,7 @@ These produce compilation errors:
 - More than 256 pictures used, counting the black picture `qvc` adds for rooms that do not declare one (pictures 0 to 255). Picture assignments can use pictures no room declares, so there can be more pictures than rooms.
 - More than 255 distinct messages in one room, or in logic 0, which holds the built-in commands' responses and the messages of every object's `on take` and `on drop`.
 - A room whose logic exceeds 64 KiB, or a logic 0 that does, with the global bindings' initializers, the built-in commands and the objects' handlers.
-- A picture change in an object's `on take` or `on drop` (see [Object handlers](#object-handlers)), or in an `on key` handler (see [Keyboard shortcuts](#keyboard-shortcuts)).
+- A picture change in an object's `on take` or `on drop` (see [Object handlers](#object-handlers)), or in an `on key` handler (see [Keyboard shortcuts](#keyboard-shortcuts)) or an `on walk_end` handler (see [Scripted walks](#scripted-walks)).
 - An `on key` handler for F5, F7 or F9, the standard controls' keys (see [Keyboard shortcuts](#keyboard-shortcuts)).
 - A position given to `ego.move_to` that some cel `ego` can arrive with would not fit at, on the screen and below the horizon (see [Moving ego to a room](#moving-ego-to-a-room)).
 - Game data larger than one volume file (1 MiB). Splitting data across volumes is not supported yet.

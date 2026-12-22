@@ -77,6 +77,10 @@ pub struct Object {
     /// The view `set.view` or `set.view.v` last gave it. The object keeps
     /// it across `new.room`, as the interpreter's object table does.
     pub view: Option<u8>,
+    /// How many pixels more than one it moves at a time (`step.size`).
+    pub extra_step: u8,
+    /// Whether `fix.loop` keeps its loop as it moves.
+    pub fixed: bool,
 }
 
 impl Object {
@@ -229,9 +233,11 @@ impl Machine {
 
     /// Animates and moves `ego` at the end of a cycle, as `Animate` in
     /// Sierra's `ANIMATE.C` does: it chooses the loop for `ego`'s direction,
-    /// then advances its cel, then moves it, here by one pixel.
+    /// then advances its cel, then moves it by its step, no further than the
+    /// edges and the horizon. The tests' cels are one pixel wide and high.
     fn animate(&mut self) {
         let dir = usize::from(self.vars[EGO_DIR]);
+        self.vars[EGO_EDGE] = 0;
         let ego = &mut self.objects[0];
         let Some(loops) = ego.view.and_then(|view| self.views.get(usize::from(view))) else {
             return;
@@ -246,7 +252,7 @@ impl Machine {
             4.. => [SAME, 3, 0, 0, 0, 2, 1, 1, 1][dir],
             _ => SAME,
         };
-        if lp != SAME {
+        if lp != SAME && !ego.fixed {
             ego.show(loops, lp);
         }
         if ego.cycling {
@@ -264,8 +270,18 @@ impl Machine {
                 (-1, 0),
                 (-1, -1),
             ][dir];
-            ego.x = ego.x.wrapping_add_signed(dx);
-            ego.y = ego.y.wrapping_add_signed(dy);
+            let step = 1 + i16::from(ego.extra_step);
+            let (x, y) = (i16::from(ego.x) + dx * step, i16::from(ego.y) + dy * step);
+            let to = (x.clamp(0, 159), y.clamp(37, 167));
+            self.vars[EGO_EDGE] = match () {
+                () if y < to.1 => 1,
+                () if y > to.1 => 3,
+                () if x > to.0 => 2,
+                () if x < to.0 => 4,
+                () => 0,
+            };
+            ego.x = u8::try_from(to.0).unwrap();
+            ego.y = u8::try_from(to.1).unwrap();
         }
     }
 
@@ -552,6 +568,7 @@ impl Machine {
                     for object in &mut self.objects {
                         object.drawn = false;
                         object.animated = false;
+                        object.extra_step = 0;
                     }
                     self.record(Entry::LoadLogic(arg(0)));
                     return Some(Stop::NewRoom);
@@ -676,6 +693,15 @@ impl Machine {
                     2
                 }
                 0x3D | 0x43 => 2,
+                0x2D | 0x2E => {
+                    self.object(arg(0)).fixed = op == 0x2D;
+                    2
+                }
+                0x4F => {
+                    let step = self.vars[var(1)];
+                    self.object(arg(0)).extra_step = step.checked_sub(1).expect("a step");
+                    3
+                }
                 0x83 | 0x84 => {
                     self.control = op == 0x84;
                     1

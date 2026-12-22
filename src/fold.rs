@@ -56,6 +56,8 @@ pub struct FoldedArea {
     pub on_exit: Vec<Stmt>,
     /// The bodies of the area's `on key` handlers, in the same order.
     pub on_key: Vec<Vec<Stmt>>,
+    /// The bodies of its `on walk_end` handlers, in the same order.
+    pub on_walk_end: Vec<Vec<Stmt>>,
     /// The area's local bindings, unchanged.
     pub locals: Vec<Local>,
 }
@@ -67,8 +69,30 @@ pub struct FoldedRoom {
     pub on_enter: Vec<Stmt>,
     /// The bodies of the room's `on key` handlers, in the same order.
     pub on_key: Vec<Vec<Stmt>>,
+    /// The bodies of its `on walk_end` handlers, in the same order.
+    pub on_walk_end: Vec<Vec<Stmt>>,
     /// The room's local bindings, unchanged.
     pub locals: Vec<Local>,
+}
+
+impl FoldedArea {
+    /// As [`crate::game::Area::repeated`].
+    pub fn repeated(&self) -> impl Iterator<Item = &[Stmt]> {
+        self.on_key
+            .iter()
+            .chain(&self.on_walk_end)
+            .map(Vec::as_slice)
+    }
+}
+
+impl FoldedRoom {
+    /// As [`crate::game::Area::repeated`].
+    pub fn repeated(&self) -> impl Iterator<Item = &[Stmt]> {
+        self.on_key
+            .iter()
+            .chain(&self.on_walk_end)
+            .map(Vec::as_slice)
+    }
 }
 
 /// Folds every expression in `game`. In the result, every known value is
@@ -118,11 +142,13 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
                 .iter()
                 .map(|handler| folder.stmts(&handler.body))
                 .collect();
+            let on_walk_end = area.on_walk_end.iter().map(|b| folder.stmts(b)).collect();
             FoldedArea {
                 bindings,
                 on_enter,
                 on_exit,
                 on_key,
+                on_walk_end,
                 locals: area.locals.clone(),
             }
         })
@@ -158,11 +184,13 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
                 .iter()
                 .map(|handler| folder.stmts(&handler.body))
                 .collect();
+            let on_walk_end = room.on_walk_end.iter().map(|b| folder.stmts(b)).collect();
             FoldedRoom {
                 bindings,
                 on_draw,
                 on_enter,
                 on_key,
+                on_walk_end,
                 locals: room.locals.clone(),
             }
         })
@@ -276,7 +304,20 @@ impl Folder {
             Stmt::Quit { .. }
             | Stmt::Picture { .. }
             | Stmt::Default { .. }
+            | Stmt::Stop { .. }
+            | Stmt::EndHandler
             | Stmt::SetView { .. } => stmt.clone(),
+            Stmt::Walk {
+                direction,
+                distance,
+                step,
+                span,
+            } => Stmt::Walk {
+                direction: *direction,
+                distance: self.expr(distance),
+                step: self.step(step),
+                span: *span,
+            },
             Stmt::MoveEgo {
                 room,
                 position,
@@ -397,7 +438,11 @@ impl Folder {
                     self.draw_expr_uses(x);
                     self.draw_expr_uses(y);
                 }
-                Stmt::Print { .. }
+                // `on draw` has none of the statements about walks.
+                Stmt::Walk { .. }
+                | Stmt::Stop { .. }
+                | Stmt::EndHandler
+                | Stmt::Print { .. }
                 | Stmt::Quit { .. }
                 | Stmt::Picture { .. }
                 | Stmt::MoveEgo { .. }
@@ -466,6 +511,33 @@ impl Folder {
                 .with_note("a position worked out as the game runs is not supported yet"),
             );
         }
+        value
+    }
+
+    /// Folds the `STEP` of an `ego.walk`, which must be known, and at least
+    /// 1.
+    fn step(&mut self, written: &Expr) -> Expr {
+        let errors = self.diagnostics.len();
+        let value = self.expr(written);
+        if self.diagnostics.len() > errors {
+            return value;
+        }
+        let error = match self.limits.known(&value) {
+            None => Diagnostic::error(
+                "the step given to `ego.walk` must be known when the game is compiled",
+            )
+            .with_note(
+                "use an integer literal, `let` bindings with known values, and arithmetic on \
+                 them",
+            ),
+            Some(Value::Int(0)) => {
+                Diagnostic::error("the step given to `ego.walk` must be at least 1").with_note(
+                    "it is how many pixels `ego` moves at a time, so with 0 it would never move",
+                )
+            }
+            Some(_) => return value,
+        };
+        self.diagnostics.push(error.with_span(written.span()));
         value
     }
 

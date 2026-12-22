@@ -63,6 +63,7 @@ use super::lower::{
     EGO_DIR_VAR, EGO_X_VAR, FORMAT_STRINGS, LAST_X_VAR, Messages, NEW_ROOM_FLAG, PLACE_EGO_FLAG,
     Piece, STILL_FLAG, check_text, encode, escape, item_room,
 };
+use super::walk;
 
 /// The variables Questive may use: all but v0 to v26, which the
 /// interpreter uses, a margin above them, and v200 to v205, which the
@@ -143,6 +144,10 @@ pub fn direction(direction: Direction) -> u8 {
 pub struct EgoUses {
     /// It suspends the player's control, or asks whether they have it.
     pub control: bool,
+    /// It suspends the player's control.
+    pub suspends: bool,
+    /// It has anything to do with scripted walks.
+    pub walks: bool,
     /// It asks which way `ego` is facing.
     pub facing: bool,
 }
@@ -160,15 +165,17 @@ impl EgoUses {
         for area in &game.areas {
             uses.stmts(&area.on_enter);
             uses.stmts(&area.on_exit);
-            for handler in &area.on_key {
-                uses.stmts(&handler.body);
+            uses.walks |= !area.on_walk_end.is_empty();
+            for stmts in area.repeated() {
+                uses.stmts(stmts);
             }
         }
         for room in &game.rooms {
             uses.stmts(&room.on_draw);
             uses.stmts(&room.on_enter);
-            for handler in &room.on_key {
-                uses.stmts(&handler.body);
+            uses.walks |= !room.on_walk_end.is_empty();
+            for stmts in room.repeated() {
+                uses.stmts(stmts);
             }
         }
         for object in &game.managed {
@@ -184,6 +191,7 @@ impl EgoUses {
             match stmt {
                 Stmt::SuspendControl { body, .. } => {
                     self.control = true;
+                    self.suspends = true;
                     self.stmts(body);
                 }
                 Stmt::Block { body } => self.stmts(body),
@@ -198,6 +206,11 @@ impl EgoUses {
                     self.stmts(otherwise);
                 }
                 Stmt::Assign { value, .. } | Stmt::Declare { value, .. } => self.expr(value),
+                Stmt::Walk { distance, .. } => {
+                    self.walks = true;
+                    self.expr(distance);
+                }
+                Stmt::Stop { .. } => self.walks = true,
                 // Positions are known, and only bindings are printed.
                 Stmt::Print { .. }
                 | Stmt::Quit { .. }
@@ -206,6 +219,7 @@ impl EgoUses {
                 | Stmt::Default { .. }
                 | Stmt::Move { .. }
                 | Stmt::MoveEgo { .. }
+                | Stmt::EndHandler
                 | Stmt::SetView { .. } => {}
             }
         }
@@ -216,6 +230,7 @@ impl EgoUses {
             Expr::Ego { query, .. } => match query {
                 EgoQuery::HasControl => self.control = true,
                 EgoQuery::IsFacing(_) => self.facing = true,
+                EgoQuery::WalkBlocked => self.walks = true,
                 EgoQuery::X | EgoQuery::Y => {}
             },
             Expr::Not { operand, .. } => self.expr(operand),
@@ -238,23 +253,36 @@ impl EgoUses {
     ///
     /// Otherwise a direction in `v6` is the player's, and `ego` faces that
     /// way: a diagonal is east or west, as when the interpreter chooses
-    /// among four walking loops. This comes second, so that a suspended
-    /// cycle changes nothing.
+    /// among four walking loops. This comes last, so that a suspended
+    /// cycle changes nothing, and neither does one of a scripted walk, whose
+    /// direction is not the player's.
     pub fn each_cycle(self) -> Vec<Instr> {
         let mut out = Vec::new();
         if self.control {
-            out.extend([
-                Instr::If(Cond::IsSet(NEW_ROOM_FLAG), vec![Instr::Reset(HOLD_FLAG)]),
-                Instr::If(
-                    Cond::IsSet(HOLD_FLAG),
-                    vec![Instr::ProgramControl, Instr::AssignN(EGO_DIR_VAR, 0)],
-                ),
-            ]);
+            out.push(Instr::If(
+                Cond::IsSet(NEW_ROOM_FLAG),
+                vec![Instr::Reset(HOLD_FLAG)],
+            ));
+        }
+        if self.walks {
+            out.extend(walk::each_cycle(self));
+        }
+        let walking = || Cond::IsSet(walk::WALK_FLAG);
+        if self.control {
+            let held = Cond::IsSet(HOLD_FLAG);
+            out.push(Instr::If(
+                if self.walks {
+                    Cond::All(vec![held, Cond::Not(Box::new(walking()))])
+                } else {
+                    held
+                },
+                vec![Instr::ProgramControl, Instr::AssignN(EGO_DIR_VAR, 0)],
+            ));
         }
         if self.facing {
             let face =
                 |cond, way| Instr::If(cond, vec![Instr::AssignN(FACING_VAR, direction(way))]);
-            out.extend([
+            let faces = [
                 face(Cond::EqualN(EGO_DIR_VAR, 1), Direction::North),
                 face(
                     Cond::All(vec![
@@ -265,7 +293,12 @@ impl EgoUses {
                 ),
                 face(Cond::EqualN(EGO_DIR_VAR, 5), Direction::South),
                 face(Cond::GreaterN(EGO_DIR_VAR, 5), Direction::West),
-            ]);
+            ];
+            if self.walks {
+                out.push(Instr::If(Cond::Not(Box::new(walking())), faces.to_vec()));
+            } else {
+                out.extend(faces);
+            }
         }
         out
     }
@@ -336,9 +369,8 @@ pub fn changes_ego_view(game: &Game) -> bool {
 pub fn places_ego(game: &Game) -> bool {
     game.rooms
         .iter()
-        .flat_map(|room| &room.on_key)
-        .chain(game.areas.iter().flat_map(|area| &area.on_key))
-        .map(|handler| handler.body.as_slice())
+        .flat_map(|room| room.repeated())
+        .chain(game.areas.iter().flat_map(|area| area.repeated()))
         .chain(
             game.managed
                 .iter()
@@ -392,6 +424,9 @@ pub fn ego_moves(stmts: &[Stmt], found: &mut impl FnMut(usize, bool)) {
             | Stmt::Show { .. }
             | Stmt::Default { .. }
             | Stmt::Move { .. }
+            | Stmt::Walk { .. }
+            | Stmt::Stop { .. }
+            | Stmt::EndHandler
             | Stmt::SetView { .. } => {}
         }
     }
@@ -489,6 +524,10 @@ fn reserved(game: &Game) -> (Vec<u8>, Vec<u8>) {
     if uses.facing {
         vars.push(FACING_VAR);
     }
+    if uses.walks {
+        vars.extend(walk::VARS);
+        flags.extend(walk::FLAGS);
+    }
     (vars, flags)
 }
 
@@ -555,6 +594,8 @@ pub struct Storage {
     after_rooms: Pools,
     /// For each managed object, the local bindings of its handlers.
     object_locals: Vec<Vec<Local>>,
+    /// What the game does with `ego`.
+    uses: EgoUses,
 }
 
 /// Allocates storage for the bindings in `folded`, which is `game` folded.
@@ -625,6 +666,7 @@ pub fn allocate(game: &Game, folded: &Folded) -> Result<Storage, Vec<Diagnostic>
                 .map(|room| room.locals.clone())
                 .collect(),
             after_rooms,
+            uses: EgoUses::new(game),
             object_locals: folded
                 .managed
                 .iter()
@@ -684,8 +726,7 @@ fn out_of_storage(span: Span, ty: Type, size: usize) -> Diagnostic {
 }
 
 /// Ends the hold on `ego`'s control that a `with ego.suspend_control` block
-/// began, once nothing scripted is under way: at the end of the block, as
-/// nothing outlasts it yet.
+/// began, once nothing scripted is under way (see [`Code::settle`]).
 fn end_hold() -> [Instr; 2] {
     [Instr::Reset(HOLD_FLAG), Instr::PlayerControl]
 }
@@ -734,7 +775,7 @@ type Emit = fn(u8, u8) -> Instr;
 
 /// An integer operand: a known value, or a variable.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Operand {
+pub enum Operand {
     Const(u8),
     /// A binding's variable, which must not be changed.
     Var(u8),
@@ -793,8 +834,8 @@ pub struct Code<'a> {
     /// Whether the code is a room's `on draw`, where assigning `picture`
     /// only chooses the picture the room will be shown with.
     drawing: bool,
-    /// Whether the code is an `on key` handler, which cannot change the
-    /// picture.
+    /// Whether the code is an `on key` or `on walk_end` handler, which
+    /// cannot change the picture.
     keying: bool,
     /// Where `ego` is about to be put, for its position before the room has
     /// set it up.
@@ -804,6 +845,9 @@ pub struct Code<'a> {
     /// Whether the code is in a `with ego.suspend_control` block, or runs
     /// because of one, as an `on exit` does.
     suspended: bool,
+    /// Whether the code is an `on walk_end` handler, or runs because of one.
+    /// The hold lasts at least until the last of them has run.
+    ending: bool,
     /// Whether the code may run because of such a block in the main logic,
     /// which only the running game knows.
     commanded: bool,
@@ -854,6 +898,7 @@ impl<'a> Code<'a> {
             arrival: None,
             arriving: false,
             suspended: false,
+            ending: false,
             commanded: false,
             default: None,
             out_of_storage: false,
@@ -961,22 +1006,74 @@ impl<'a> Code<'a> {
             ]);
             joined = Some(flag);
         }
-        out.extend([
-            Instr::Set(HOLD_FLAG),
-            Instr::ProgramControl,
-            Instr::AssignN(EGO_DIR_VAR, 0),
-        ]);
+        out.extend([Instr::Set(HOLD_FLAG), Instr::ProgramControl]);
+        let stand = Instr::AssignN(EGO_DIR_VAR, 0);
+        out.push(if self.storage.uses.walks {
+            // A scripted walk goes on.
+            Instr::If(
+                Cond::Not(Box::new(Cond::IsSet(walk::WALK_FLAG))),
+                vec![stand],
+            )
+        } else {
+            stand
+        });
         self.suspended = true;
         self.stmts(body, out);
         self.suspended = false;
         match joined {
-            Some(flag) => out.push(Instr::If(
-                Cond::Not(Box::new(Cond::IsSet(flag))),
-                end_hold().to_vec(),
-            )),
-            None => out.extend(end_hold()),
+            Some(flag) => {
+                let mut settle = Vec::new();
+                self.settle(&mut settle);
+                if !settle.is_empty() {
+                    out.push(Instr::If(Cond::Not(Box::new(Cond::IsSet(flag))), settle));
+                }
+            }
+            None => self.settle(out),
         }
         self.pools = pools;
+    }
+
+    /// Ends the hold a `with` block began, if there is one and nothing it
+    /// waits for is left: no scripted walk, and no `on walk_end` handler
+    /// running or still to run.
+    fn settle(&self, out: &mut Vec<Instr>) {
+        let uses = self.storage.uses;
+        if self.ending || !uses.suspends {
+            return;
+        }
+        if uses.walks {
+            let mut done = vec![Cond::IsSet(HOLD_FLAG)];
+            done.extend(walk::idle());
+            out.push(Instr::If(Cond::All(done), end_hold().to_vec()));
+        } else {
+            // Only the end of a block comes here, and nothing outlasts one.
+            out.extend(end_hold());
+        }
+    }
+
+    /// Generates what a room's logic runs when a scripted walk has ended:
+    /// each `on walk_end` handler in `handlers`, of an area or, for `None`,
+    /// the room, unless one before it has discarded the event.
+    pub fn walk_end(&mut self, handlers: &[(Option<usize>, &[Stmt])], out: &mut Vec<Instr>) {
+        if !self.storage.uses.walks {
+            return;
+        }
+        let pending = || Cond::IsSet(walk::WALK_END_FLAG);
+        let mut body = Vec::new();
+        self.ending = true;
+        for &(area, stmts) in handlers {
+            let mut code = Vec::new();
+            self.key_handler(area, stmts, &mut code);
+            if body.is_empty() {
+                body = code;
+            } else if !code.is_empty() {
+                body.push(Instr::If(pending(), code));
+            }
+        }
+        self.ending = false;
+        body.push(Instr::Reset(walk::WALK_END_FLAG));
+        self.settle(&mut body);
+        out.push(Instr::If(pending(), body));
     }
 
     /// Evaluates `ego.x()` or `ego.y()`: `ego`'s column if `column`, or its
@@ -1305,6 +1402,25 @@ impl<'a> Code<'a> {
             Stmt::Block { body } => self.stmts(body, out),
             Stmt::SuspendControl { body, span } => self.suspend_control(body, *span, out),
             Stmt::Declare { local, value } => self.declare(*local, value, out),
+            Stmt::Walk {
+                direction,
+                distance,
+                step,
+                ..
+            } => self.statement(
+                |code, out| {
+                    let distance = code.int(distance, out)?;
+                    let Expr::Int { digits, .. } = step else {
+                        unreachable!("a step is known");
+                    };
+                    let step = digits.parse().expect("a checked step");
+                    out.extend(walk::start(*direction, distance, step, code.room.is_none()));
+                    Some(())
+                },
+                out,
+            ),
+            Stmt::Stop { .. } => out.extend(walk::stop(self.storage.uses)),
+            Stmt::EndHandler => self.settle(out),
             // `ego` is given the view from now on. Outside `on draw` it is
             // shown at once; `on draw` runs before `ego` is set up for the
             // room, which then uses the view chosen.
@@ -1701,6 +1817,9 @@ impl<'a> Code<'a> {
                 | Stmt::Default { .. }
                 | Stmt::Move { .. }
                 | Stmt::MoveEgo { .. }
+                | Stmt::Walk { .. }
+                | Stmt::Stop { .. }
+                | Stmt::EndHandler
                 | Stmt::SetView { .. } => {}
             }
         }
@@ -1775,7 +1894,16 @@ impl<'a> Code<'a> {
                 ..
             } => Some(Cond::Has(item(*object))),
             Expr::Ego { query, .. } => match query {
-                EgoQuery::HasControl => Some(Cond::Not(Box::new(Cond::IsSet(HOLD_FLAG)))),
+                EgoQuery::HasControl => {
+                    let free = Cond::Not(Box::new(Cond::IsSet(HOLD_FLAG)));
+                    Some(if self.storage.uses.walks {
+                        let walking = Cond::IsSet(walk::WALK_FLAG);
+                        Cond::All(vec![free, Cond::Not(Box::new(walking))])
+                    } else {
+                        free
+                    })
+                }
+                EgoQuery::WalkBlocked => Some(Cond::IsSet(walk::BLOCKED_FLAG)),
                 EgoQuery::IsFacing(way) => Some(Cond::EqualN(FACING_VAR, direction(*way))),
                 EgoQuery::X | EgoQuery::Y => None,
             },
