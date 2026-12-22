@@ -62,15 +62,31 @@ pub struct Object {
     /// Whether it is drawn. Drawing it again, or erasing it when it is not
     /// drawn, does nothing (`DrawObj` and `Erase` in Sierra's `DRAW.C`).
     pub drawn: bool,
-    /// The cel `set.cel` last gave it. The interpreter then cycles it, which
-    /// the tests do not model, so this changes only when `set.cel` runs.
+    /// The loop and cel it shows. The interpreter chooses the loop and
+    /// cycles the cel, which is modelled only for `ego`, and only in a
+    /// machine that knows the views (see [`Machine::with_views`]).
+    /// Otherwise the cel changes only when `set.cel` runs.
+    pub lp: u8,
     pub cel: u8,
+    /// Whether its cels cycle: `start.cycling` and `stop.cycling`.
+    pub cycling: bool,
     /// Whether `animate.obj` has set it up since the last `new.room`. Only
     /// an object that is set up can be drawn.
     pub animated: bool,
     /// The view `set.view` or `set.view.v` last gave it. The object keeps
     /// it across `new.room`, as the interpreter's object table does.
     pub view: Option<u8>,
+}
+
+impl Object {
+    /// Shows loop `lp` of a view whose loops have `loops` cels, keeping the
+    /// cel if the loop has it (`_SetLoop` in Sierra's `VIEW.C`).
+    fn show(&mut self, loops: &[u8], lp: u8) {
+        self.lp = lp;
+        if self.cel >= loops[usize::from(lp)] {
+            self.cel = 0;
+        }
+    }
 }
 
 /// An entry in the script buffer.
@@ -110,6 +126,14 @@ pub struct Machine {
     /// position for an object it draws; the tests' objects never collide,
     /// so it is the one they were given.
     pub objects: [Object; OBJECTS],
+    /// The cel `ego` had each time the logics redrew it: `draw` and `erase`
+    /// redraw every object that is being updated (`RestoreObjList` and
+    /// `ListInBack` in Sierra's `DRAW.C`), and `show.pic` shows them.
+    pub redrawn: Vec<u8>,
+    /// The number of cels in each loop of each view, if known.
+    views: Vec<Vec<u8>>,
+    /// Whether something keeps `ego` from moving.
+    pub blocked: bool,
     /// The vocabulary, from `WORDS.TOK`: each word and its group.
     words: Vec<(String, u16)>,
     /// Whether `accept.input` has turned input on.
@@ -132,6 +156,9 @@ const UNKNOWN_WORD: usize = 9;
 const NEW_ROOM: usize = 5;
 /// The edge `ego` has walked into.
 const EGO_EDGE: usize = 2;
+/// The direction `ego` is walking in: 0 when it is not, then clockwise from
+/// 1, up.
+const EGO_DIR: usize = 6;
 /// Set when the player restarts the game.
 const RESTART: usize = 6;
 
@@ -157,6 +184,9 @@ impl Machine {
             items: vec![0],
             start_items: vec![0],
             objects: Default::default(),
+            redrawn: Vec::new(),
+            views: Vec::new(),
+            blocked: false,
             words: Vec::new(),
             input: false,
             said: Vec::new(),
@@ -172,6 +202,61 @@ impl Machine {
         machine.items.extend(items.iter().map(|&(_, room)| room));
         machine.start_items = machine.items.clone();
         machine
+    }
+
+    /// Gives the machine the number of cels in each loop of each view, so
+    /// that it animates and moves `ego`.
+    pub fn with_views(mut self, views: &[&[u8]]) -> Self {
+        self.views = views.iter().map(|cels| cels.to_vec()).collect();
+        self
+    }
+
+    fn redraw(&mut self) {
+        let ego = self.objects[0];
+        if ego.drawn {
+            self.redrawn.push(ego.cel);
+        }
+    }
+
+    /// Animates and moves `ego` at the end of a cycle, as `Animate` in
+    /// Sierra's `ANIMATE.C` does: it chooses the loop for `ego`'s direction,
+    /// then advances its cel, then moves it, here by one pixel.
+    fn animate(&mut self) {
+        let dir = usize::from(self.vars[EGO_DIR]);
+        let ego = &mut self.objects[0];
+        let Some(loops) = ego.view.and_then(|view| self.views.get(usize::from(view))) else {
+            return;
+        };
+        if !ego.drawn {
+            return;
+        }
+        const SAME: u8 = 4;
+        let lp = match loops.len() {
+            2 | 3 => [SAME, SAME, 0, 0, 0, SAME, 1, 1, 1][dir],
+            4 => [SAME, 3, 0, 0, 0, 2, 1, 1, 1][dir],
+            _ => SAME,
+        };
+        if lp != SAME {
+            ego.show(loops, lp);
+        }
+        if ego.cycling {
+            ego.cel = (ego.cel + 1) % loops[usize::from(ego.lp)];
+        }
+        if !self.blocked {
+            let (dx, dy) = [
+                (0, 0),
+                (0, -1),
+                (1, -1),
+                (1, 0),
+                (1, 1),
+                (0, 1),
+                (-1, 1),
+                (-1, 0),
+                (-1, -1),
+            ][dir];
+            ego.x = ego.x.wrapping_add_signed(dx);
+            ego.y = ego.y.wrapping_add_signed(dy);
+        }
     }
 
     /// Runs cycles until the game is waiting for the player in a room: the
@@ -241,6 +326,7 @@ impl Machine {
             }
             None => {
                 self.flags[NEW_ROOM] = false;
+                self.animate();
                 false
             }
         }
@@ -479,6 +565,7 @@ impl Machine {
                 }
                 0x1A => {
                     self.events.push(Event::ShowPic);
+                    self.redraw();
                     1
                 }
                 0x23 => {
@@ -490,10 +577,12 @@ impl Machine {
                         arg(0)
                     );
                     object.drawn = true;
+                    self.redraw();
                     2
                 }
                 0x24 => {
                     self.object(arg(0)).drawn = false;
+                    self.redraw();
                     2
                 }
                 0x25 | 0x26 => {
@@ -555,13 +644,30 @@ impl Machine {
                 // Graphics, keys, saving and restoring, which the tests do
                 // themselves.
                 0x21 => {
-                    self.object(arg(0)).animated = true;
+                    let object = self.object(arg(0));
+                    if !object.animated {
+                        (object.animated, object.cycling) = (true, true);
+                    }
                     2
                 }
-                0x3D | 0x43 | 0x46 | 0x47 => 2,
+                0x46 | 0x47 => {
+                    self.object(arg(0)).cycling = op == 0x47;
+                    2
+                }
+                0x3D | 0x43 => 2,
                 0x7D | 0x7E | 0x80 => 1,
                 0x2F => {
                     self.object(arg(0)).cel = arg(1);
+                    3
+                }
+                0x31 | 0x32 => {
+                    let object = *self.object(arg(0));
+                    self.vars[var(1)] = if op == 0x32 {
+                        object.cel
+                    } else {
+                        let view = object.view.expect("`last.cel` needs a view");
+                        self.views[usize::from(view)][usize::from(object.lp)] - 1
+                    };
                     3
                 }
                 0x29 | 0x2A => {
@@ -576,7 +682,12 @@ impl Machine {
                         self.script.contains(&Entry::LoadView(view)),
                         "setting view {view}, which is not loaded"
                     );
-                    self.object(arg(0)).view = Some(view);
+                    let object = &mut self.objects[var(0)];
+                    object.view = Some(view);
+                    if let Some(loops) = self.views.get(usize::from(view)) {
+                        let lp = object.lp;
+                        object.show(loops, if usize::from(lp) < loops.len() { lp } else { 0 });
+                    }
                     3
                 }
                 0xFF => {
