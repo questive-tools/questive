@@ -63,14 +63,18 @@ ScummVM stores the two separately but reproduces this deliberately, since Sierra
 
 ## Choosing the loop
 
-Without `fix.loop`, `Animate` picks the loop from the direction only for views with two, three or four loops (`twoLoop` and `fourLoop`), and changes it only on cycles in which the object moves. With one loop or five or more, it never changes the loop. This is already described in [Ego](../agi-backend.md#ego). `fix.loop` stops the selection, and `release.loop` allows it again. The selection does not depend on who controls the object, so a scripted walk of ego also turns it unless its loop is fixed.
+Without `fix.loop`, `Animate` picks the loop from the direction, and changes it only on cycles in which the object moves. With two or three loops it uses the table `twoLoop`, and with four `fourLoop`. With one loop it never changes the loop.
 
-So for a view with five or more loops, such as Dino Family's Graham with walking loops 0 to 3 and knockback loops 4 and 5, the interpreter will never turn the character as it walks. Something else has to choose loops 0 to 3. There are two options:
+**With five or more loops, interpreters differ.** In the recovered source, and in ScummVM except for King's Quest IV, the loop never changes. But interpreter 2.936 itself, run in DOSBox-X, turned views of five and six loops with loops 0 to 3, just as it turned a view of four (see [the probe](#the-probe)). So the recovered source is not exactly 2.936 here. Questive's documents and compiler had relied on it: `walking_loops` in `src/agi/view.rs` counts only loop 0 of such a view, which #178 is to correct.
 
-- **Compiler-managed selection in one view.** Logic 0 maps ego's direction to a loop with the same table as `fourLoop`, and calls `set.loop` when it changes. The cost is a test of `v6` and a few comparisons each cycle, but only in a game whose ego can have such a view. The selection has to match the interpreter's timing, which picks the loop on cycles in which the object moves.
+`fix.loop` stops the selection, and `release.loop` allows it again. The selection does not depend on who controls the object, so a scripted walk of ego also turns it unless its loop is fixed.
+
+So for a view with five or more loops, such as Dino Family's Graham with walking loops 0 to 3 and knockback loops 4 and 5, whether the character turns as it walks depends on the interpreter. For it to turn everywhere, something else has to choose loops 0 to 3. There are two options:
+
+- **Compiler-managed selection in one view.** Logic 0 maps ego's direction to a loop with the same table as `fourLoop`, and calls `set.loop` when `ego` shows another loop. The cost is a test of `v6`, `current.loop` and a few comparisons each cycle, but only in a game whose ego can have such a view. The selection has to match the interpreter's timing, which picks the loop on cycles in which the object moves. Where the interpreter turns the view too, both choose the same loop, so neither undoes the other.
 - **Splitting the view.** The compiler would build a four-loop walking view and a view for the other loops, and switch between them with `set.view`. Walking then costs nothing per cycle, but each switch loads a view and may move ego (see [Changing ego's view](../agi-backend.md#changing-egos-view)). The split views also take two script buffer entries and two view numbers instead of one.
 
-**The first option is chosen, provisionally.** At about XT speed in DOSBox-X, it costs less than 1% (see [the probe](#the-probe)). The plan was to measure it on XT-class hardware (phaistos) before choosing, but that machine is not available for now, so the measurement is deferred and does not hold up the implementation. An emulator's cycle count is not a physical measurement, and the choice can be revisited once phaistos is.
+**The first option is chosen, provisionally.** At about XT speed in DOSBox-X, it costs about 2% (see [the probe](#the-probe)). The plan was to measure it on XT-class hardware (phaistos) before choosing, but that machine is not available for now, so the measurement is deferred and does not hold up the implementation. An emulator's cycle count is not a physical measurement, and the choice can be revisited once phaistos is.
 
 ## Room changes, saving and restarting
 
@@ -98,7 +102,9 @@ So for a view with five or more loops, such as Dino Family's Graham with walking
 - **Tapped arrow keys.** Tapping the right and left arrow keys all the time changed none of the 20 walks. `ego` obeyed them again after a walk.
 - **A held arrow key.** Holding the right arrow key down, with the game slowed to 0.3 seconds a cycle so that the key repeats during the walks, changed none of them either. This is weaker evidence: the key was seen to act after the walk in only 9 of the 20 on 2.936, and in 3 on ScummVM, so it may not have reached the game in the others. A key held while control returns is left to the tests of the implementation.
 
-**Turning.** A view of six loops with compiler-managed selection showed the same loop and cel in every cycle as a view of four loops that the interpreter turns, through all eight directions and stops.
+**Turning.** A view of six loops with compiler-managed selection showed the same loop and cel in every cycle as a view of four loops that the interpreter turns, through all eight directions and stops. Without it, 2.936 turned views of five and six loops in the same way, and ScummVM left them in loop 0. A view of eight loops, tried once, did the same.
+
+**Turning after a change of view.** `ego` walked left in a view of one loop, and was given a view of six without turning. When logic 0 compared the loop shown with the loop wanted in each cycle, `ego` showed loop 1 at once on both, in the same cycles as with a view of four loops turned by the interpreter. When it chose a loop only as the direction changed, `ego` went on walking left in loop 0 on ScummVM, until it had stopped and walked on. On 2.936 the interpreter's own turning hid the mistake, so this has to be tested on ScummVM.
 
 **Restoring.** Both interpreters kept program control, and the player's, across a restore in the same session. `ego` did not move after a restore under program control, with or without logic 0 clearing `v6`, while the right arrow key was held down from before the save until long after the restore. After a restore under the player's control, the same key moved it. On 2.936 the key's repeats make `ego` start and stop by turns, as each is another press.
 
@@ -107,9 +113,10 @@ So for a view with five or more loops, such as Dino Family's Graham with walking
 | Build | Cycles | Per second | Slower by |
 |---|---|---|---|
 | Four loops, turned by the interpreter | 491 | 16.4 | |
-| Six loops, never turned | 491 | 16.4 | 0% |
-| Six loops, turned by logic 0 | 488 | 16.3 | 0.6% |
-| The same, with a scripted walk's checks in every cycle | 458 | 15.3 | 6.7% |
+| Six loops, turned by the interpreter | 491 | 16.4 | 0% |
+| Six loops, logic 0 choosing the loop when the direction changes | 488 | 16.3 | 0.6% |
+| Six loops, logic 0 comparing the loop shown in every cycle | 480 | 16.0 | 2.2% |
+| As the third, with a scripted walk's checks in every cycle | 458 | 15.3 | 6.7% |
 
 At normal speed the interpreter runs 10 cycles a second, so all of them leave time to spare in this small game. The walk's checks are only needed while a walk is under way. ScummVM does not limit its speed as an XT does, so it was not measured.
 

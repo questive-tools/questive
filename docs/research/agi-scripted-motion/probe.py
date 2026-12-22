@@ -4,7 +4,7 @@
     python3 probe.py OUTDIR motion [A-B [slow]]  # motion scenarios, or A to B
     python3 probe.py OUTDIR restore CASE     # CASE: program, player or fixed
     python3 probe.py OUTDIR speed VARIANT    # VARIANT: native4, none6,
-                                             # select6 or steer6
+                                             # select6, check6 or steer6
 
 OUTDIR receives game data only. Add an AGI 2 interpreter's files to play it,
 or open it in ScummVM. See README.md.
@@ -117,6 +117,7 @@ VIEWS = [
     view(WALKS),                                        # 1: four loops
     view([loop(9), loop(10)]),                          # 2: background
     view([loop(1, (5, 12, 8))]),                        # 3: uneven cels
+    view(WALKS + [loop(5)]),                            # 4: five loops
 ]
 PICTURES = [
     bytes([0xFF]),
@@ -294,13 +295,30 @@ def walk_and_play(x, y, direction, distance, step, loop_number=None, time=1,
 DIRECTIONS = [3, 3, 2, 1, 1, 8, 7, 7, 6, 5, 5, 4, 3, 0, 0, 1, 0, 7, 0, 5]
 
 
-def turning(which):
+def turning(which, selected=False):
     code = o.program_control() + o.assignn(DIR, 0)
     for i, direction in enumerate(DIRECTIONS):
         code += at(i + 1, o.assignn(DIR, direction))
-    if which == 0:
+    if selected:
         code += select(DIR)
-    return dict(x=60, y=100, code=code, view=which)
+    return dict(x=60, y=100, code=code, view=which, entry=o.assignn(DIR, 0))
+
+
+
+def regaining(which, cached=False):
+    """Walks west in a view of one loop, and changes to view `which` without
+    turning, stops, and walks on. `cached` selects a loop only when the
+    direction changes, which leaves loop 0 showing on ScummVM."""
+    code = o.program_control() + at(1, o.assignn(DIR, 7))
+    code += at(6, o.load_view(which) + o.set_view(0, which))
+    code += at(12, o.assignn(DIR, 0)) + at(15, o.assignn(DIR, 7))
+    if which == 0:
+        # Only once the view has the loops. The cached direction is older.
+        turned = [NOT(equalv(DIR, BEST))] if cached else []
+        code += IF([NOT(lessn(CYCLE, 6)), *turned], select(DIR))
+        code += o.assignv(BEST, DIR)
+    return dict(x=100, y=100, code=code, view=3,
+                entry=o.assignn(DIR, 0) + o.assignn(BEST, 0))
 
 
 SCENARIOS = [
@@ -335,7 +353,7 @@ SCENARIOS = [
     ("right edge, widening, north",
      walk_and_play(152, 100, 1, 12, 2, 5, play_first=True)),
     ("turning, four loops, native", turning(1)),
-    ("turning, six loops, selected", turning(0)),
+    ("turning, six loops, selected", turning(0, selected=True)),
     # Cels that push ego back from the right edge, over and over.
     ("uneven cels, right edge", walk_and_play(145, 100, 3, 30, 1, view=3)),
     # Cels that push ego past its target, 3 pixels away.
@@ -344,6 +362,12 @@ SCENARIOS = [
     # Cels that push ego away from a target 255 pixels away.
     ("pushed back, distance 255",
      walk_and_play(147, 100, 3, 255, 1, 5, play_first=True)),
+    ("one loop to four, native", regaining(1)),
+    ("one loop to six, loop checked", regaining(0)),
+    ("one loop to six, loop cached", regaining(0, cached=True)),
+    # 2.936 turns these by itself, and ScummVM does not.
+    ("turning, five loops, native", turning(4)),
+    ("turning, six loops, native", turning(0)),
 ]
 
 
@@ -435,7 +459,9 @@ def speed_logic(variant):
         code += o.set(WALKING) + o.assignn(EDGE, 0) + o.assignv(230, DIR)
         code += o.assignn(STUCK, 0) + o.assignn(WAIT, 0)
         code += walk.check() + o.assignv(DIR, 230)
-    if variant in ("select6", "steer6"):
+    if variant == "check6":
+        code += select(DIR)
+    elif variant in ("select6", "steer6"):
         code += IF([NOT(equalv(DIR, 205))], select(DIR))
     code += standing() + o.assignv(205, DIR)
     code += IF([NOT(equalv(second, 11))],
