@@ -84,8 +84,10 @@ pub struct Checked {
     /// The width and height of cel 0 of loop 0: the cel an object is first
     /// drawn with.
     pub first_cel: (u8, u8),
-    /// The narrowest and widest cels of each walking loop, the loops the
-    /// interpreter chooses from an object's direction as it walks (see
+    /// The number of loops.
+    pub loops: u8,
+    /// The narrowest and widest cels of each walking loop, the loops chosen
+    /// from an object's direction as it walks (see
     /// [`walking_loops`]), or `None` past the last. Loop 0 is always one,
     /// and is the only one ever shown as an object walks right.
     pub walking_widths: [Option<(u8, u8)>; 4],
@@ -94,9 +96,8 @@ pub struct Checked {
     pub loop_0_size: (u8, u8),
     /// The number of cels in loop 0.
     pub loop_0_cels: u8,
-    /// Whether the interpreter can change an object showing the view, as it
-    /// turns, to a loop with another number of cels. Only a view of two,
-    /// three or four loops turns.
+    /// Whether `ego`, showing the view, can turn to a loop with another
+    /// number of cels as it walks. A view of one loop never turns.
     pub turns_unevenly: bool,
     /// The widest cel of any loop, and the tallest: the first in loop and
     /// cel order if several are as wide or as tall.
@@ -119,6 +120,7 @@ pub fn check(view: &Resource) -> Result<Checked, Diagnostic> {
     super::check_import(view, "view", validate, other_format)?;
     Ok(Checked {
         first_cel: first_cel_size(&view.data),
+        loops: view.data[2],
         walking_widths: walking_widths(&view.data),
         loop_0_size: loop_0_size(&view.data),
         loop_0_cels: loop_0_cels(&view.data),
@@ -204,16 +206,16 @@ fn first_cel_size(data: &[u8]) -> (u8, u8) {
     (data[cel], data[cel + 1])
 }
 
-/// The number of walking loops in a view of `loops` loops: those the
-/// interpreter chooses from an object's direction as it walks. It does so
-/// only for a view of two, three or four loops (`twoLoop` and `fourLoop` in
-/// Sierra's `ANIMATE.C`), using loops 0 and 1 of two or three, and all four
-/// of four. Otherwise it never changes the loop, and an object walks with
-/// loop 0.
+/// The number of walking loops in a view of `loops` loops: those chosen
+/// from `ego`'s direction as it walks. The interpreter chooses among loops
+/// 0 and 1 of two or three, and all four of four (`twoLoop` and `fourLoop`
+/// in Sierra's `ANIMATE.C`). Interpreters differ on a view of five or more,
+/// so the main logic chooses among its first four, as if it had four. The
+/// loop of a view of one never changes.
 pub fn walking_loops(loops: u8) -> usize {
     match loops {
         2 | 3 => 2,
-        4 => 4,
+        4.. => 4,
         _ => 1,
     }
 }
@@ -234,13 +236,14 @@ fn walking_widths(data: &[u8]) -> [Option<(u8, u8)>; 4] {
 /// Whether the loops of a valid view that turns have different numbers of
 /// cels. Loop 2 of a view of three counts, though walking never chooses it:
 /// `ego` may show it, given the view while showing loop 2 of another, and
-/// turn from it.
+/// turn from it. The loops past the fourth do not: they are never chosen,
+/// and special animations may have any number of cels.
 fn turns_unevenly(data: &[u8]) -> bool {
     let cels = |lp: usize| {
         let at = HEADER_LEN + 2 * lp;
         data[usize::from(u16::from_le_bytes([data[at], data[at + 1]]))]
     };
-    matches!(data[2], 2..=4) && (1..usize::from(data[2])).any(|lp| cels(lp) != cels(0))
+    (1..usize::from(data[2]).min(4)).any(|lp| cels(lp) != cels(0))
 }
 
 /// The width of the widest cel of loop 0 of a valid view, and the height
@@ -1307,6 +1310,7 @@ mod tests {
             Ok(Checked {
                 turns_unevenly: false,
                 first_cel: (1, 1),
+                loops: 1,
                 walking_widths: [Some((1, 1)), None, None, None],
                 loop_0_size: (1, 1),
                 loop_0_cels: 1,

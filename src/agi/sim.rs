@@ -133,6 +133,9 @@ pub struct Machine {
     pub redrawn: Vec<u8>,
     /// The number of cels in each loop of each view, if known.
     views: Vec<Vec<u8>>,
+    /// Whether the interpreter turns `ego` in a view of five or more loops, as
+    /// 2.936 does and ScummVM and Sierra's `ANIMATE.C` do not.
+    pub turns_all: bool,
     /// Whether something keeps `ego` from moving.
     pub blocked: bool,
     /// The vocabulary, from `WORDS.TOK`: each word and its group.
@@ -190,6 +193,7 @@ impl Machine {
             objects: Default::default(),
             redrawn: Vec::new(),
             views: Vec::new(),
+            turns_all: false,
             blocked: false,
             words: Vec::new(),
             input: false,
@@ -238,7 +242,8 @@ impl Machine {
         const SAME: u8 = 4;
         let lp = match loops.len() {
             2 | 3 => [SAME, SAME, 0, 0, 0, SAME, 1, 1, 1][dir],
-            4 => [SAME, 3, 0, 0, 0, 2, 1, 1, 1][dir],
+            5.. if !self.turns_all => SAME,
+            4.. => [SAME, 3, 0, 0, 0, 2, 1, 1, 1][dir],
             _ => SAME,
         };
         if lp != SAME {
@@ -678,6 +683,25 @@ impl Machine {
                 0x7D | 0x7E | 0x80 => 1,
                 0x2F => {
                     self.object(arg(0)).cel = arg(1);
+                    3
+                }
+                0x2B => {
+                    let object = &mut self.objects[usize::from(arg(0))];
+                    let view = object.view.expect("`set.loop` needs a view");
+                    let loops = &self.views[usize::from(view)];
+                    assert!(usize::from(arg(1)) < loops.len(), "no such loop");
+                    object.show(loops, arg(1));
+                    3
+                }
+                0x33 => {
+                    self.vars[var(1)] = self.object(arg(0)).lp;
+                    3
+                }
+                0x35 => {
+                    let view = self.object(arg(0)).view;
+                    let view = view.expect("`number.of.loops` needs a view");
+                    let loops = self.views[usize::from(view)].len();
+                    self.vars[var(1)] = u8::try_from(loops).unwrap();
                     3
                 }
                 0x31 | 0x32 => {
