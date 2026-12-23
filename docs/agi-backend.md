@@ -532,6 +532,8 @@ A hold ends only when `f211` and `f212` are not set either, and first releases t
 
 Another object went on cycling in all of these.
 
+[The squall](examples/the-squall/README.md) is a runnable example. Both interpreters showed the same results for a gust while standing and while walking, facing each way, for F4 pressed again and an arrow key held during one, against the rock, and against the cove's left edge, whose exit was not taken.
+
 ## Objects
 
 An unmanaged object (see [Decorative animated objects](DESIGN.md#decorative-animated-objects)) is an animated object of its own, and so is a managed object with a `view` (see [Placed objects](#placed-objects)). They are numbered together from 1, after `ego`, in the order of their first declarations. The generated `OBJECT` file gives the interpreter 16 animated objects, so a 16th such object is an error. A managed object without a view takes no number, and a game without managed views numbers its unmanaged objects as before M8. Each view used by `ego` or another object is numbered from 0 in declaration order.

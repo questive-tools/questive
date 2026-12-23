@@ -127,15 +127,15 @@ fn cels(view: &[u8]) -> Cels {
         .collect()
 }
 
-/// The lighthouse keeper's views are built from its frames: the keeper's
-/// four loops of four 7 × 16 cels, and the gull's one loop of four.
-#[test]
-fn the_lighthouse_keeper_is_built_from_its_frames() {
-    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/examples/lighthouse-keeper");
-    let out_dir = compile("keeper", &example, &example.join("keeper.qv"));
+/// Compiles the game `source` of an example, and decodes its views.
+fn views(test: &str, example: &str, source: &str) -> Vec<Cels> {
+    let example = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("docs/examples")
+        .join(example);
+    let out_dir = compile(test, &example, &example.join(source));
     let volume = fs::read(out_dir.join("VOL.0")).unwrap();
     let viewdir = fs::read(out_dir.join("VIEWDIR")).unwrap();
-    let views: Vec<Cels> = viewdir
+    viewdir
         .chunks(3)
         .map(|entry| {
             let at = usize::from(entry[0] & 0x0F) << 16
@@ -144,14 +144,23 @@ fn the_lighthouse_keeper_is_built_from_its_frames() {
             let len = usize::from(u16::from_le_bytes([volume[at + 3], volume[at + 4]]));
             cels(&volume[at + 5..at + 5 + len])
         })
-        .collect();
+        .collect()
+}
+
+/// The width and height of each cel, by loop.
+fn shape(cels: &Cels) -> Vec<Vec<(usize, usize)>> {
+    cels.iter()
+        .map(|lp| lp.iter().map(|cel| (cel[0].len(), cel.len())).collect())
+        .collect()
+}
+
+/// The lighthouse keeper's views are built from its frames: the keeper's
+/// four loops of four 7 × 16 cels, and the gull's one loop of four.
+#[test]
+fn the_lighthouse_keeper_is_built_from_its_frames() {
+    let views = views("keeper", "lighthouse-keeper", "keeper.qv");
     let [keeper, gull] = &views[..] else {
         panic!("{} views", views.len())
-    };
-    let shape = |cels: &Cels| -> Vec<Vec<(usize, usize)>> {
-        cels.iter()
-            .map(|lp| lp.iter().map(|cel| (cel[0].len(), cel.len())).collect())
-            .collect()
     };
     assert_eq!(shape(keeper), vec![vec![(7, 16); 4]; 4]);
     assert_eq!(shape(gull), vec![vec![(8, 4); 4]]);
@@ -193,4 +202,26 @@ fn the_lighthouse_keeper_is_built_from_its_frames() {
     poses.sort();
     poses.dedup();
     assert_eq!(poses.len(), 3);
+}
+
+/// The squall's sailor walks with the stowaway's four loops, and has two
+/// more, mirrored, in which he is blown over. Their cels are as wide as his
+/// steps, so a fall never pushes him away from an edge or into the rock.
+#[test]
+fn the_squall_adds_two_loops_to_the_stowaways_walk() {
+    let squall = views("squall", "the-squall", "squall.qv");
+    let stowaway = views("squall-walk", "the-stowaway", "stowaway.qv");
+    let sailor = &squall[0];
+    assert_eq!(sailor.len(), 6);
+    assert_eq!(sailor[..4], stowaway[0][..]);
+    assert_eq!(shape(sailor)[4], [(7, 13), (7, 11), (7, 9), (7, 11)]);
+    let mirrored: Vec<Vec<Vec<Option<u8>>>> = sailor[4]
+        .iter()
+        .map(|cel| {
+            cel.iter()
+                .map(|row| row.iter().rev().copied().collect())
+                .collect()
+        })
+        .collect();
+    assert_eq!(sailor[5], mirrored);
 }

@@ -765,7 +765,7 @@ The play and the walk start together, and the handler goes on at once. The playe
 
 **Out of scope for Stage 1:** walking to absolute coordinates (`walk_to`, wanted by Stage 2's patrols), scripted motion and animation of objects other than `ego`, `with` for anything else, nested `with` blocks, waiting inside a handler, choosing the starting cel, playing a loop backwards or repeatedly, configurable standing poses, contact between objects, and protection periods after a hit (Stage 3).
 
-**Status.** Accepted. Stage 1 is split into #177 to #181. Implemented for AGI 2 so far: `with ego.suspend_control`, `ego.has_control()`, `ego.x()`, `ego.y()` and `ego.is_facing(DIRECTION)` (#177), turning in views with five or more loops (#178), scripted walks: `ego.walk`, `ego.walk_blocked()`, `on walk_end(ego)` and `ego.stop()` (#179), and one-shot animations: `ego.play`, `ego.release_loop()`, `ego.has_loop` and `on play_end(ego)` (#180). A runnable example is still to come (#181).
+**Status.** Accepted. Stage 1 is split into #177 to #181. Implemented for AGI 2 so far: `with ego.suspend_control`, `ego.has_control()`, `ego.x()`, `ego.y()` and `ego.is_facing(DIRECTION)` (#177), turning in views with five or more loops (#178), scripted walks: `ego.walk`, `ego.walk_blocked()`, `on walk_end(ego)` and `ego.stop()` (#179), and one-shot animations: `ego.play`, `ego.release_loop()`, `ego.has_loop` and `on play_end(ego)` (#180). [The squall](examples/the-squall/README.md) is an example. The rest of the validation, on the interpreters and with the Dino Family demo, is still to come (#181).
 
 ## Future game-wide initialization
 
