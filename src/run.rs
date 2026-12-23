@@ -241,38 +241,65 @@ mod tests {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
     }
 
-    /// Ends a run with `result` after leaving a directory that cannot be
-    /// deleted. Returns how it ended, or `None` for someone who can delete
-    /// anything, such as root.
-    fn undeletable(result: Result<Option<ExitStatus>, RunError>) -> Option<Ended> {
+    /// Makes a directory in `dir` whose file only a privileged user, such as
+    /// root, can delete.
+    fn lock(dir: &Path) {
+        let locked = dir.join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::write(locked.join("file"), "").unwrap();
+        set_mode(&locked, 0o500);
+    }
+
+    /// Deletes a directory with a locked one in it.
+    fn unlock_and_delete(dir: &Path) {
+        set_mode(&dir.join("locked"), 0o700);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Whether [`lock`] keeps this user from deleting a directory, found
+    /// without the code under test.
+    fn locking_works() -> bool {
+        let dir = tempfile::tempdir().unwrap().keep();
+        lock(&dir);
+        let prevented = std::fs::remove_dir_all(&dir).is_err();
+        if prevented {
+            unlock_and_delete(&dir);
+        }
+        prevented
+    }
+
+    /// Ends a run with `result` and a directory that cannot be deleted, which
+    /// must be reported, and returns the result.
+    fn undeletable(result: Result<Option<ExitStatus>, RunError>) -> Result<Played, RunError> {
+        let mut made = PathBuf::new();
         let ended = play_in(tempfile::tempdir().unwrap(), |dir| {
-            let locked = dir.join("locked");
-            std::fs::create_dir(&locked).unwrap();
-            std::fs::write(locked.join("file"), "").unwrap();
-            set_mode(&locked, 0o500);
+            made = dir.to_path_buf();
+            lock(dir);
             result
         });
-        let (path, _) = ended.left.as_ref()?;
-        assert!(path.exists());
-        set_mode(&path.join("locked"), 0o700);
-        std::fs::remove_dir_all(path).unwrap();
-        Some(ended)
+        assert!(made.exists());
+        unlock_and_delete(&made);
+        let (path, _) = ended.left.expect("the directory that is left");
+        assert_eq!(path, made);
+        ended.result
     }
 
     #[test]
     fn a_directory_that_is_left_is_reported_with_the_result() {
-        // The game was played.
-        if let Some(ended) = undeletable(Ok(Some(ExitStatus::default()))) {
-            assert_eq!(ended.result.unwrap().status, 0);
+        if !locking_works() {
+            eprintln!("skipped: this user can delete anything");
+            return;
         }
+        // The game was played.
+        let played = undeletable(Ok(Some(ExitStatus::default())));
+        assert_eq!(played.unwrap().status, 0);
         // It could not be, and that error is kept.
         let error = RunError::Runner {
             program: "scummvm".into(),
             error: io::ErrorKind::NotFound.into(),
         };
-        if let Some(ended) = undeletable(Err(error)) {
-            assert!(matches!(ended.result, Err(RunError::Runner { .. })));
-        }
+        let result = undeletable(Err(error));
+        assert!(matches!(result, Err(RunError::Runner { .. })));
     }
 
     #[test]
