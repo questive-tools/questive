@@ -5244,6 +5244,65 @@ mod tests {
     }
 
     #[test]
+    fn a_block_that_joins_a_hold_does_not_end_it() {
+        // The second block stops the walk the first one waits for, from a
+        // shortcut of the room or its area, or a command. The hold lasts
+        // until that handler ends.
+        let stop = format!("with ego.suspend_control {{ ego.stop(); {TELL} }} {TELL}");
+        let rooms = format!(
+            "area a {{ on key(F3) {{ {stop} }}\n\
+             room r {{ on key(F1) {{ {stop} }}\n\
+             on key(F2) {{ with ego.suspend_control {{ ego.walk(west, 40); }} }} }} }}"
+        );
+        type Stop = fn(&mut Machine) -> bool;
+        let stops: [Stop; 3] = [
+            |game| game.press(0, 0x3B),
+            |game| game.press(F3_KEY.0, F3_KEY.1),
+            |game| game.type_line("drop shell"),
+        ];
+        for stop_it in stops {
+            let mut game = play(&rooms, &stop);
+            press(&mut game, F2_KEY);
+            game.cycle();
+            game.printed();
+            assert!(!stop_it(&mut game));
+            assert_eq!(game.printed(), ["held", "held"]);
+            assert!(game.control);
+            assert!(!game.flags[usize::from(code::HOLD_FLAG)]);
+            // With no hold to join, the block's own ends with it.
+            press(&mut game, (0, 0x3B));
+            assert_eq!(game.printed(), ["held", "free"]);
+        }
+    }
+
+    #[test]
+    fn stopping_a_walk_on_exit_does_not_end_the_blocks_hold() {
+        // The block that moves `ego` is still running as the areas' `on exit`
+        // do, whether it is in a shortcut or a command.
+        let exit = format!("on exit {{ ego.stop(); {TELL} }}");
+        let leave = "with ego.suspend_control { ego.move_to(s); }";
+        let rooms = format!(
+            "area a {{ {exit} area b {{ {exit} room r {{\n\
+             on key(F2) {{ with ego.suspend_control {{ ego.walk(west, 40); }} }}\n\
+             on key(F3) {{ {leave} }} }} }} }}\n\
+             room s {{ on enter {{ {TELL} }} }}"
+        );
+        for command in [false, true] {
+            let mut game = play(&rooms, leave);
+            press(&mut game, F2_KEY);
+            game.printed();
+            assert!(if command {
+                game.type_line("drop shell")
+            } else {
+                game.press(F3_KEY.0, F3_KEY.1)
+            });
+            game.settle();
+            assert_eq!(game.printed(), ["held", "held", "free"], "{command}");
+            assert!(game.control);
+        }
+    }
+
+    #[test]
     fn a_walk_replaces_another() {
         let rooms = format!(
             "room r {{ on key(F2) {{ ego.walk(west, 40, 4); }} on key(F3) {{ ego.walk(east, 3); \

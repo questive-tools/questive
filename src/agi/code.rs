@@ -995,7 +995,10 @@ impl<'a> Code<'a> {
         }
         let pools = self.pools;
         let mut joined = None;
-        if self.commanded {
+        // With scripted walks, any handler can run during a hold that an
+        // earlier block began. A block that joins it does not end it, even if
+        // it stops the walk: the handler's end does.
+        if self.commanded || (self.storage.uses.walks && !self.ending) {
             let Some(flag) = self.temp_flag(span) else {
                 self.check_messages(body);
                 return;
@@ -1420,7 +1423,13 @@ impl<'a> Code<'a> {
                 out,
             ),
             Stmt::Stop { .. } => out.extend(walk::stop(self.storage.uses)),
-            Stmt::EndHandler => self.settle(out),
+            // An `on exit` that a block's `ego.move_to` runs, or may be run by,
+            // is not the end of that block's handler.
+            Stmt::EndHandler => {
+                if !self.suspended && !self.commanded {
+                    self.settle(out);
+                }
+            }
             // `ego` is given the view from now on. Outside `on draw` it is
             // shown at once; `on draw` runs before `ego` is set up for the
             // room, which then uses the view chosen.

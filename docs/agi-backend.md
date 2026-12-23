@@ -425,7 +425,7 @@ if (isset(f205) && !isset(f206) && !isset(f207)) {
 }
 ```
 
-This follows each `with` block, each handler that has an `ego.stop()`, and the `on walk_end` handlers, but is not in those handlers themselves. A block stops `ego` only if no walk is under way. `ego.has_control()` is `!isset(f205) && !isset(f206)`, and `ego.walk_blocked()` is `isset(f208)`.
+This follows each `with` block, each handler that has an `ego.stop()`, and the `on walk_end` handlers, but is not in those handlers themselves, nor in an `on exit` that runs because a block moved `ego`. A block in any other handler records first whether `f205` was set, in a flag of its own, and if so it has joined a hold that is not its to end: if it stops the walk, the hold lasts until its handler ends. A block stops `ego` only if no walk is under way. `ego.has_control()` is `!isset(f205) && !isset(f206)`, and `ego.walk_blocked()` is `isset(f208)`.
 
 `v211` to `v217` and `f206` to `f209` are reserved, and all of this code generated, only in a game that uses `ego.walk`, `ego.stop`, `ego.walk_blocked` or `on walk_end`.
 
