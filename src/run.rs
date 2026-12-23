@@ -1,0 +1,194 @@
+//! Playing a compiled game from a temporary directory (`qvc --run`).
+//!
+//! Everything the game and the program that plays it write goes in one new
+//! directory, which is deleted when that program ends: the game's files, its
+//! saves, and the program's settings and log. Nothing is written beside the
+//! source, and the player's own settings and saves are not used.
+
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::agi::OutputFile;
+use crate::output::{OutputError, write_files};
+
+/// The exit status after an interruption, as a shell reports Ctrl+C.
+const INTERRUPTED_STATUS: u8 = 130;
+
+/// How often to look whether the runner has ended or `qvc` was interrupted.
+const POLL: Duration = Duration::from_millis(50);
+
+/// How long an interrupted runner has to end by itself: Ctrl+C reaches it
+/// too, as it runs in the same terminal.
+const GRACE: Duration = Duration::from_secs(2);
+
+/// Set when `qvc` is asked to stop.
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+/// How to play the game.
+#[derive(Debug, Default)]
+pub struct Options {
+    /// Play in a window rather than full screen.
+    pub windowed: bool,
+    /// The program to run instead of `scummvm`.
+    pub runner_path: Option<PathBuf>,
+}
+
+/// Why the game could not be played.
+#[derive(Debug)]
+pub enum RunError {
+    /// Interruptions could not be handled, so the directory might be left.
+    Handler(ctrlc::Error),
+    /// The temporary directory could not be made.
+    Directory(io::Error),
+    /// The game could not be written in it.
+    Output(OutputError),
+    /// The runner could not be started, or waited for.
+    Runner { program: PathBuf, error: io::Error },
+}
+
+/// How a game that was played ended.
+#[derive(Debug)]
+pub struct Played {
+    /// The status for `qvc` to exit with: the runner's own, if it has one.
+    pub status: u8,
+    /// What to tell the user if the runner failed.
+    pub failure: Option<String>,
+    /// The temporary directory, if it could not be deleted, and why.
+    pub left: Option<(PathBuf, io::Error)>,
+}
+
+/// Plays the game in `files`, and returns when the runner has ended and the
+/// temporary directory is gone. To be called once in a process.
+pub fn run(files: &[OutputFile], options: &Options) -> Result<Played, RunError> {
+    // Before there is anything to clean up.
+    ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::SeqCst)).map_err(RunError::Handler)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("qvc-run-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let dir = builder.tempdir().map_err(RunError::Directory)?;
+    // On an error, dropping `dir` deletes it.
+    let ended = play(files, options, dir.path())?;
+    let left = delete(dir);
+    let (status, failure) = match ended {
+        None => (INTERRUPTED_STATUS, None),
+        Some(status) if status.success() => (0, None),
+        // A runner ended by a signal has no status of its own.
+        Some(status) => (
+            status
+                .code()
+                .and_then(|code| u8::try_from(code).ok())
+                .filter(|&code| code != 0)
+                .unwrap_or(1),
+            Some(status.to_string()),
+        ),
+    };
+    Ok(Played {
+        status,
+        failure,
+        left,
+    })
+}
+
+/// The program that plays the game.
+pub fn program(options: &Options) -> &Path {
+    options
+        .runner_path
+        .as_deref()
+        .unwrap_or(Path::new("scummvm"))
+}
+
+/// Writes the game in `dir` and plays it. Returns the runner's status, or
+/// `None` if `qvc` was interrupted.
+fn play(
+    files: &[OutputFile],
+    options: &Options,
+    dir: &Path,
+) -> Result<Option<ExitStatus>, RunError> {
+    let game = dir.join("game");
+    write_files(&game, files, false).map_err(RunError::Output)?;
+    let saves = dir.join("saves");
+    std::fs::create_dir(&saves).map_err(RunError::Directory)?;
+    if INTERRUPTED.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
+    let program = program(options);
+    let failed = |error| RunError::Runner {
+        program: program.to_path_buf(),
+        error,
+    };
+    let mut child = Command::new(program)
+        .args(scummvm_arguments(dir, &game, &saves, options.windowed))
+        .spawn()
+        .map_err(failed)?;
+    wait(&mut child).map_err(failed)
+}
+
+/// The arguments with which ScummVM plays `game`, keeping what it writes in
+/// `dir`.
+fn scummvm_arguments(dir: &Path, game: &Path, saves: &Path, windowed: bool) -> Vec<OsString> {
+    let with = |option: &str, path: &Path| {
+        let mut argument = OsString::from(option);
+        argument.push(path);
+        argument
+    };
+    vec![
+        with("--config=", &dir.join("scummvm.ini")),
+        with("--logfile=", &dir.join("scummvm.log")),
+        with("--savepath=", saves),
+        with("--screenshotpath=", dir),
+        if windowed {
+            "--no-fullscreen".into()
+        } else {
+            "--fullscreen".into()
+        },
+        with("--path=", game),
+        "--auto-detect".into(),
+    ]
+}
+
+/// Waits for the runner to end. If `qvc` is interrupted, stops the runner,
+/// unless it ends by itself, and returns `None`.
+fn wait(child: &mut Child) -> io::Result<Option<ExitStatus>> {
+    let mut deadline = None;
+    loop {
+        let ended = child.try_wait()?;
+        if INTERRUPTED.load(Ordering::SeqCst) {
+            if ended.is_some() {
+                return Ok(None);
+            }
+            if Instant::now() >= *deadline.get_or_insert_with(|| Instant::now() + GRACE) {
+                child.kill()?;
+                child.wait()?;
+                return Ok(None);
+            }
+        } else if ended.is_some() {
+            return Ok(ended);
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+/// Deletes the temporary directory. Windows can keep a file in use for a
+/// moment after the program that had it open has ended, so this tries for a
+/// second. Returns the directory and the error if it is still there.
+fn delete(dir: tempfile::TempDir) -> Option<(PathBuf, io::Error)> {
+    // Dropping it would try once more, and hide the error.
+    let path = dir.keep();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    loop {
+        match std::fs::remove_dir_all(&path) {
+            Ok(()) => return None,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+            Err(error) if Instant::now() >= deadline => return Some((path, error)),
+            Err(_) => std::thread::sleep(POLL),
+        }
+    }
+}

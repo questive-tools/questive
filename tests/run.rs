@@ -1,0 +1,307 @@
+//! Tests `qvc --run` with a mock runner in place of ScummVM.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::OnceLock;
+
+const HELLO: &str = "\
+object ego {
+    location = hello;
+}
+
+room hello {
+    on enter {
+        print(\"Hello, World!\");
+        quit();
+    }
+}
+";
+
+/// A runner that records its arguments and the game's files, one to a line,
+/// in the file `MOCK_LOG`, and leaves files where ScummVM would. It ends with
+/// the status `MOCK_STATUS`, or first waits a minute if there is `MOCK_WAIT`.
+const MOCK: &str = r#"
+use std::io::Write;
+fn main() {
+    let mut log = String::new();
+    for argument in std::env::args().skip(1) {
+        log += &format!("{argument}\n");
+        if let Some(saves) = argument.strip_prefix("--savepath=") {
+            std::fs::write(std::path::Path::new(saves).join("a save"), "x").unwrap();
+        }
+        if let Some(config) = argument.strip_prefix("--config=") {
+            std::fs::write(config, "x").unwrap();
+        }
+        if let Some(game) = argument.strip_prefix("--path=") {
+            for entry in std::fs::read_dir(game).unwrap() {
+                log += &format!("file {}\n", entry.unwrap().file_name().to_str().unwrap());
+            }
+        }
+    }
+    log += "end\n";
+    let mut file = std::fs::File::create(std::env::var_os("MOCK_LOG").unwrap()).unwrap();
+    file.write_all(log.as_bytes()).unwrap();
+    drop(file);
+    if std::env::var_os("MOCK_WAIT").is_some() {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+    let status = std::env::var("MOCK_STATUS").map_or(0, |status| status.parse().unwrap());
+    std::process::exit(status);
+}
+"#;
+
+/// The mock runner, compiled once, in a directory with a space in its name.
+/// It is called `scummvm`, to be found on the `PATH`.
+fn mock() -> &'static Path {
+    static MOCK_PATH: OnceLock<PathBuf> = OnceLock::new();
+    MOCK_PATH.get_or_init(|| {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("mock runner");
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("mock.rs");
+        std::fs::write(&source, MOCK).unwrap();
+        let program = dir.join(format!("scummvm{}", std::env::consts::EXE_SUFFIX));
+        let status = Command::new("rustc")
+            .args(["--edition", "2024", "-o"])
+            .args([&program, &source])
+            .status()
+            .expect("run rustc");
+        assert!(status.success());
+        program
+    })
+}
+
+/// A test's own directories: one with a game, and one for temporary files.
+struct Test {
+    dir: PathBuf,
+    game: PathBuf,
+    temporary: PathBuf,
+}
+
+impl Test {
+    fn new(name: &str, source: &str) -> Test {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("run {name}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        let temporary = dir.join("temporary files");
+        std::fs::create_dir_all(&temporary).unwrap();
+        std::fs::create_dir(dir.join("source")).unwrap();
+        let game = dir.join("source").join("my game.qv");
+        std::fs::write(&game, source).unwrap();
+        Test {
+            dir,
+            game,
+            temporary,
+        }
+    }
+
+    /// `qvc --run` on the game, with temporary files in this test's
+    /// directory.
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_qvc"));
+        command
+            .arg("--run")
+            .args(args)
+            .arg(&self.game)
+            .env("MOCK_LOG", self.dir.join("log"));
+        for variable in ["TMPDIR", "TMP", "TEMP"] {
+            command.env(variable, &self.temporary);
+        }
+        command
+    }
+
+    /// The same, with the mock runner given by its path.
+    fn mocked(&self, args: &[&str]) -> Command {
+        let mut command = self.command(args);
+        command.arg("--runner-path").arg(mock());
+        command
+    }
+
+    /// The lines the mock runner recorded, or `None` if it has not finished
+    /// recording, or did not run.
+    fn log(&self) -> Option<Vec<String>> {
+        let log = std::fs::read_to_string(self.dir.join("log")).ok()?;
+        let lines: Vec<String> = log.lines().map(str::to_string).collect();
+        (lines.last()? == "end").then_some(lines)
+    }
+
+    /// Checks that no temporary file is left and the source directory has
+    /// only the source.
+    fn assert_clean(&self) {
+        assert_eq!(std::fs::read_dir(&self.temporary).unwrap().count(), 0);
+        let source = self.game.parent().unwrap();
+        assert_eq!(std::fs::read_dir(source).unwrap().count(), 1);
+    }
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn plays_the_game_from_a_temporary_directory() {
+    let test = Test::new("plays", HELLO);
+    let out = test.mocked(&[]).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(out.stderr.is_empty(), "{}", stderr(&out));
+    let log = test.log().unwrap();
+    let value = |option: &str| {
+        let value = log.iter().find_map(|line| line.strip_prefix(option));
+        PathBuf::from(value.unwrap_or_else(|| panic!("no {option} in {log:?}")))
+    };
+    // Everything is in one directory, in the one for temporary files.
+    let game = value("--path=");
+    let dir = game.parent().unwrap();
+    assert_eq!(dir.parent().unwrap(), test.temporary);
+    for option in ["--config=", "--logfile=", "--savepath="] {
+        assert_eq!(value(option).parent().unwrap(), dir, "{option}");
+    }
+    assert_eq!(value("--screenshotpath="), dir);
+    assert!(log.contains(&"--fullscreen".to_string()));
+    assert!(log.contains(&"--auto-detect".to_string()));
+    let files = log.iter().filter(|line| line.starts_with("file ")).count();
+    assert_eq!(files, 7, "{log:?}");
+    assert!(log.contains(&"file VOL.0".to_string()));
+    test.assert_clean();
+}
+
+#[test]
+fn windowed_and_short_option() {
+    let test = Test::new("windowed", HELLO);
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .args(["-r", "--windowed", "--runner-path"])
+        .args([mock(), &test.game])
+        .env("MOCK_LOG", test.dir.join("log"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let log = test.log().unwrap();
+    assert!(log.contains(&"--no-fullscreen".to_string()));
+    assert!(!log.contains(&"--fullscreen".to_string()));
+}
+
+#[test]
+fn scummvm_is_found_on_the_path() {
+    let test = Test::new("path", HELLO);
+    let out = test
+        .command(&[])
+        .env("PATH", mock().parent().unwrap())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(test.log().is_some());
+    test.assert_clean();
+}
+
+#[test]
+fn a_missing_runner_is_reported() {
+    let test = Test::new("missing", HELLO);
+    let out = test
+        .command(&["--runner-path", "no such runner"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = stderr(&out);
+    assert!(stderr.contains("cannot find `no such runner`"), "{stderr}");
+    assert!(stderr.contains("--runner-path"), "{stderr}");
+    test.assert_clean();
+}
+
+#[test]
+fn a_failing_runner_gives_its_status() {
+    let test = Test::new("failing", HELLO);
+    let out = test.mocked(&[]).env("MOCK_STATUS", "7").output().unwrap();
+    assert_eq!(out.status.code(), Some(7));
+    assert!(stderr(&out).contains("failed"), "{}", stderr(&out));
+    test.assert_clean();
+}
+
+#[test]
+fn a_game_with_errors_is_not_played() {
+    let test = Test::new("errors", "room hello {");
+    let out = test.mocked(&[]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("my game.qv:1:"), "{}", stderr(&out));
+    assert!(test.log().is_none());
+    test.assert_clean();
+}
+
+#[test]
+fn other_modes_are_rejected() {
+    let test = Test::new("modes", HELLO);
+    for args in [
+        &["--check"][..],
+        &["--force"],
+        &["--output", "out"],
+        &["--output", "out", "--force"],
+    ] {
+        let out = test.mocked(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(stderr(&out).contains("cannot be used with"), "{args:?}");
+    }
+    // The runner's options are only for `--run`.
+    for option in [&["--windowed"][..], &["--runner-path", "scummvm"]] {
+        for mode in [&["--check"][..], &["--output", "out"], &[]] {
+            let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+                .args(mode)
+                .args(option)
+                .arg(&test.game)
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(2), "{mode:?} {option:?}");
+            assert!(stderr(&out).contains(option[0]) || mode.is_empty());
+        }
+    }
+    assert!(test.log().is_none());
+}
+
+/// Whichever signal stops `qvc`, it stops the runner, which here does not end
+/// by itself, and deletes the directory.
+#[cfg(unix)]
+#[test]
+fn an_interruption_stops_the_runner_and_cleans_up() {
+    std::thread::scope(|scope| {
+        for signal in ["INT", "TERM", "HUP"] {
+            scope.spawn(move || interrupt(signal));
+        }
+    });
+}
+
+#[cfg(unix)]
+fn interrupt(signal: &str) {
+    use std::time::{Duration, Instant};
+    let test = Test::new(&format!("interrupted {signal}"), HELLO);
+    let mut child = test.mocked(&[]).env("MOCK_WAIT", "1").spawn().unwrap();
+    let start = Instant::now();
+    while test.log().is_none() {
+        assert!(start.elapsed() < Duration::from_secs(20), "did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(std::fs::read_dir(&test.temporary).unwrap().count(), 1);
+    let sent = Command::new("kill")
+        .args([format!("-{signal}"), child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(130), "{signal}");
+    assert!(start.elapsed() < Duration::from_secs(40), "{signal}");
+    test.assert_clean();
+}
+
+/// Only the player's own account can read the game while it runs.
+#[cfg(unix)]
+#[test]
+fn the_temporary_directory_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let test = Test::new("private", HELLO);
+    let mut child = test.mocked(&[]).env("MOCK_WAIT", "1").spawn().unwrap();
+    let start = std::time::Instant::now();
+    while test.log().is_none() && start.elapsed().as_secs() < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let entry = std::fs::read_dir(&test.temporary).unwrap().next();
+    let mode = entry.map(|entry| entry.unwrap().metadata().unwrap().permissions().mode());
+    let sent = Command::new("kill").arg(child.id().to_string()).status();
+    assert!(sent.unwrap().success());
+    child.wait().unwrap();
+    assert_eq!(mode.map(|mode| mode & 0o777), Some(0o700));
+}

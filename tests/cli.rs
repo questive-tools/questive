@@ -53,6 +53,7 @@ fn help() {
     assert!(stdout.contains("--output <DIR>"), "{stdout}");
     assert!(stdout.contains("-c, --check"), "{stdout}");
     assert!(stdout.contains("-f, --force"), "{stdout}");
+    assert!(stdout.contains("-r, --run"), "{stdout}");
 }
 
 #[test]

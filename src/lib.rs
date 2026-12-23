@@ -18,6 +18,7 @@ pub mod lexer;
 pub mod load;
 pub mod output;
 pub mod parser;
+pub mod run;
 pub mod source;
 
 use std::fs::File;
