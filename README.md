@@ -28,6 +28,7 @@ Start with [the tutorial](https://github.com/questive-tools/questive/blob/main/d
 ```sh
 qvc hello.qv -o hello       # compile to AGI 2 game files in hello/
 qvc --check hello.qv        # report errors without writing files (or -c)
+qvc --run hello.qv          # play it in ScummVM from temporary files (or -r)
 ```
 
 `qvfmt` formats source files in place, in the style described in [the formatter's documentation](https://github.com/questive-tools/questive/blob/main/docs/qvfmt.md):
@@ -44,6 +45,16 @@ A directory is searched for `.qv` files in all its subdirectories, skipping hidd
 `qvc` refuses to replace existing game files in the output directory, comparing names without regard to case, and writes nothing in that case. Use `--force` (`-f`) to replace them. Other files in the directory, such as an interpreter's, are always kept.
 
 The output contains game data only. To play it, copy in the files of an AGI 2 interpreter, or open the directory in [ScummVM](https://www.scummvm.org/). Interpreter files are not part of Questive; see [the AGI backend](https://github.com/questive-tools/questive/blob/main/docs/agi-backend.md).
+
+### Trying a game
+
+`qvc --run` compiles a game and plays it in [ScummVM](https://www.scummvm.org/), which must be installed. It is for trying a game while you work on it. The game's files, its saves, and ScummVM's settings, log and screenshots for this run go in a new temporary directory, which is deleted when ScummVM ends. Your own ScummVM settings and saves are neither used nor changed. The caches that ScummVM shares between all games, such as for icons, are in their usual place, and are kept.
+
+- The game plays full screen. Use `--windowed` for a window.
+- `scummvm` is looked for on your `PATH`. Use `--runner-path` for another program, such as `--runner-path /Applications/ScummVM.app/Contents/MacOS/scummvm` on macOS. This must be ScummVM itself, or a wrapper that becomes it: a shell script must start it with `exec`. `qvc` waits for, and stops, only the program it started, so with any other wrapper the game's files could be deleted while ScummVM is still running.
+- `--run` cannot be combined with `--output`, `--force` or `--check`.
+- If the game does not compile, ScummVM is not started. If ScummVM fails, `qvc` exits with its status.
+- If `qvc` is interrupted, for example with Ctrl+C, it stops ScummVM, deletes the directory and exits with status 130. If it is killed outright, or the computer stops, it cannot, and a directory named `qvc-run-` and some letters is left with your temporary files.
 
 ## Building
 
