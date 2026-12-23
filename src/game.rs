@@ -187,6 +187,8 @@ pub struct Area {
     /// fragment that has one, in declaration order. Each runs only if the
     /// event still stands.
     pub on_walk_end: Vec<Vec<Stmt>>,
+    /// The bodies of its `on play_end(ego)` handlers, likewise.
+    pub on_play_end: Vec<Vec<Stmt>>,
     /// The bindings declared in the area's handlers and their blocks, in
     /// declaration order.
     pub locals: Vec<Local>,
@@ -219,6 +221,8 @@ pub struct Room {
     /// The bodies of the room's `on walk_end(ego)` handlers, as for
     /// [`Area::on_walk_end`].
     pub on_walk_end: Vec<Vec<Stmt>>,
+    /// The bodies of its `on play_end(ego)` handlers, likewise.
+    pub on_play_end: Vec<Vec<Stmt>>,
     /// The bindings declared in the room's handlers and their blocks, in
     /// declaration order. Each is initialized by a [`Stmt::Declare`].
     pub locals: Vec<Local>,
@@ -226,27 +230,29 @@ pub struct Room {
 
 impl Area {
     /// The bodies of the handlers that can run any number of times while
-    /// the player stays in a room: those of keys and of the ends of walks.
+    /// the player stays in a room: those of keys and of the ends of walks
+    /// and plays.
     pub fn repeated(&self) -> impl Iterator<Item = &[Stmt]> {
-        repeated(&self.on_key, &self.on_walk_end)
+        repeated(&self.on_key, &self.on_walk_end, &self.on_play_end)
     }
 }
 
 impl Room {
     /// As [`Area::repeated`].
     pub fn repeated(&self) -> impl Iterator<Item = &[Stmt]> {
-        repeated(&self.on_key, &self.on_walk_end)
+        repeated(&self.on_key, &self.on_walk_end, &self.on_play_end)
     }
 }
 
 fn repeated<'a>(
     on_key: &'a [KeyHandler],
     on_walk_end: &'a [Vec<Stmt>],
+    on_play_end: &'a [Vec<Stmt>],
 ) -> impl Iterator<Item = &'a [Stmt]> {
     on_key
         .iter()
         .map(|handler| handler.body.as_slice())
-        .chain(on_walk_end.iter().map(Vec::as_slice))
+        .chain(on_walk_end.iter().chain(on_play_end).map(Vec::as_slice))
 }
 
 /// A `var` or `let` binding declared in a handler or a block. It lives
@@ -507,8 +513,8 @@ pub enum Stmt {
     /// to a room, an index into [`Game::rooms`], which may be the current
     /// one, as a transition, ending the handler and everything else the
     /// player did in the same moment. Without a position, two integers,
-    /// `ego` keeps its own. Only in `on key`, `on walk_end`, `on take` and
-    /// `on drop`.
+    /// `ego` keeps its own. Only in `on key`, `on walk_end`, `on play_end`,
+    /// `on take` and `on drop`.
     MoveEgo {
         room: usize,
         position: Option<(Expr, Expr)>,
@@ -545,14 +551,33 @@ pub enum Stmt {
         /// The whole call.
         span: Span,
     },
-    /// `ego.stop()`: ends a scripted walk at once, without its event, and
-    /// discards the event of one that has just ended.
+    /// `ego.play(LOOP, TIME)`: plays a loop once, replacing any play under
+    /// way, and keeps showing it. `number`, which some view of `ego`'s has,
+    /// and `time`, at least 1, are known when the game is compiled. Never in
+    /// `on draw`.
+    Play {
+        number: Expr,
+        time: Expr,
+        /// The whole call.
+        span: Span,
+    },
+    /// `ego.release_loop()`: shows the loop for `ego`'s facing again, if
+    /// [`Stmt::Play`] has locked another, ending a play under way without its
+    /// event. Never in `on draw`.
+    ReleaseLoop { span: Span },
+    /// `ego.stop()`: ends a scripted walk and a play at once, without their
+    /// events, and discards those of any that have just ended. The loop
+    /// played stays locked.
     Stop { span: Span },
-    /// The end of a handler that has a [`Stmt::Stop`], which may have ended
-    /// the last thing a hold on `ego`'s control was waiting for: then the
-    /// hold ends here. The handlers of walks' ends leave that to the last of
-    /// them.
-    EndHandler,
+    /// The end of a handler that may have ended the last thing a hold on
+    /// `ego`'s control was waiting for: then the hold ends here. The handlers
+    /// of walks' and plays' ends leave that to the last of them.
+    EndHandler {
+        /// Whether it has a [`Stmt::Stop`], which can end a walk. Otherwise
+        /// it has a [`Stmt::ReleaseLoop`] or a [`Stmt::SetView`], which can
+        /// only end a play.
+        stops: bool,
+    },
 }
 
 /// One `if CONDITION { ... }` of an `if` chain.
@@ -656,6 +681,14 @@ pub enum Expr {
         /// The whole call.
         span: Span,
     },
+    /// `ego.has_loop(LOOP)`: a boolean, whether `ego`'s current view has loop
+    /// `number`, which is known when the game is compiled, and which some
+    /// view of `ego`'s has. The answer is never known then.
+    HasLoop {
+        number: Box<Expr>,
+        /// The whole call.
+        span: Span,
+    },
     /// A question about `ego`, such as `ego.x()`, whose answer is never
     /// known when the game is compiled.
     Ego {
@@ -704,6 +737,7 @@ impl Expr {
             | Expr::Not { span, .. }
             | Expr::Binary { span, .. }
             | Expr::IsIn { span, .. }
+            | Expr::HasLoop { span, .. }
             | Expr::Ego { span, .. } => *span,
         }
     }

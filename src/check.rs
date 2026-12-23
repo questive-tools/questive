@@ -377,8 +377,8 @@ fn not_commanded(object: &ObjectDecl, handler: &Handler, owner: Owner) -> Diagno
     if event == "key" {
         return key_in_object(handler);
     }
-    if event == "walk_end" {
-        return walk_end_in_object(handler);
+    if END_EVENTS.contains(&event) {
+        return end_in_object(handler);
     }
     if !matches!(event, "take" | "drop") {
         return Diagnostic::error(format!("unknown event `{event}`"))
@@ -420,18 +420,26 @@ fn key_in_object(handler: &Handler) -> Diagnostic {
         )
 }
 
-/// Reports an `on walk_end` handler in an object, even `ego`.
-fn walk_end_in_object(handler: &Handler) -> Diagnostic {
-    Diagnostic::error("`on walk_end` is not supported in objects")
+/// The events of scripted motion's ends, which name the object.
+const END_EVENTS: [&str; 2] = ["walk_end", "play_end"];
+
+/// Reports an `on walk_end` or `on play_end` handler in an object, even
+/// `ego`.
+fn end_in_object(handler: &Handler) -> Diagnostic {
+    let event = &handler.event.name;
+    Diagnostic::error(format!("`on {event}` is not supported in objects"))
         .with_span(handler.on.to(handler.event.span))
-        .with_note("write `on walk_end(ego)` in a room, or in an area for all its rooms")
+        .with_note(format!(
+            "write `on {event}(ego)` in a room, or in an area for all its rooms"
+        ))
 }
 
-/// Checks an `on walk_end` handler of a fragment of `owner`, such as "room
+/// Checks an `on EVENT` handler, one of [`END_EVENTS`], of a fragment of `owner`, such as "room
 /// `beach`", apart from its body, and returns whether to use it. `seen` is
 /// where the fragment already has one.
-fn walk_end_handler(
+fn end_handler(
     handler: &Handler,
+    event: &str,
     owner: &str,
     seen: &mut Option<Span>,
     world: &World,
@@ -442,14 +450,21 @@ fn walk_end_handler(
     let error = match values {
         [Expr::Name(name)] if name.name == "ego" => None,
         [other] => Some(
-            Diagnostic::error("`on walk_end` takes `ego`")
+            Diagnostic::error(format!("`on {event}` takes `ego`"))
                 .with_span(other.span())
-                .with_note("only `ego` can be given a scripted walk so far"),
+                .with_note(if event == "walk_end" {
+                    "only `ego` can be given a scripted walk so far"
+                } else {
+                    "only `ego` can play a loop so far"
+                }),
         ),
         _ => Some(
-            Diagnostic::error("`on walk_end` needs the object whose walk ends")
-                .with_span(handler.args.as_ref().map_or(handler.event.span, |a| a.span))
-                .with_note("write `on walk_end(ego)`"),
+            Diagnostic::error(format!(
+                "`on {event}` needs the object whose {} ends",
+                event.trim_end_matches("_end")
+            ))
+            .with_span(handler.args.as_ref().map_or(handler.event.span, |a| a.span))
+            .with_note(format!("write `on {event}(ego)`")),
         ),
     };
     if let Some(error) = error {
@@ -457,13 +472,14 @@ fn walk_end_handler(
         return false;
     }
     if !world.ego_drawn {
-        ego_not_drawn("`on walk_end(ego)`", span, world.names, diagnostics);
+        let what = format!("`on {event}(ego)`");
+        ego_not_drawn(&what, span, world.names, diagnostics);
         return false;
     }
     if let Some(first) = *seen {
         diagnostics.push(
             Diagnostic::error(format!(
-                "{owner} has more than one `on walk_end(ego)` handler"
+                "{owner} has more than one `on {event}(ego)` handler"
             ))
             .with_span(span)
             .with_note_at(first, "first handler is here")
@@ -483,7 +499,7 @@ fn no_args(handler: &Handler, diagnostics: &mut Vec<Diagnostic>) {
         diagnostics.push(
             Diagnostic::error(format!("`on {}` takes no arguments", handler.event.name))
                 .with_span(args.span)
-                .with_note("only `on key` and `on walk_end` take an argument"),
+                .with_note("only `on key`, `on walk_end` and `on play_end` take an argument"),
         );
     }
 }
@@ -778,12 +794,12 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
             let mut on_enter = Handlers::default();
             let mut on_exit = Handlers::default();
             let mut on_key = KeyHandlers::default();
-            let mut on_walk_end = Vec::new();
+            let mut on_end: [Vec<Vec<Stmt>>; 2] = Default::default();
             let owner = format!("area `{}`", decl.name.name);
             for fragment in &area.fragments {
                 let mut handlers: [Option<Span>; 2] = Default::default();
                 let mut keys = HashMap::new();
-                let mut walk_end = None;
+                let mut ends_seen = [None; 2];
                 for handler in &fragment.handlers {
                     let handler_span = handler.on.to(handler.event.span);
                     let event = handler.event.name.as_str();
@@ -803,19 +819,12 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                         );
                         continue;
                     }
-                    if event == "walk_end" {
-                        if walk_end_handler(
-                            handler,
-                            &owner,
-                            &mut walk_end,
-                            &world,
-                            &mut diagnostics,
-                        ) {
-                            let world = World {
-                                event: "walk_end",
-                                ..world
-                            };
-                            on_walk_end.push(handler_body(
+                    if let Some(end) = END_EVENTS.iter().position(|&end| end == event) {
+                        let event = END_EVENTS[end];
+                        let seen = &mut ends_seen[end];
+                        if end_handler(handler, event, &owner, seen, &world, &mut diagnostics) {
+                            let world = World { event, ..world };
+                            on_end[end].push(handler_body(
                                 handler,
                                 &mut scope,
                                 &world,
@@ -843,8 +852,8 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                                 Diagnostic::error(format!("unknown event `{event}`"))
                                     .with_span(handler.event.span)
                                     .with_note(
-                                        "areas have `on enter`, `on exit`, `on key` and `on walk_end` \
-                                         handlers",
+                                        "areas have `on enter`, `on exit`, `on key`, `on walk_end` and \
+                                         `on play_end` handlers",
                                     ),
                             );
                             continue;
@@ -871,6 +880,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                     [&mut on_enter, &mut on_exit][slot].0.push(body);
                 }
             }
+            let [on_walk_end, on_play_end] = on_end;
             Area {
                 name: decl.name.name.clone(),
                 span: decl.name.span,
@@ -880,6 +890,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                 on_exit: on_exit.into_stmts(),
                 on_key: on_key.into_handlers(),
                 on_walk_end,
+                on_play_end,
                 locals: scope.locals(),
             }
         })
@@ -959,12 +970,12 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
             let mut on_enter = Handlers::default();
             let mut on_draw = Handlers::default();
             let mut on_key = KeyHandlers::default();
-            let mut on_walk_end = Vec::new();
+            let mut on_end: [Vec<Vec<Stmt>>; 2] = Default::default();
             let owner = format!("room `{}`", room.name.name);
             for fragment in &merged.fragments {
                 let mut handlers: [Option<Span>; 2] = Default::default();
                 let mut keys = HashMap::new();
-                let mut walk_end = None;
+                let mut ends_seen = [None; 2];
                 for handler in &fragment.handlers {
                     let handler_span = handler.on.to(handler.event.span);
                     let event = handler.event.name.as_str();
@@ -984,19 +995,12 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                         );
                         continue;
                     }
-                    if event == "walk_end" {
-                        if walk_end_handler(
-                            handler,
-                            &owner,
-                            &mut walk_end,
-                            &world,
-                            &mut diagnostics,
-                        ) {
-                            let world = World {
-                                event: "walk_end",
-                                ..world
-                            };
-                            on_walk_end.push(handler_body(
+                    if let Some(end) = END_EVENTS.iter().position(|&end| end == event) {
+                        let event = END_EVENTS[end];
+                        let seen = &mut ends_seen[end];
+                        if end_handler(handler, event, &owner, seen, &world, &mut diagnostics) {
+                            let world = World { event, ..world };
+                            on_end[end].push(handler_body(
                                 handler,
                                 &mut scope,
                                 &world,
@@ -1014,8 +1018,8 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                                 Diagnostic::error(format!("unknown event `{event}`"))
                                     .with_span(handler.event.span)
                                     .with_note(
-                                        "rooms have `on enter`, `on draw`, `on key` and `on walk_end` \
-                                         handlers",
+                                        "rooms have `on enter`, `on draw`, `on key`, `on walk_end` and \
+                                         `on play_end` handlers",
                                     ),
                             );
                             continue;
@@ -1044,6 +1048,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                 }
             }
             let locals = scope.locals();
+            let [on_walk_end, on_play_end] = on_end;
             Room {
                 name: room.name.name.clone(),
                 span: room.name.span,
@@ -1055,6 +1060,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                 on_enter: on_enter.into_stmts(),
                 on_key: on_key.into_handlers(),
                 on_walk_end,
+                on_play_end,
                 locals,
             }
         })
@@ -1103,8 +1109,8 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                     diagnostics.push(key_in_object(handler));
                     continue;
                 }
-                if event == "walk_end" {
-                    diagnostics.push(walk_end_in_object(handler));
+                if END_EVENTS.contains(&event) {
+                    diagnostics.push(end_in_object(handler));
                     continue;
                 }
                 no_args(handler, &mut diagnostics);
@@ -2331,7 +2337,7 @@ fn block<'a>(
 }
 
 /// Checks the body of a handler, and marks its end if it may stop a scripted
-/// walk.
+/// walk or a play.
 fn handler_body<'a>(
     handler: &'a Handler,
     scope: &mut Scope<'a>,
@@ -2339,22 +2345,27 @@ fn handler_body<'a>(
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<Stmt> {
     let mut body = block(&handler.body, scope, world, diagnostics).0;
-    if stops(&body) {
-        body.push(Stmt::EndHandler);
+    let stops = contain(&body, &|stmt| matches!(stmt, Stmt::Stop { .. }));
+    let releases = |stmt: &Stmt| matches!(stmt, Stmt::ReleaseLoop { .. } | Stmt::SetView { .. });
+    // `on draw` runs before anything can be under way.
+    if !world.drawing && (stops || contain(&body, &releases)) {
+        body.push(Stmt::EndHandler { stops });
     }
     body
 }
 
-/// Whether `stmts` contain an `ego.stop()`.
-fn stops(stmts: &[Stmt]) -> bool {
+/// Whether `wanted` is true of any of `stmts`, or of any in their blocks.
+fn contain(stmts: &[Stmt], wanted: &dyn Fn(&Stmt) -> bool) -> bool {
     stmts.iter().any(|stmt| match stmt {
-        Stmt::Stop { .. } => true,
         Stmt::If {
             branches,
             otherwise,
-        } => branches.iter().any(|branch| stops(&branch.body)) || stops(otherwise),
-        Stmt::Block { body } | Stmt::SuspendControl { body, .. } => stops(body),
-        _ => false,
+        } => {
+            branches.iter().any(|branch| contain(&branch.body, wanted))
+                || contain(otherwise, wanted)
+        }
+        Stmt::Block { body } | Stmt::SuspendControl { body, .. } => contain(body, wanted),
+        _ => wanted(stmt),
     })
 }
 
@@ -2557,7 +2568,8 @@ fn call_statement(
 /// The methods, for notes about a method that cannot be found.
 const METHODS_NOTE: &str = "the methods are `show`, on unmanaged objects, `move_to`, `remove`, \
                             `is_in` and `is_nowhere`, on managed objects, and `ego.has`, \
-                            `ego.move_to`, `ego.set_view`, `ego.walk`, `ego.stop`, \
+                            `ego.move_to`, `ego.set_view`, `ego.walk`, `ego.play`, \
+                            `ego.release_loop`, `ego.stop`, `ego.has_loop`, \
                             `ego.walk_blocked`, `ego.has_control`, `ego.is_facing`, `ego.x` \
                             and `ego.y`";
 
@@ -2814,7 +2826,10 @@ fn ego_move_statement(
     world: &World,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Stmt> {
-    if !matches!(world.event, "key" | "walk_end" | "take" | "drop") {
+    if !matches!(
+        world.event,
+        "key" | "walk_end" | "play_end" | "take" | "drop"
+    ) {
         diagnostics.push(
             Diagnostic::error(format!(
                 "`ego.move_to` cannot be used in `on {}`",
@@ -2826,7 +2841,8 @@ fn ego_move_statement(
                  `ego` to a room",
             )
             .with_note(
-                "`ego.move_to` can be used in `on key`, `on walk_end`, `on take` and `on drop`",
+                "`ego.move_to` can be used in `on key`, `on walk_end`, `on play_end`, `on take` \
+                 and `on drop`",
             ),
         );
         return None;
@@ -2886,6 +2902,8 @@ fn ego_not_drawn(what: &str, span: Span, names: &Names, diagnostics: &mut Vec<Di
     }
 }
 
+const LOOP_NOTE: &str = "a loop of a view is named by its number, counting from 0";
+
 const DIRECTIONS_NOTE: &str = "the directions are `north`, `south`, `east` and `west`";
 
 /// The direction `argument` of `method` names. Only direction names are
@@ -2910,8 +2928,9 @@ fn direction_argument(
 }
 
 /// Checks `ego.walk(DIRECTION, DISTANCE)`, `ego.walk(DIRECTION, DISTANCE,
-/// STEP)` or `ego.stop()`.
-fn walk_statement(
+/// STEP)`, `ego.play(LOOP)`, `ego.play(LOOP, TIME)`, `ego.release_loop()` or
+/// `ego.stop()`.
+fn motion_statement(
     call: &MethodCall,
     scope: &Scope,
     world: &World,
@@ -2926,9 +2945,40 @@ fn walk_statement(
         );
         return None;
     }
+    // What a last argument that is left out is.
+    let one = || {
+        Some(game::Expr::Int {
+            digits: "1".to_string(),
+            span: call.span,
+        })
+    };
     let stmt = if method == "stop" {
-        argument_count(call, &[0], "it ends `ego`'s scripted walk", diagnostics)
-            .then_some(Stmt::Stop { span: call.span })
+        let what = "it ends `ego`'s scripted walk and play";
+        argument_count(call, &[0], what, diagnostics).then_some(Stmt::Stop { span: call.span })
+    } else if method == "release_loop" {
+        let what = "it shows the loop for the way `ego` faces again";
+        argument_count(call, &[0], what, diagnostics)
+            .then_some(Stmt::ReleaseLoop { span: call.span })
+    } else if method == "play" {
+        let what = "the number of the loop, and optionally how long to show each cel";
+        if !argument_count(call, &[1, 2], what, diagnostics) {
+            return None;
+        }
+        let number = scope.expect(&call.args[0], Type::Int, LOOP_NOTE, diagnostics);
+        let time = match call.args.get(1) {
+            Some(time) => scope.expect(
+                time,
+                Type::Int,
+                "the time is how long each cel is shown",
+                diagnostics,
+            ),
+            None => one(),
+        };
+        number.zip(time).map(|(number, time)| Stmt::Play {
+            number,
+            time,
+            span: call.span,
+        })
     } else {
         let what = "the direction, the distance in pixels, and optionally how many pixels to \
                     move at a time";
@@ -2949,10 +2999,7 @@ fn walk_statement(
                 "the step is how many pixels `ego` moves at a time",
                 diagnostics,
             ),
-            None => Some(game::Expr::Int {
-                digits: "1".to_string(),
-                span: call.span,
-            }),
+            None => one(),
         };
         direction
             .zip(distance)
@@ -3038,6 +3085,35 @@ fn ego_query(
     }
     Some(game::Expr::Ego {
         query,
+        span: call.span,
+    })
+}
+
+/// Checks `ego.has_loop(LOOP)`.
+fn loop_query(
+    call: &MethodCall,
+    scope: &Scope,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<game::Expr> {
+    if call.receiver.name != "ego" {
+        diagnostics.push(
+            Diagnostic::error("`has_loop` can only be called on `ego`")
+                .with_span(call.receiver.span)
+                .with_note("other objects do not have it yet"),
+        );
+        return None;
+    }
+    if !argument_count(call, &[1], LOOP_NOTE, diagnostics) {
+        return None;
+    }
+    let number = scope.expect(&call.args[0], Type::Int, LOOP_NOTE, diagnostics)?;
+    let objects = scope.objects();
+    if !objects.ego_drawn {
+        ego_not_drawn("`ego.has_loop`", call.span, &objects.names, diagnostics);
+        return None;
+    }
+    Some(game::Expr::HasLoop {
+        number: Box::new(number),
         span: call.span,
     })
 }
@@ -3155,7 +3231,7 @@ fn query(
             );
             (object, ok.then_some(Location::Nowhere))
         }
-        "show" | "move_to" | "remove" | "set_view" | "walk" | "stop" => {
+        "show" | "move_to" | "remove" | "set_view" | "walk" | "play" | "release_loop" | "stop" => {
             diagnostics.push(
                 Diagnostic::error(format!(
                     "`{method}` returns nothing, so it cannot be used as a value"
@@ -3252,9 +3328,11 @@ fn method_statement(
         }
         "move_to" | "remove" => return move_statement(call, scope, diagnostics),
         "set_view" => return set_view_statement(call, world, diagnostics),
-        "walk" | "stop" => return walk_statement(call, scope, world, diagnostics),
-        "is_in" | "is_nowhere" | "has" | "has_control" | "is_facing" | "walk_blocked" | "x"
-        | "y" => {
+        "walk" | "play" | "release_loop" | "stop" => {
+            return motion_statement(call, scope, world, diagnostics);
+        }
+        "is_in" | "is_nowhere" | "has" | "has_control" | "is_facing" | "walk_blocked"
+        | "has_loop" | "x" | "y" => {
             diagnostics.push(
                 Diagnostic::error(format!(
                     "`{method}` returns a value, so it cannot be a statement"
@@ -3269,6 +3347,7 @@ fn method_statement(
                             "has_control" => "ego.has_control()",
                             "walk_blocked" => "ego.walk_blocked()",
                             "is_facing" => "ego.is_facing(west)",
+                            "has_loop" => "ego.has_loop(4)",
                             _ => "shell.is_in(beach)",
                         }
                     ),
@@ -4913,6 +4992,7 @@ mod tests {
                     expr(lhs, out);
                     expr(rhs, out);
                 }
+                Expr::HasLoop { number, .. } => expr(number, out),
                 Expr::Int { .. } | Expr::Bool { .. } | Expr::IsIn { .. } | Expr::Ego { .. } => {}
             }
         }
@@ -4947,7 +5027,9 @@ mod tests {
                     | Stmt::MoveEgo { .. }
                     | Stmt::Walk { .. }
                     | Stmt::Stop { .. }
-                    | Stmt::EndHandler
+                    | Stmt::Play { .. }
+                    | Stmt::ReleaseLoop { .. }
+                    | Stmt::EndHandler { .. }
                     | Stmt::SetView { .. } => {}
                 }
             }
@@ -5269,7 +5351,9 @@ mod tests {
             [error(
                 "unknown event `leave`",
                 "leave",
-                &["areas have `on enter`, `on exit`, `on key` and `on walk_end` handlers"]
+                &[
+                    "areas have `on enter`, `on exit`, `on key`, `on walk_end` and `on play_end` handlers"
+                ]
             )]
         );
         assert_eq!(
@@ -6367,7 +6451,7 @@ mod tests {
                 ..
             },
             Stmt::If { branches, .. },
-            Stmt::EndHandler,
+            Stmt::EndHandler { stops: true },
         ] = &first[..]
         else {
             panic!("unexpected statements: {first:?}");
@@ -6423,7 +6507,7 @@ mod tests {
                 "ego.stop(1);",
                 "`stop` takes 0 arguments but 1 was given",
                 "ego.stop(1)",
-                "it ends `ego`'s scripted walk",
+                "it ends `ego`'s scripted walk and play",
             ),
             (
                 "enter",
@@ -6498,12 +6582,176 @@ mod tests {
     }
 
     #[test]
+    fn plays() {
+        use crate::game::Expr;
+        let text = drawn(
+            "play_end(ego)",
+            "ego.play(4); ego.play(2 + 3, 2); if ego.has_loop(5) { ego.release_loop(); }",
+        ) + "room t { on play_end(ego) { ego.move_to(r); } on walk_end(ego) { ego.stop(); } }";
+        let game = check_text(&text).unwrap();
+        let room = game.rooms.iter().find(|room| room.name == "t").unwrap();
+        let [first, second] = &room.on_play_end[..] else {
+            panic!("unexpected handlers: {:?}", room.on_play_end);
+        };
+        // The end of the first is marked, as it may end a play.
+        let [
+            Stmt::Play {
+                time: Expr::Int { digits, .. },
+                ..
+            },
+            Stmt::Play {
+                number: Expr::Binary { .. },
+                ..
+            },
+            Stmt::If { branches, .. },
+            Stmt::EndHandler { stops: false },
+        ] = &first[..]
+        else {
+            panic!("unexpected statements: {first:?}");
+        };
+        assert_eq!(digits, "1");
+        assert!(matches!(branches[0].condition, Expr::HasLoop { .. }));
+        assert!(matches!(branches[0].body[..], [Stmt::ReleaseLoop { .. }]));
+        assert!(matches!(second[..], [Stmt::MoveEgo { .. }]));
+        assert_eq!(room.on_walk_end.len(), 1);
+    }
+
+    #[test]
+    fn play_errors() {
+        let set_up = "`on draw` runs before `ego` is set up for the room; use `on enter` instead";
+        let loops = "a loop of a view is named by its number, counting from 0";
+        for (event, body, message, at, note) in [
+            (
+                "enter",
+                "ego.play();",
+                "`play` takes 1 or 2 arguments but 0 were given",
+                "ego.play()",
+                "the number of the loop, and optionally how long to show each cel",
+            ),
+            (
+                "enter",
+                "ego.play(true);",
+                "expected an integer, found a boolean",
+                "true",
+                loops,
+            ),
+            (
+                "enter",
+                "ego.play(1, true);",
+                "expected an integer, found a boolean",
+                "true",
+                "the time is how long each cel is shown",
+            ),
+            (
+                "enter",
+                "ego.release_loop(1);",
+                "`release_loop` takes 0 arguments but 1 was given",
+                "ego.release_loop(1)",
+                "it shows the loop for the way `ego` faces again",
+            ),
+            (
+                "enter",
+                "crab.play(1);",
+                "`play` can only be called on `ego`",
+                "crab",
+                "other objects do not have it yet",
+            ),
+            (
+                "enter",
+                "if crab.has_loop(1) {}",
+                "`has_loop` can only be called on `ego`",
+                "crab",
+                "other objects do not have it yet",
+            ),
+            (
+                "enter",
+                "if ego.has_loop() {}",
+                "`has_loop` takes 1 argument but 0 were given",
+                "ego.has_loop()",
+                loops,
+            ),
+            (
+                "enter",
+                "if ego.has_loop(false) {}",
+                "expected an integer, found a boolean",
+                "false",
+                loops,
+            ),
+            (
+                "draw",
+                "ego.play(1);",
+                "`ego.play` cannot be used in `on draw`",
+                "ego.play(1)",
+                set_up,
+            ),
+            (
+                "draw",
+                "ego.release_loop();",
+                "`ego.release_loop` cannot be used in `on draw`",
+                "ego.release_loop()",
+                set_up,
+            ),
+            (
+                "enter",
+                "if ego.play(1) {}",
+                "`play` returns nothing, so it cannot be used as a value",
+                "play",
+                "it is a statement, such as `ego.play(...);`",
+            ),
+            (
+                "enter",
+                "ego.has_loop(1);",
+                "`has_loop` returns a value, so it cannot be a statement",
+                "has_loop",
+                "use it in a condition, such as `if ego.has_loop(4) { ... }`",
+            ),
+            (
+                "play_end",
+                "",
+                "`on play_end` needs the object whose play ends",
+                "play_end",
+                "write `on play_end(ego)`",
+            ),
+            (
+                "play_end(crab)",
+                "",
+                "`on play_end` takes `ego`",
+                "crab",
+                "only `ego` can play a loop so far",
+            ),
+            (
+                "play_end(ego) {} on play_end(ego)",
+                "",
+                "room `t` has more than one `on play_end(ego)` handler",
+                "on play_end",
+                "first handler is here",
+            ),
+        ] {
+            let text = drawn(event, body);
+            let found = explain(&text);
+            assert_eq!(found.len(), 1, "{event} {body}: {found:?}");
+            let (found_message, found_at, notes) = &found[0];
+            assert_eq!((found_message.as_str(), *found_at), (message, at), "{body}");
+            assert_eq!(notes[0], note, "{body}");
+        }
+        // Not in an object's own declaration.
+        let text = format!("{PLACES} managed object cup {{ on play_end(ego) {{}} }}");
+        assert_eq!(
+            explain(&text)[0].0,
+            "`on play_end` is not supported in objects"
+        );
+    }
+
+    #[test]
     fn ego_must_be_drawn_to_be_controlled() {
         for (body, what) in [
             ("with ego.suspend_control {}", "`with ego.suspend_control`"),
             ("if ego.has_control() {}", "`ego.has_control`"),
             ("if ego.walk_blocked() {}", "`ego.walk_blocked`"),
             ("ego.walk(west, 4);", "`ego.walk`"),
+            ("ego.play(1);", "`ego.play`"),
+            ("ego.release_loop();", "`ego.release_loop`"),
+            ("if ego.has_loop(1) {}", "`ego.has_loop`"),
             ("ego.stop();", "`ego.stop`"),
             ("if ego.is_facing(west) {}", "`ego.is_facing`"),
             ("var $x = ego.x();", "`ego.x`"),
@@ -6659,8 +6907,8 @@ mod tests {
                         "`on draw`, `on enter` and `on exit` run as rooms change, so they \
                          cannot move `ego` to a room"
                             .to_string(),
-                        "`ego.move_to` can be used in `on key`, `on walk_end`, `on take` and \
-                         `on drop`"
+                        "`ego.move_to` can be used in `on key`, `on walk_end`, `on play_end`, \
+                         `on take` and `on drop`"
                             .to_string()
                     ]
                 )],
@@ -7614,7 +7862,7 @@ mod tests {
             [error(
                 "`on enter` takes no arguments",
                 "(F6)",
-                &["only `on key` and `on walk_end` take an argument"]
+                &["only `on key`, `on walk_end` and `on play_end` take an argument"]
             )]
         );
         assert_eq!(
@@ -7653,7 +7901,9 @@ mod tests {
             [error(
                 "unknown event `look`",
                 "look",
-                &["rooms have `on enter`, `on draw`, `on key` and `on walk_end` handlers"]
+                &[
+                    "rooms have `on enter`, `on draw`, `on key`, `on walk_end` and `on play_end` handlers"
+                ]
             )]
         );
         assert_eq!(
@@ -7661,7 +7911,9 @@ mod tests {
             [error(
                 "unknown event `look`",
                 "look",
-                &["areas have `on enter`, `on exit`, `on key` and `on walk_end` handlers"]
+                &[
+                    "areas have `on enter`, `on exit`, `on key`, `on walk_end` and `on play_end` handlers"
+                ]
             )]
         );
     }

@@ -218,7 +218,7 @@ assignv(v204, v202);
 assignv(v205, v6);
 ```
 
-`ego` is still when the player has stopped it, and when it walks into something without moving, such as a block line or an edge without an exit: its direction is unchanged, but so is its position. Space Quest II's logic 0 makes the same tests. Comparing the direction too means `ego` starts walking again at once: in the cycle a key is pressed, its direction changes before it has moved. While still, `ego` shows cel 0 of the loop for the direction it last faced. Using cel 0 of each loop as the standing pose is a convention of Questive's AGI backend, not part of the AGI view format, which gives no cel a special meaning; Sierra's games choose their own poses in their logic. A view for `ego` should draw it standing in cel 0 of each loop. Choosing other standing poses, or idle animations, is left for later. This runs after the room's logic because `set.cel` needs `ego`'s view, which `new.room` removes and the room's logic sets again.
+`ego` is still when the player has stopped it, and when it walks into something without moving, such as a block line or an edge without an exit: its direction is unchanged, but so is its position. Space Quest II's logic 0 makes the same tests. Comparing the direction too means `ego` starts walking again at once: in the cycle a key is pressed, its direction changes before it has moved. While still, `ego` shows cel 0 of the loop for the direction it last faced. Using cel 0 of each loop as the standing pose is a convention of Questive's AGI backend, not part of the AGI view format, which gives no cel a special meaning; Sierra's games choose their own poses in their logic. A view for `ego` should draw it standing in cel 0 of each loop. Choosing other standing poses, or idle animations, is left for later. This runs after the room's logic because `set.cel` needs `ego`'s view, which `new.room` removes and the room's logic sets again. In a game that plays loops, `ego`'s cels are left alone while a loop is locked (see [Playing a loop once](#playing-a-loop-once)).
 
 ### Views with five or more loops
 
@@ -267,8 +267,8 @@ if (!isset(f202)) {                // ego is walking (see above)
         set.cel(o0, 0);
     }
 }
-if (isset(f204)) {                 // only if ego.set_view gives such
-    reset(f204);                   // a view (see below)
+if (isset(f204)) {                 // only if ego.set_view gives such a
+    reset(f204);                   // view (see below), or loops are played
     set.cel(o0, 0);
 }
 assignv(v203, v201);               // remember for the next cycle
@@ -278,7 +278,7 @@ assignv(v205, v6);
 
 - The interpreter also turns `ego` between the logics and the advance, and keeps its cel if the new loop has it. If the new loop is shorter, that can be its last cel, and the interpreter would advance to cel 0. `qvc` knows how many cels each loop has, so only a view of two or more loops whose lengths differ, among its first four, gets those two tests, and `ego.set_view` with such a view sets flag 204 after `set.view`, to start the walk again at the end of the cycle.
 - If `ego` can also have views that differ in this, the tests are inside `if (equaln(v206, VIEW))` for each view with `walk_from = 1`.
-- It is the last thing logic 0 does. A command's handler, which runs before it, may change `ego`'s view, and drawing or erasing an object in one redraws `ego` with the cel it has, which must not be cel 0 yet. It therefore comes just before the lines that remember `ego`'s position and direction, whose variables it uses until then, so it needs no variables of its own. Flag 204 is reserved only in a game where `ego.set_view` gives a view with `walk_from = 1`. There, every `ego.set_view`, in `on draw` too, resets it before anything else, so that a restart one view asked for is never applied to another given before the cycle ends.
+- It is the last thing logic 0 does. A command's handler, which runs before it, may change `ego`'s view, and drawing or erasing an object in one redraws `ego` with the cel it has, which must not be cel 0 yet. It therefore comes just before the lines that remember `ego`'s position and direction, whose variables it uses until then, so it needs no variables of its own. Flag 204 is reserved only in a game where `ego.set_view` gives a view with `walk_from = 1`, or which plays loops and whose `ego` has such a view (see [Playing a loop once](#playing-a-loop-once)). There, every `ego.set_view`, in `on draw` too, resets it before anything else, so that a restart one view asked for is never applied to another given before the cycle ends.
 - A game in which `ego` has no such view has none of this code, and compiles to the same bytes as before.
 - `set.view` itself shows cel 0 if the new loop does not have `ego`'s cel, and drawing or erasing an object, or `show.pic`, can put that on the screen before the interpreter advances it, for as long as a message is open. So if `ego` is walking and shows cel 0 after `ego.set_view`, or on entering a room whose `on draw` chose the view, cel 1 is shown at once, if the loop has it, and flag 204 is set, so that the walk starts at cel 1:
 
@@ -366,7 +366,7 @@ if (isset(f205)) {
 }
 ```
 
-- The second test matters only when a hold outlasts its block, which needs a scripted walk (see [Scripted walks](#scripted-walks)). Then a restore cannot let an arrow key move `ego`.
+- The second test matters only when a hold outlasts its block, which needs a scripted walk or a play (see [Scripted walks](#scripted-walks) and [Playing a loop once](#playing-a-loop-once)). Then a restore cannot let an arrow key move `ego`.
 - A block can end in a room change: `ego.move_to` in it runs `new.room`, and its last two instructions never run. So the hold is cleared in the new room, and before the second test, which would otherwise take control from the player for good.
 - The `on exit` handlers such a move runs may have blocks of their own, which must not end the outer hold. In a room's logic `qvc` knows this, and generates only their statements. For a move in an object's `on take` or `on drop`, which reaches the room's logic through `v209`, it does not, so there the block records first whether `f205` was set, and ends the hold only if it was not.
 
@@ -374,7 +374,7 @@ if (isset(f205)) {
 
 `ego.is_facing(DIRECTION)` tests `v210`, which holds 1, 3, 5 or 7 for `north`, `east`, `south` or `west`, as `v6` does. It is set to 3 when a game starts, as loop 0 faces right, and in a game that asks, logic 0 updates it from `v6` just before the room's logic, after the code above: 1 and 5 as they are, 2 to 4 as 3, and 6 to 8 as 7, as the interpreter chooses among four loops.
 
-`f205` is reserved only in a game that uses `with ego.suspend_control` or `ego.has_control()`, and `v210` only in one that uses `ego.is_facing`.
+`f205` is reserved only in a game that uses `with ego.suspend_control` or `ego.has_control()`, and `v210` only in one that uses `ego.is_facing` or plays loops.
 
 **Checked** on interpreter 2.936 in DOSBox-X and on ScummVM 2026.1.0, with a game that shows these values: a block stopped a walking `ego` and `ego` stayed where it was until steered again, also when an arrow key was held down from before the block; `has_control()` was false in a block and true after it, in a shortcut and in `on take`, and after a move to another room from a block; the player could then steer `ego`; `is_facing` followed walks in the four directions and one diagonal; the positions in `on draw` were right after a move with a position and after walking through an exit; and another object went on cycling. Saving, restoring and restarting were checked only in the compiler's tests.
 
@@ -427,7 +427,7 @@ if (isset(f205) && !isset(f206) && !isset(f207)) {
 
 This follows each `with` block, each handler that has an `ego.stop()`, and the `on walk_end` handlers, but is not in those handlers themselves, nor in an `on exit` that runs because a block moved `ego`. A block in any other handler records first whether `f205` was set, in a flag of its own, and if so it has joined a hold that is not its to end: if it stops the walk, the hold lasts until its handler ends. A block stops `ego` only if no walk is under way. `ego.has_control()` is `!isset(f205) && !isset(f206)`, and `ego.walk_blocked()` is `isset(f208)`.
 
-`v211` to `v217` and `f206` to `f209` are reserved, and all of this code generated, only in a game that uses `ego.walk`, `ego.stop`, `ego.walk_blocked` or `on walk_end`.
+`v211` to `v217` and `f206` to `f209` are reserved, and all of this code generated, only in a game that uses `ego.walk`, `ego.walk_blocked` or `on walk_end`. In any other, `ego.stop()` has no walk to end, and generates nothing for one.
 
 **Checked** on interpreter 2.936 in DOSBox-X and on ScummVM 2026.1.0, with [a test game](research/agi-scripted-motion/README.md#scripted-walks) that both showed the same results for:
 
@@ -437,6 +437,96 @@ This follows each `with` block, each handler that has an `ego.stop()`, and the `
 - a walk saved half way, and restored after a restart, which went on to the same place.
 
 Another object went on cycling. In a second game, not part of the repository, `set_view` moved `ego` back from about x 130 to 120 during a walk to 150, by giving it a view 40 pixels wide: with its old view given back at once it still reached 150, and with the wide view it was blocked at 120. A walk against another object is checked only in the compiler's tests, with a simulated interpreter.
+
+### Playing a loop once
+
+`ego.play(LOOP, TIME)` (see [Scripted reactions](DESIGN.md#scripted-reactions)) uses the interpreter's `end.of.loop` (see `src/agi/play.rs`). For loop 4, with each cel shown for 3 cycles:
+
+```text
+if (!isset(f210)) {
+    current.loop(o0, v218);        // the loop shown before
+}
+set(f210);                         // the loop is locked
+set(f211);                         // a play is under way
+reset(f212);                       // no play has ended
+reset(f204);                       // only if the game uses it
+reset(f214);                       // only in a game with slow plays:
+assignn(v219, 1);                  // one cycle, for now
+cycle.time(o0, v219);
+assignn(v219, 3);                  // only for a TIME above 1
+set(f214);
+fix.loop(o0);
+set.loop(o0, 4);
+set.cel(o0, 0);
+end.of.loop(o0, f213);
+```
+
+- `end.of.loop` keeps cel 0 at the first advance, or it would never be drawn. With a cycle time of 3 from the start, cel 0 would be kept for that advance and then for 3 cycles more. So a play starts with a time of 1, and if `f214` is set, logic 0 resets it in the next cycle and runs `cycle.time(o0, v219)`. Then every cel but the last is shown for exactly `TIME` cycles. `end.of.loop` comes last because `set.cel` would make it advance at once.
+- If some view `ego` can have lacks the loop, a flag is first worked out from `v206`, and if it is not set the game prints `Questive runtime error: ego's view has no loop 4.` and quits. `ego.has_loop(LOOP)` is the same test, and is true at once if every view has the loop. Using `v206` instead of `number.of.loops` makes it right in `on draw` too, before `ego` has its view. A loop no view has is a compilation error, even in code that never runs.
+
+The interpreter sets `f213` when it shows the last cel. It then stops cycling `ego` and, in that cycle, does not move it. In the next one, before the room's logic, logic 0 finds `f211` and `f213` set, resets `f211` and sets `f212`. If `ego` was walking, it also sets `v205` to 255, which is no direction: `ego` has not moved, but is not standing, and a loop released in this cycle must go on walking.
+
+If `f212` is set, each room's logic runs the `on play_end` handlers just as it runs those of `on walk_end`, and after them.
+
+**While `f210` is set,** logic 0 works out whether `ego` is still, and remembers its position and direction, as always. But it neither stops nor starts its cels, nor sets its cel, nor chooses its loop: each of those blocks also tests `f210`. The end of a walk runs `release.loop` only if `f210` is not set.
+
+**`ego.stop()`** resets `f212` and, if `f211` is set, resets that too and runs `stop.cycling(o0)`. A cel that never advances never sets `f213`.
+
+**`ego.release_loop()`** does this, and so does `ego.set_view` outside `on draw`, before anything else:
+
+```text
+if (isset(f210)) {
+    reset(f210);
+    reset(f211);
+    reset(f214);                   // only in a game with slow plays
+    assignn(v219, 1);
+    cycle.time(o0, v219);
+    normal.cycle(o0);
+    number.of.loops(o0, v202);     // v204 in a command's handler
+    assignn(v201, 0);              // v203 there
+    if (greatern(v202, 1) && equaln(v210, 7)) {
+        assignn(v201, 1);
+    }
+    if (greatern(v202, 3) && equaln(v210, 5)) {
+        assignn(v201, 2);
+    }
+    if (greatern(v202, 3) && equaln(v210, 1)) {
+        assignn(v201, 3);
+    }
+    if (greatern(v202, 1) && !greatern(v202, 3) && !equaln(v210, 3) && !equaln(v210, 7)) {
+        assignv(v201, v218);
+    }
+    set.loop.v(o0, v201);
+    set.cel(o0, 0);
+    if (!isset(f206)) {            // no scripted walk is under way
+        release.loop(o0);
+    }
+    if (isset(f202)) {             // ego is standing
+        stop.cycling(o0);
+    }
+    if (equaln(v6, 0)) {
+        stop.cycling(o0);
+    }
+}
+```
+
+- For a view with `walk_from = 1`, it also shows cel 1 at once if `ego` is walking, as `ego.set_view` does (see [Keeping the standing cel out of the walk](#keeping-the-standing-cel-out-of-the-walk)).
+- The time between cels is set back to 1 only here and by the next play. After a play has finished or been stopped, no cel advances until one of the two.
+- A command's handler runs after logic 0 has found whether `ego` is still, so in a game that plays loops, logic 0 remembers `ego`'s position and direction last, after the commands, which may use those variables.
+
+A hold ends only when `f211` and `f212` are not set either, and first releases the loop, before `player.control()`. In a game that plays loops, the test also follows each handler that has an `ego.release_loop()` or an `ego.set_view`, which can end a play. Leaving a room releases the loop after the areas' `on exit` handlers have run, because the interpreter keeps the loop's number from room to room, and logic 0 resets `f212` in the new room.
+
+`v218`, `f210` to `f213`, and the facing, `v210`, are reserved, and all of this code generated, only in a game that uses `ego.play` or `on play_end`. `v219` and `f214` are reserved only if some `TIME` is not written as 1. `ego.release_loop()` alone generates nothing, as no loop can be locked. Games without plays compile to the same bytes as before.
+
+**Checked** on interpreter 2.936 in DOSBox-X and on ScummVM 2026.1.0, with [a test game](research/agi-scripted-motion/README.md#one-shot-animations) that both showed the same results for:
+
+- the length of a play, timed by a walk of one pixel a cycle beside it: 3, 6 and 21 cycles for four cels with a `TIME` of 1, 2 and 7, and 1 and 5 cycles for one cel with a `TIME` of 1 and 5;
+- plays that end before, after and in the same cycle as a walk under one hold, and plays chained by `on play_end`: the last cel stayed until the hold ended, and `ego` then stood in its walking loop;
+- the last cel of a play kept while the player walked and turned `ego`, and the walk after its release, a play stopped by a shortcut, a view given by `drop`, and then the error for a loop that view lacks;
+- a room change during a held play, after which `ego` stood and walked as usual, with no event;
+- a play saved while `ego` was held still, and restored after a restart with an arrow key held down before and after: `ego` did not move or turn, and `is_facing` did not change, until the play had ended.
+
+Another object went on cycling in all of these.
 
 ## Objects
 
@@ -559,7 +649,7 @@ Integers are the interpreter's unsigned 8-bit values, 0 to 255. Every compile-ti
 
 ## Bindings
 
-Integer bindings are variables and boolean bindings are flags (see `src/agi/code.rs`). They are allocated in declaration order from v32 to v199 and v206 to v255, and f32 to f199 and f203 to f255. That leaves out what the interpreter uses (v0 to v26 and f0 to f16, with a margin up to 31) and the backend's own bookkeeping (v200 to v205 and f200 to f202, v206 in a game that changes `ego`'s view, see [Changing ego's view](#changing-egos-view), v210 and f205 in games that ask about `ego`'s facing or suspend control, see [Suspending control, position and facing](#suspending-control-position-and-facing), v211 to v217 and f206 to f209 in a game with scripted walks, see [Scripted walks](#scripted-walks), v207, v208 and f203 in a game that moves `ego` to a position, and v209 in a game whose objects' handlers move `ego`, see [Moving ego to a room](#moving-ego-to-a-room)). The positions of managed objects with views come first, two variables for each (see [Placed objects](#placed-objects)), then the global bindings, then every area's bindings, each area's after the last, in declaration order, except those of an area with no rooms, which is never entered. Area bindings keep their slots for the whole game. So every area's bindings count against the slots, together, even those of areas whose lifetimes never overlap, such as sibling areas, or areas in different parts of the game: the language gives them separate lifetimes, but the current allocator does not use that. Letting areas that are never active at the same time share slots is an optimization left for later. Only one room's bindings are live at a time, so every room's bindings start where the areas' end. A binding declared in a handler or a block, including an area's handler, takes the next free slot when its declaration's code is generated, after the room's bindings and the locals still live, or, in an object's handler, after the bindings of the room with the most (see [Object handlers](#object-handlers)), and gives it back at the end of its block, so sibling blocks reuse the same slots. A shadowed binding keeps its slot. Temporaries are allocated after the live locals. Saving and restoring cannot observe a local: a handler runs within one interpreter cycle, the save and restore keys are only handled between cycles, and each declaration initializes its binding every time it runs. A `let` binding with a known value has no storage: its uses are replaced by its value. A `let` whose value is worked out at run time, from a `var`, has storage like a `var`, which is set when it is initialized and never assigned again. If the slots run out, the first binding or expression that does not fit is an error.
+Integer bindings are variables and boolean bindings are flags (see `src/agi/code.rs`). They are allocated in declaration order from v32 to v199 and v206 to v255, and f32 to f199 and f203 to f255. That leaves out what the interpreter uses (v0 to v26 and f0 to f16, with a margin up to 31) and the backend's own bookkeeping (v200 to v205 and f200 to f202, v206 in a game that changes `ego`'s view, see [Changing ego's view](#changing-egos-view), v210 and f205 in games that ask about `ego`'s facing or suspend control, see [Suspending control, position and facing](#suspending-control-position-and-facing), v211 to v217 and f206 to f209 in a game with scripted walks, see [Scripted walks](#scripted-walks), v210, v218, v219 and f210 to f214 in a game that plays loops, see [Playing a loop once](#playing-a-loop-once), v207, v208 and f203 in a game that moves `ego` to a position, and v209 in a game whose objects' handlers move `ego`, see [Moving ego to a room](#moving-ego-to-a-room)). The positions of managed objects with views come first, two variables for each (see [Placed objects](#placed-objects)), then the global bindings, then every area's bindings, each area's after the last, in declaration order, except those of an area with no rooms, which is never entered. Area bindings keep their slots for the whole game. So every area's bindings count against the slots, together, even those of areas whose lifetimes never overlap, such as sibling areas, or areas in different parts of the game: the language gives them separate lifetimes, but the current allocator does not use that. Letting areas that are never active at the same time share slots is an optimization left for later. Only one room's bindings are live at a time, so every room's bindings start where the areas' end. A binding declared in a handler or a block, including an area's handler, takes the next free slot when its declaration's code is generated, after the room's bindings and the locals still live, or, in an object's handler, after the bindings of the room with the most (see [Object handlers](#object-handlers)), and gives it back at the end of its block, so sibling blocks reuse the same slots. A shadowed binding keeps its slot. Temporaries are allocated after the live locals. Saving and restoring cannot observe a local: a handler runs within one interpreter cycle, the save and restore keys are only handled between cycles, and each declaration initializes its binding every time it runs. A `let` binding with a known value has no storage: its uses are replaced by its value. A `let` whose value is worked out at run time, from a `var`, has storage like a `var`, which is set when it is initialized and never assigned again. If the slots run out, the first binding or expression that does not fit is an error.
 
 Global bindings are initialized in logic 0, in the first cycle of a new game, before `new.room`. A restart clears the flags, including f200, so they are initialized again. A room's bindings are initialized when the new room flag is set, which includes entering the room from itself, after its picture and `ego` are shown and its newly entered areas' bindings are initialized and their `on enter` handlers have run, and before its own `on enter` runs (see [Areas](#areas)).
 
@@ -850,12 +940,13 @@ These produce compilation errors:
 - More than 256 pictures used, counting the black picture `qvc` adds for rooms that do not declare one (pictures 0 to 255). Picture assignments can use pictures no room declares, so there can be more pictures than rooms.
 - More than 255 distinct messages in one room, or in logic 0, which holds the built-in commands' responses and the messages of every object's `on take` and `on drop`.
 - A room whose logic exceeds 64 KiB, or a logic 0 that does, with the global bindings' initializers, the built-in commands and the objects' handlers.
-- A picture change in an object's `on take` or `on drop` (see [Object handlers](#object-handlers)), or in an `on key` handler (see [Keyboard shortcuts](#keyboard-shortcuts)) or an `on walk_end` handler (see [Scripted walks](#scripted-walks)).
+- A picture change in an object's `on take` or `on drop` (see [Object handlers](#object-handlers)), or in an `on key` handler (see [Keyboard shortcuts](#keyboard-shortcuts)) or an `on walk_end` or `on play_end` handler (see [Scripted walks](#scripted-walks)).
 - An `on key` handler for F5, F7 or F9, the standard controls' keys (see [Keyboard shortcuts](#keyboard-shortcuts)).
 - A position given to `ego.move_to` that some cel `ego` can arrive with would not fit at, on the screen and below the horizon (see [Moving ego to a room](#moving-ego-to-a-room)).
 - Game data larger than one volume file (1 MiB). Splitting data across volumes is not supported yet.
 - An invalid picture or view, or one larger than 65,535 bytes (see [Pictures](#pictures) and [Views](#views)).
 - An `ego` starting position the interpreter would move `ego` from (see [Ego](#ego)).
+- A loop given to `ego.play` or `ego.has_loop` that no view `ego` can have has (see [Playing a loop once](#playing-a-loop-once)).
 - A known integer outside 0 to 255, or a known zero divisor (see [Integers](#integers)).
 - More integer or boolean bindings, with the values an expression works out on the way, than there are free variables or flags (see [Bindings](#bindings)).
 - A room that may record more than 50 entries in the interpreter's script buffer, by changing its picture too often (see [Changing pictures](#changing-pictures)), or by loading too many views, including those `ego` may be given (see [Changing ego's view](#changing-egos-view)).

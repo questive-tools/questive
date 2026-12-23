@@ -12,6 +12,7 @@
 use super::code::{EGO, EGO_EDGE_VAR, EgoUses, HOLD_FLAG, Operand, direction};
 use super::logic::{Cond, Instr};
 use super::lower::{EGO_DIR_VAR, EGO_X_VAR, EGO_Y_VAR, NEW_ROOM_FLAG, STILL_FLAG};
+use super::play;
 use crate::game::Direction;
 
 /// Set while a scripted walk is under way. The player cannot move `ego`.
@@ -64,7 +65,7 @@ fn not(cond: Cond) -> Cond {
     Cond::Not(Box::new(cond))
 }
 
-/// Whether nothing scripted is under way or has an event still to handle.
+/// Whether no walk is under way or has an event still to handle.
 pub fn idle() -> [Cond; 2] {
     [not(Cond::IsSet(WALK_FLAG)), not(Cond::IsSet(WALK_END_FLAG))]
 }
@@ -77,7 +78,13 @@ fn reverse(var: u8) -> [Instr; 2] {
 
 /// Starts a walk of `distance` pixels, `step` at a time. In logic 0, where
 /// objects' handlers run, `commanded` is set.
-pub fn start(way: Direction, distance: Operand, step: u8, commanded: bool) -> Vec<Instr> {
+pub fn start(
+    uses: EgoUses,
+    way: Direction,
+    distance: Operand,
+    step: u8,
+    commanded: bool,
+) -> Vec<Instr> {
     let number = direction(way);
     let mut out = vec![
         match distance {
@@ -111,7 +118,13 @@ pub fn start(way: Direction, distance: Operand, step: u8, commanded: bool) -> Ve
     let mut moving = vec![Instr::AssignN(EGO_DIR_VAR, number)];
     if commanded {
         // Logic 0 has already found `ego` standing, and stopped its cels.
-        moving.extend([Instr::Reset(STILL_FLAG), Instr::StartCycling(EGO)]);
+        moving.push(Instr::Reset(STILL_FLAG));
+        let cycle = Instr::StartCycling(EGO);
+        moving.push(if uses.plays {
+            Instr::If(not(play::locked()), vec![cycle])
+        } else {
+            cycle
+        });
     }
     out.push(Instr::If(not(Cond::LessV(LEFT_VAR, STEP_VAR)), moving));
     out
@@ -125,7 +138,12 @@ fn end(uses: EgoUses) -> Vec<Instr> {
         Instr::AssignN(EGO_DIR_VAR, 0),
         Instr::AssignN(STEP_VAR, 1),
         Instr::StepSize(EGO, STEP_VAR),
-        Instr::ReleaseLoop(EGO),
+        // A loop being played, or held after it, stays.
+        if uses.plays {
+            Instr::If(not(play::locked()), vec![Instr::ReleaseLoop(EGO)])
+        } else {
+            Instr::ReleaseLoop(EGO)
+        },
     ];
     out.push(if uses.suspends {
         Instr::If(not(Cond::IsSet(HOLD_FLAG)), vec![Instr::PlayerControl])
@@ -135,7 +153,7 @@ fn end(uses: EgoUses) -> Vec<Instr> {
     out
 }
 
-/// `ego.stop()`.
+/// `ego.stop()`, for walks.
 pub fn stop(uses: EgoUses) -> [Instr; 2] {
     [
         Instr::Reset(WALK_END_FLAG),

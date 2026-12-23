@@ -800,6 +800,17 @@ mod tests {
     }
 
     #[test]
+    fn plays() {
+        assert_eq!(
+            fmt(
+                "room r{on play_end ( ego ){ego . play(4,$n*2) ;if ego.has_loop( 5 ){ego.release_loop( );}}}"
+            ),
+            "room r {\n    on play_end(ego) {\n        ego.play(4, $n * 2);\n        \
+             if ego.has_loop(5) {\n            ego.release_loop();\n        }\n    }\n}\n"
+        );
+    }
+
+    #[test]
     fn with_statements() {
         assert_eq!(
             fmt(
