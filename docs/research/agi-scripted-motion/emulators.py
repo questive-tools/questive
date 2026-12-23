@@ -45,10 +45,17 @@ def view(out, name, loops):
         file.write(head + b"".join(struct.pack("<H", s) for s in starts) + body)
 
 
+def remove(sheet):
+    if os.path.exists(sheet):
+        os.remove(sheet)
+
+
 def play(out, steps, script, emulator, interpreter, cycles=3000):
     from PIL import Image
     from Xlib import XK, X, display
     from Xlib.ext import xtest
+    if emulator == "dosbox" and not os.path.exists(f"{interpreter}/AGI"):
+        sys.exit(f"{interpreter} has no AGI interpreter")
     work = f"{out}/{script}-{emulator}"
     os.mkdir(work)  # and so never one that holds something else
     shutil.copytree(f"{out}/game", work + "/game")
@@ -97,9 +104,10 @@ def play(out, steps, script, emulator, interpreter, cycles=3000):
         return player
 
     def stop(player):
-        # ScummVM can ignore a request to stop. This is only its own group.
-        os.killpg(player.pid, signal.SIGKILL)
-        player.wait()
+        if player.poll() is None:
+            # ScummVM can ignore a request to stop. This is only its own group.
+            os.killpg(player.pid, signal.SIGKILL)
+            player.wait()
 
     def send(kind, key):
         code = x.keysym_to_keycode(XK.string_to_keysym(key))
@@ -137,6 +145,8 @@ def play(out, steps, script, emulator, interpreter, cycles=3000):
                 send(X.KeyPress if step[0] == "+" else X.KeyRelease, step[1:])
             else:
                 tap(step)
+        if player.poll() is not None:
+            sys.exit(f"{emulator} ended before the script {script} did")
     finally:
         stop(player)
         server.terminate()
@@ -157,12 +167,19 @@ def main(game, scripts, draw=None, source=None):
     A step of a script is a key to tap, +KEY or -KEY to press or release one,
     a number of seconds to wait, `shot`, `drop`, which types a command, SAVE,
     RESTORE, or RELAUNCH, which starts the interpreter afresh.
+
+    Old sheets of the scripts to play are removed first, so a sheet that is
+    there afterwards is new. Exits with status 1 if any run failed.
     """
     out = f"{ROOT}/target/{game}"
     if sys.argv[1] == "--play":
         play(out, scripts[sys.argv[2]], *sys.argv[2:])
         return
     os.makedirs(out, exist_ok=True)
+    names = sys.argv[2:] or list(scripts)
+    for script in names:
+        for emulator in DIALOGS:
+            remove(f"{out}/{script}-{emulator}.png")
     if source is None:
         draw(out)
         source = shutil.copy(f"{HERE}/{game}/{game}.qv", out)
@@ -170,6 +187,11 @@ def main(game, scripts, draw=None, source=None):
                     "-o", f"{out}/game"], check=True, stderr=subprocess.PIPE)
     runs = [(f"{script} {emulator}", subprocess.Popen(
         [sys.executable, sys.argv[0], "--play", script, emulator, sys.argv[1]]))
-        for script in sys.argv[2:] or scripts for emulator in DIALOGS]
+        for script in names for emulator in DIALOGS]
+    failed = False
     for name, run in runs:
-        print(name, "failed" if run.wait() else "done")
+        status = run.wait()
+        failed = failed or status != 0
+        print(name, "failed" if status else "done")
+    if failed:
+        sys.exit(1)
