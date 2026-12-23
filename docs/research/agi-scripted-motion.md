@@ -122,5 +122,13 @@ At normal speed the interpreter runs 10 cycles a second, so all of them leave ti
 
 ## To verify
 
-- On 2.936 and ScummVM, with the implementation: a scripted walk against another object; and a restore in a new session. The rest of this list was checked for walks with #179, and for one-shot loops with #180 (see [the AGI backend](../agi-backend.md#scripted-walks)).
-- On physical hardware: all of the above. On phaistos, once it is available: the speed builds, compared with the table above.
+- On 2.936 and ScummVM, nothing is left. The implementation was checked for walks with #179, for one-shot loops with #180, and for both together and a restore in a new session with #181 (see [the AGI backend](../agi-backend.md#scripted-reactions-together)). A walk against another object cannot happen in a Questive game, whose objects never block `ego`.
+- On physical hardware: all of the above. On phaistos, once it is available: [the squall](../examples/the-squall/README.md), the speed builds, compared with the table above, and [`measure.py`](agi-scripted-motion/README.md#cost)'s games, compared with [the backend's table](../agi-backend.md#scripted-reactions-together).
+
+**Checked only in the compiler's tests,** with a simulated interpreter:
+
+- the step size and cel rate after a walk or play that was stopped, replaced, released, or ended by a change of view or room. The interpreters were seen to walk the right distance after a replaced walk, and to show each play for the right time;
+- something in a walk's way for only one cycle, as a play ends beside it;
+- the exact cel in each cycle: `walk_from` after a release or a change of view while walking, and no standing pose in a redraw or a message in the same handler;
+- reactions in `on take`, and an exit taken with a loop locked. An exit is never taken in the cycle after a play ends, as the interpreter does not move `ego` in the cycle it ends in;
+- handlers in rooms declared in several parts.

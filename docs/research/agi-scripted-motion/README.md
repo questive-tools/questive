@@ -54,8 +54,35 @@ python3 walks/check.py INTERPRETERDIR              # all four scripts
 python3 walks/check.py INTERPRETERDIR ends save    # some of them
 ```
 
-It needs the same programs as `run.py`. Compare each script's two sheets by eye. A walk cut short by a report, such as those in `chain` and `cancel`, can differ by a pixel between the interpreters, as the keys are timed by the clock.
+It needs the same programs as `run.py`: `scummvm`, `dosbox-x`, `Xvfb`, ImageMagick's `import`, and Python's Pillow and python-xlib. Compare each script's two sheets by eye. The old sheets are removed first, and the script exits with status 1 if a run failed, which then has no sheet. A walk cut short by a report, such as those in `chain` and `cancel`, can differ by a pixel between the interpreters, as the keys are timed by the clock.
 
 ## One-shot animations
 
 [`plays/plays.qv`](plays/plays.qv) checks `ego.play` in the same way (see [the AGI backend](../../agi-backend.md#playing-a-loop-once)), and `python3 plays/check.py INTERPRETERDIR` writes its sheets to `target/plays`. A walk of one pixel in each cycle times the plays beside it, so `x` in a report of a play's end, less the 20 the walk starts from, is how many cycles the play took. Both use [`emulators.py`](emulators.py) to run the interpreters.
+
+## Combined reactions
+
+[`reactions/reactions.qv`](reactions/reactions.qv) checks walks, plays and holds together (see [the AGI backend](../../agi-backend.md#scripted-reactions-together)). Its handlers log the order they run in, and F2 shows the log. [`reactions/check.py`](reactions/check.py) says what each report must be, and writes its sheets to `target/reactions`:
+
+```sh
+python3 reactions/check.py INTERPRETERDIR events holds loops1 loops2
+python3 reactions/check.py INTERPRETERDIR save restart typed leave
+```
+
+`RELAUNCH` in a script stops the interpreter and starts it again, with the same saved games.
+
+## The squall
+
+[`squall/check.py`](squall/check.py) plays [the example](../../examples/the-squall/README.md) in the same way, and writes its sheets to `target/squall`: `stand` for a gust while standing, facing each way; `walk` for one while walking, for F4 pressed again and an arrow key held, and against the rock; and `cove` for the cove's edge and messages. A picture taken in the middle of a fall can show a different cel on each interpreter, as the keys are timed by the clock.
+
+## Cost
+
+[`measure.py`](measure.py) measures the size, memory and speed of a game with and without scripted reactions, on a stock interpreter only, in about 45 seconds:
+
+```sh
+python3 measure.py INTERPRETERDIR
+```
+
+It prints the sizes, and `target/measure` gets a sheet for each game with the other numbers.
+
+**On physical hardware,** such as phaistos, copy the interpreter's files into `target/measure/NAME/game` for each of the four games and start it there with `SIERRA`. Wait 30 seconds or more, press F2 and note the numbers, then press Enter. The count stops at 30 seconds, so it does not matter how long you wait. The memory report appears by itself 40 seconds after the start, or once the first message is dismissed. The squall itself, compiled with `qvc`, shows whether a fall looks right at that machine's speed.

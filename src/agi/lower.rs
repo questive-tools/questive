@@ -9748,6 +9748,101 @@ mod tests {
     }
 
     #[test]
+    fn an_exit_leaves_nothing_of_a_play() {
+        // The player walks out through the left edge with the loop locked.
+        // That is never in the cycle the play ends in, when the interpreter
+        // does not move `ego`, but can be in any other.
+        let text = |x: usize| {
+            PLAYS
+                .text()
+                .replace("x = 80;", &format!("x = {x};"))
+                .replace(
+                    "room r {",
+                    "room r { west = s; on enter { ego.play(4, 2); }",
+                )
+                .replace(
+                    "room s {",
+                    "room s { on play_end(ego) { print(\"stale\"); }",
+                )
+        };
+        let views: [(&str, &[u8]); 2] = [("v.agv", &[5, 5, 5, 5, 4]), ("w.agv", &[3])];
+        // Cycles until the handlers run, or `ego` leaves.
+        let walk = |game: &mut Machine| {
+            for cycle in 1..40 {
+                game.steer(LEFT);
+                if game.cycle() {
+                    return (cycle, game.printed(), true);
+                }
+                let printed = game.printed();
+                if !printed.is_empty() {
+                    return (cycle, printed, false);
+                }
+            }
+            panic!("neither");
+        };
+        let ended = std::cell::Cell::new(0);
+        on_both(&text(80), &views, |game| {
+            let (cycle, printed, left) = walk(game);
+            assert!(!left);
+            assert_eq!(printed, ["played a", "played r"]);
+            ended.set(cycle);
+        });
+        let ended = ended.get();
+        for x in 0..ended + 4 {
+            on_both(&text(x), &views, |game| {
+                let (cycle, printed, left) = walk(game);
+                assert_eq!(left, cycle < ended, "{x}");
+                assert_eq!(left, printed.is_empty(), "{x}");
+                if left {
+                    game.settle();
+                    assert_eq!(game.printed(), ["free"], "{x}");
+                    for _ in 0..12 {
+                        assert!(!game.cycle());
+                    }
+                    assert_eq!(game.printed(), [""; 0], "{x}");
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn a_reaction_starts_and_stops_as_an_object_is_taken() {
+        for (take, held) in [
+            (
+                "with ego.suspend_control { ego.play(4); ego.walk(west, 20); }",
+                true,
+            ),
+            ("ego.play(4); ego.release_loop();", false),
+            ("ego.play(4); ego.set_view(w);", false),
+        ] {
+            let text = PLAYS
+                .text()
+                .replace(
+                    "location = ego; name",
+                    "location = r; view = w; x = 9; y = 90; name",
+                )
+                .replace(
+                    "on drop { default(); ",
+                    &format!("on take {{ default(); {take} "),
+                );
+            let views: [(&str, &[u8]); 2] = [("v.agv", &[5, 5, 5, 5, 4]), ("w.agv", &[3])];
+            on_both(&text, &views, |game| {
+                game.type_line("take hat");
+                assert_eq!(game.printed(), ["Taken."], "{take}");
+                assert_eq!(game.control, !held, "{take}");
+                assert_eq!(game.objects[0].lp, if held { 4 } else { 0 }, "{take}");
+                if held {
+                    frames(game, UP, 30);
+                    let ends = ["played a", "played r", "walked a", "walked r"];
+                    assert_eq!(game.printed(), ends);
+                    assert!(game.control);
+                }
+                assert_eq!(frame(game).0, if held { 3 } else { 0 }, "{take}");
+            });
+        }
+    }
+
+    #[test]
     fn a_play_is_saved_and_a_restart_forgets_it() {
         // `ego` stands still while a held play is saved and restored, with
         // an arrow key held.

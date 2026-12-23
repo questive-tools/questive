@@ -436,7 +436,7 @@ This follows each `with` block, each handler that has an `ego.stop()`, and the `
 - the right arrow key held down from a walk's start until after its end, which neither moved `ego` nor changed where it stopped;
 - a walk saved half way, and restored after a restart, which went on to the same place.
 
-Another object went on cycling. In a second game, not part of the repository, `set_view` moved `ego` back from about x 130 to 120 during a walk to 150, by giving it a view 40 pixels wide: with its old view given back at once it still reached 150, and with the wide view it was blocked at 120. A walk against another object is checked only in the compiler's tests, with a simulated interpreter.
+Another object went on cycling. In a second game, not part of the repository, `set_view` moved `ego` back from about x 130 to 120 during a walk to 150, by giving it a view 40 pixels wide: with its old view given back at once it still reached 150, and with the wide view it was blocked at 120. No other object ever blocks a walk: `qvc` gives every object it draws `ignore.objs` (see [Objects](#objects)), so `ego` walks through them.
 
 ### Playing a loop once
 
@@ -533,6 +533,31 @@ A hold ends only when `f211` and `f212` are not set either, and first releases t
 Another object went on cycling in all of these.
 
 [The squall](examples/the-squall/README.md) is a runnable example. Both interpreters showed the same results for a gust while standing and while walking, facing each way, for F4 pressed again and an arrow key held during one, against the rock, and against the cove's left edge, whose exit was not taken.
+
+### Scripted reactions together
+
+[Another test game](research/agi-scripted-motion/README.md#combined-reactions) runs the three sections above together. On interpreter 2.936 in DOSBox-X and on ScummVM 2026.1.0, every report was the expected one:
+
+- a walk and a play that end in the same cycle, with handlers for both in an area and its room, when the first handler does nothing, walks, plays, stops, releases the loop, changes the view, has an empty block or leaves the room: only the handlers [the design](DESIGN.md#scripted-reactions) names ran, in its order, and none had control;
+- a block that joins a hold, one that begins during a walk with only its own hold and outlasts it, a change of view and a replaced walk in the middle of a reaction, a view without `walk_from`, and an edge with an exit;
+- in views of one to six loops, the loop shown after a play and a release, facing each way;
+- a walk and a play saved together and restored in a new session of the interpreter, which ended in the same place;
+- a restart, a typed `drop` whose handler stops the reaction, and a room change inside the block that starts it, after each of which the player had control and no event was left over.
+
+**Cost.** [`measure.py`](research/agi-scripted-motion/measure.py) compares a room with three other objects, in which a six-loop `ego` walks all the time, with the same room and a reaction on F4 like the design's example. This is interpreter 2.936 in DOSBox-X, at `cycles=300`, about the speed of an XT, with no delay between cycles. Two runs gave the same counts:
+
+| Game | Logic 0 | Room's logic | Memory in use | Cycles in 20 seconds | Per second | Slower by |
+|---|---|---|---|---|---|---|
+| No scripted reactions | 239 bytes | 136 bytes | 4,894 bytes | 470 | 23.5 | |
+| With one, never used | 672 | 970 | 6,161 | 425 | 21.3 | 9.6% |
+| Scripted walks all the time | 672 | 1,155 | 6,346 | 403 | 20.2 | 14.3% |
+| The same, and plays all the time | 672 | 1,239 | 6,430 | 399 | 20.0 | 15.1% |
+
+- The memory is what `show.mem` reports as `now`, of a heap of 57,728 bytes. It includes the 75 bytes of code that count the cycles, and the sizes do not. That code makes the same tests in every game, so it slows all four alike, and makes the percentages slightly smaller than they would be without it.
+- Most of the cost comes from having the feature: about 4.5 milliseconds in each cycle, which logic 0 and the room's logic spend on finding that there is nothing to do. A reaction adds about 3 more. A cycle at normal speed takes 100, and all of these need about 50 or less, so none of them slows this small game down.
+- A game reserves up to 10 variables, `v210` to `v219`, and 10 flags, `f205` to `f214`, for reactions.
+- A game without scripted reactions pays nothing. Every example and tutorial game without them compiles to the same bytes as before #177.
+- An emulator's cycle count is not a measurement of a real XT. Nothing here has been run on physical hardware.
 
 ## Objects
 
