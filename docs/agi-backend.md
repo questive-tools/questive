@@ -548,13 +548,13 @@ Another object went on cycling in all of these.
 
 | Game | Logic 0 | Room's logic | Memory in use | Cycles in 20 seconds | Per second | Slower by |
 |---|---|---|---|---|---|---|
-| No scripted reactions | 239 bytes | 136 bytes | 4,885 bytes | 473 | 23.7 | |
-| With one, never used | 672 | 970 | 6,152 | 427 | 21.4 | 9.7% |
-| Scripted walks all the time | 672 | 1,155 | 6,307 | 410 | 20.5 | 13.3% |
-| The same, and plays all the time | 672 | 1,239 | 6,391 | 405 | 20.3 | 14.4% |
+| No scripted reactions | 239 bytes | 136 bytes | 4,894 bytes | 470 | 23.5 | |
+| With one, never used | 672 | 970 | 6,161 | 425 | 21.3 | 9.6% |
+| Scripted walks all the time | 672 | 1,155 | 6,346 | 403 | 20.2 | 14.3% |
+| The same, and plays all the time | 672 | 1,239 | 6,430 | 399 | 20.0 | 15.1% |
 
-- The memory is what `show.mem` reports as `now`, of a heap of 57,728 bytes. It includes the code that counts, 67 bytes in the first two games and 37 in the others. The sizes do not.
-- Most of the cost comes from having the feature: about 4.5 milliseconds in each cycle, which logic 0 and the room's logic spend on finding that there is nothing to do. A reaction adds 2 or 3 more. A cycle at normal speed takes 100, and all of these need less than 50, so none of them slows this small game down.
+- The memory is what `show.mem` reports as `now`, of a heap of 57,728 bytes. It includes the 75 bytes of code that count the cycles, and the sizes do not. That code makes the same tests in every game, so it slows all four alike, and makes the percentages slightly smaller than they would be without it.
+- Most of the cost comes from having the feature: about 4.5 milliseconds in each cycle, which logic 0 and the room's logic spend on finding that there is nothing to do. A reaction adds about 3 more. A cycle at normal speed takes 100, and all of these need about 50 or less, so none of them slows this small game down.
 - A game reserves up to 10 variables, `v210` to `v219`, and 10 flags, `f205` to `f214`, for reactions.
 - A game without scripted reactions pays nothing. Every example and tutorial game without them compiles to the same bytes as before #177.
 - An emulator's cycle count is not a measurement of a real XT. Nothing here has been run on physical hardware.

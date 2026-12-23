@@ -54,7 +54,7 @@ python3 walks/check.py INTERPRETERDIR              # all four scripts
 python3 walks/check.py INTERPRETERDIR ends save    # some of them
 ```
 
-It needs the same programs as `run.py`: `scummvm`, `dosbox-x`, `Xvfb`, ImageMagick's `import`, and Python's Pillow and python-xlib. Compare each script's two sheets by eye. A walk cut short by a report, such as those in `chain` and `cancel`, can differ by a pixel between the interpreters, as the keys are timed by the clock.
+It needs the same programs as `run.py`: `scummvm`, `dosbox-x`, `Xvfb`, ImageMagick's `import`, and Python's Pillow and python-xlib. Compare each script's two sheets by eye. The old sheets are removed first, and the script exits with status 1 if a run failed, which then has no sheet. A walk cut short by a report, such as those in `chain` and `cancel`, can differ by a pixel between the interpreters, as the keys are timed by the clock.
 
 ## One-shot animations
 
@@ -85,4 +85,4 @@ python3 measure.py INTERPRETERDIR
 
 It prints the sizes, and `target/measure` gets a sheet for each game with the other numbers.
 
-**On physical hardware,** such as phaistos, copy the interpreter's files into `target/measure/NAME/game` for each of the four games and start it there with `SIERRA`. Wait 30 seconds or more, press F2 and note the numbers, then press Enter. The memory report appears by itself 40 seconds after the start, or once the first message is dismissed. The squall itself, compiled with `qvc`, shows whether a fall looks right at that machine's speed.
+**On physical hardware,** such as phaistos, copy the interpreter's files into `target/measure/NAME/game` for each of the four games and start it there with `SIERRA`. Wait 30 seconds or more, press F2 and note the numbers, then press Enter. The count stops at 30 seconds, so it does not matter how long you wait. The memory report appears by itself 40 seconds after the start, or once the first message is dismissed. The squall itself, compiled with `qvc`, shows whether a fall looks right at that machine's speed.

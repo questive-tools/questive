@@ -15,15 +15,18 @@ interpreter's report of its memory. The games are:
     both       the same, with a loop played over and over
 
 The language cannot count cycles, so code that counts is put in front of the
-compiled logic 0. It also removes the delay between cycles, and in the first
-two walks `ego` by setting its direction, as the arrow keys do.
+compiled logic 0. It counts once, from second 10 to second 29, and then keeps
+the result. It also removes the delay between cycles, and in the first two
+walks `ego` by setting its direction, as the arrow keys do. The other two make
+the same tests of a variable that never passes them, so that the code in front
+costs every game the same.
 """
 import os
 import subprocess
 import sys
 
 sys.dont_write_bytecode = True
-from emulators import ROOT, play, view
+from emulators import ROOT, play, remove, view
 
 OUT = f"{ROOT}/target/measure"
 GUST = """
@@ -103,14 +106,18 @@ def count(folder, steer):
         code = code.replace(bytes([3, name, value]), bytes([3, name, 0]))
     assert code.count(bytes([3, 10, 2])) == 1
     code = code.replace(bytes([3, 10, 2]), bytes([3, 10, 0]))
-    new = when([5, 11, 9, 3, 11, 30], bytes([5, low, 1])  # seconds 10 to 29
-               + when([1, low, 0], bytes([5, high, 1])))
-    if steer:
-        new += (when([1, 6, 0], bytes([3, 6, 3]))
-                + when([1, 2, 2], bytes([3, 6, 7]))
-                + when([1, 2, 4], bytes([3, 6, 3])))
-    # show.mem, once, at 40 seconds. No binding uses f250 here.
+    # No binding uses f250, f251 or v250 here. f251 is set from second 30 on,
+    # as the seconds start again from 0 after 59.
+    new = when([5, 11, 29], bytes([12, 251]))
+    new += when([5, 11, 9, 0xFD, 7, 251], bytes([5, low, 1])
+                + when([1, low, 0], bytes([5, high, 1])))
+    # Without a direction, right; at the right edge, left; at the left, right.
+    for variable, value, direction in ((6, 0, 3), (2, 2, 7), (2, 4, 3)):
+        test = [1, variable, value] if steer else [1, 250, 1]
+        new += when(test, bytes([3, 6, direction]))
+    # show.mem, once, at 40 seconds.
     new += when([5, 11, 39, 0xFD, 7, 250], bytes([12, 250, 0x87]))
+    print(f"  and {len(new)} bytes that count")
     code = new + code
     data = len(code).to_bytes(2, "little") + code + messages
     with open(f"{folder}/VOL.0", "r+b") as file:
@@ -129,6 +136,7 @@ def main():
         return
     for name, (enter, handlers) in GAMES.items():
         out = f"{OUT}/{name}"
+        remove(f"{out}-dosbox.png")
         os.makedirs(out, exist_ok=True)
         view(out, "six.agv", [[(8, 14, c)] + [(8, 10, c)] * 3 for c in range(1, 7)])
         view(out, "gull.agv", [[(6, 4, c) for c in (9, 10, 12, 14)]])
@@ -143,7 +151,7 @@ def main():
         count(f"{out}/game", name in ("plain", "idle"))
     runs = [subprocess.Popen([sys.executable, __file__, "--play", name, sys.argv[1]])
             for name in GAMES]
-    sys.exit(any([run.wait() for run in runs]))
+    sys.exit(1 if any([run.wait() for run in runs]) else 0)
 
 
 main()
