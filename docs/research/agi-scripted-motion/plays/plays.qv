@@ -1,0 +1,187 @@
+// One-shot animations, for check.py, which draws the art and plays this.
+//
+// F1 starts the next of eight reactions, each from x = 20 but one. A walk of
+// one pixel in each cycle times the play beside it: `x` in its report is how
+// many cycles it took. Every end is reported: s, the reaction; n, how many
+// have ended in it; c, whether the player has control; and where `ego` is.
+// The gull must go on flapping.
+
+object ego {
+    location = beach;
+    view = six;
+    x = 60;
+    y = 100;
+}
+// Loops 0 to 3 walk. Loop 4 has four cels, loop 5 has one, and loop 6 two.
+view six {
+    file = "six.agv";
+    walk_from = 1;
+}
+view one {
+    file = "one.agv";
+}
+
+unmanaged object gull {
+    view = gull_view;
+}
+view gull_view {
+    file = "gull.agv";
+}
+picture wall {
+    file = "wall.agp";
+}
+
+object shell {
+    name = "a shell";
+    words = "shell";
+    location = ego;
+    on drop {
+        ego.set_view(one);
+    }
+}
+
+var $s = 0;
+var $n = 0;
+
+area coast {
+    on key(F2) {
+        var $c = 0;
+        var $f = 0;
+        if ego.has_control() {
+            $c = 1;
+        }
+        if ego.is_facing(west) {
+            $f = 1;
+        }
+        let $x = ego.x();
+        let $y = ego.y();
+        let $l = ego.has_loop(4);
+        print("key c$c west$f x$x y$y loop4 $l");
+    }
+    on key(F6) {
+        with ego.suspend_control {
+            ego.play(4, 30);
+        }
+    }
+    on key(F3) {
+        ego.play(4, 3);
+    }
+    on key(F4) {
+        ego.release_loop();
+    }
+    on key(F8) {
+        ego.stop();
+    }
+
+    room beach {
+        picture = wall;
+
+        on enter {
+            gull.show(20, 60);
+            if $s == 1 {
+                with ego.suspend_control {
+                    ego.play(4);
+                    ego.walk(east, 40);
+                }
+            }
+            if $s == 2 {
+                with ego.suspend_control {
+                    ego.walk(east, 40);
+                    ego.play(4, 2);
+                }
+            }
+            if $s == 3 {
+                with ego.suspend_control {
+                    ego.play(4, 7);
+                    ego.walk(east, 40);
+                }
+            }
+            if $s == 4 {
+                with ego.suspend_control {
+                    ego.play(5);
+                    ego.walk(east, 40);
+                }
+            }
+            if $s == 5 {
+                with ego.suspend_control {
+                    ego.play(5, 5);
+                    ego.walk(east, 40);
+                }
+            }
+            // The walk ends first.
+            if $s == 6 {
+                with ego.suspend_control {
+                    ego.play(4, 5);
+                    ego.walk(east, 8, 2);
+                }
+            }
+            // Against the wall, both end at once.
+            if $s == 7 {
+                with ego.suspend_control {
+                    ego.play(6);
+                    ego.walk(east, 40);
+                }
+            }
+            // Chained by `on play_end`.
+            if $s == 8 {
+                with ego.suspend_control {
+                    ego.play(4, 2);
+                    ego.walk(east, 40);
+                }
+            }
+        }
+
+        on walk_end(ego) {
+            $n += 1;
+            var $c = 0;
+            if ego.has_control() {
+                $c = 1;
+            }
+            let $x = ego.x();
+            print("walk s$s n$n c$c x$x");
+        }
+        on play_end(ego) {
+            $n += 1;
+            var $c = 0;
+            if ego.has_control() {
+                $c = 1;
+            }
+            let $x = ego.x();
+            print("play s$s n$n c$c x$x");
+            if $s == 8 && $n < 3 {
+                ego.play(6, 4);
+            }
+        }
+
+        on key(F1) {
+            $s += 1;
+            $n = 0;
+            if $s == 7 {
+                ego.move_to(beach, 112, 110);
+            } else {
+                ego.move_to(beach, 20, 150);
+            }
+        }
+        // Skips a reaction, or leaves the room during one.
+        on key(F10) {
+            if ego.has_control() {
+                $s += 1;
+            } else {
+                ego.move_to(cave);
+            }
+        }
+    }
+
+    room cave {
+        on enter {
+            var $c = 0;
+            if ego.has_control() {
+                $c = 1;
+            }
+            print("cave c$c");
+        }
+        on play_end(ego) {
+            print("STALE");
+        }
+    }
+}
