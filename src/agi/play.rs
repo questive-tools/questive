@@ -183,6 +183,15 @@ pub fn release(uses: EgoUses, scratch: (u8, u8), step: Vec<Instr>) -> Instr {
         } else {
             Instr::ReleaseLoop(EGO)
         },
+        // In a room's logic, the still flag is the last cycle's, but if `ego`
+        // has turned since, it is about to walk.
+        Instr::If(
+            Cond::All(vec![
+                not(Cond::EqualN(EGO_DIR_VAR, 0)),
+                not(Cond::EqualV(EGO_DIR_VAR, LAST_DIR_VAR)),
+            ]),
+            vec![Instr::Reset(STILL_FLAG)],
+        ),
         // `normal.cycle` has started the cels. In a room's logic, logic 0
         // still has to work out whether `ego` stands, but in a command's
         // handler it has done so already.

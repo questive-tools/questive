@@ -9558,6 +9558,58 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_released_as_a_walk_starts_is_redrawn_walking() {
+        // `ego` stood in the last cycle, and is about to walk: with a
+        // scripted walk begun by the same handler, or the player's.
+        let release = "ego.release_loop(); hat.move_to(r, 19, 90);";
+        for (walk, dir, cel) in [
+            ("ego.walk(west, 20);", 0, 1),
+            ("ego.walk(north, 20, 2);", 0, 1),
+            ("ego.walk(west, 0);", 0, 0),
+            ("ego.walk(west, 20); ego.stop();", 0, 0),
+            ("", UP, 1),
+            ("", 0, 0),
+        ] {
+            let text = Plays {
+                from: 1,
+                f1: "ego.play(4, 2);",
+                ..PLAYS
+            }
+            .text()
+            .replace("on key(F3) {", &format!("on key(F3) {{ {walk} {release}"))
+            .replace("default(); ", &format!("default(); {walk} {release}"))
+            .replace(
+                "words = \"hat\";",
+                "words = \"hat\"; view = w; x = 9; y = 90;",
+            );
+            for command in [false, true] {
+                for wait in 0..8 {
+                    let views: [(&str, &[u8]); 2] =
+                        [("v.agv", &[5, 5, 5, 5, 3, 2]), ("w.agv", &[3])];
+                    on_both(&text, &views, |game| {
+                        steps(game, LEFT, 3);
+                        steps(game, 0, 2);
+                        press(game, F1_KEY);
+                        frames(game, 0, wait);
+                        game.redrawn.clear();
+                        game.steer(dir);
+                        assert!(!if command {
+                            game.type_line("drop hat")
+                        } else {
+                            game.press(F3_KEY.0, F3_KEY.1)
+                        });
+                        let case = format!("{walk} {dir} {command} {wait}");
+                        assert_eq!(game.redrawn.last(), Some(&cel), "{case}");
+                        // It then walks on without a gap, or stands.
+                        let seen = frames(game, dir, 5);
+                        assert!(seen.iter().all(|&(_, shown)| (shown == 0) == (cel == 0)));
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_loop_released_by_a_command_stands_or_walks_on() {
         // Logic 0 has already looked at whether `ego` is still, and has yet
         // to remember where it is.

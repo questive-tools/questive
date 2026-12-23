@@ -501,6 +501,9 @@ if (isset(f210)) {
     if (!isset(f206)) {            // no scripted walk is under way
         release.loop(o0);
     }
+    if (!equaln(v6, 0) && !equalv(v6, v205)) {
+        reset(f202);               // ego is about to walk
+    }
     if (isset(f202)) {             // ego is standing
         stop.cycling(o0);
     }
@@ -511,6 +514,7 @@ if (isset(f210)) {
 ```
 
 - For a view with `walk_from = 1`, it also shows cel 1 at once if `ego` is walking, as `ego.set_view` does (see [Keeping the standing cel out of the walk](#keeping-the-standing-cel-out-of-the-walk)).
+- In a room's logic, `f202` is still the last cycle's. If the player or `ego.walk` has just given `ego` another direction, it is about to walk, so `f202` is reset first, and a message or a redraw in the same handler shows it walking.
 - The time between cels is set back to 1 only here and by the next play. After a play has finished or been stopped, no cel advances until one of the two.
 - A command's handler runs after logic 0 has found whether `ego` is still, so in a game that plays loops, logic 0 remembers `ego`'s position and direction last, after the commands, which may use those variables.
 
