@@ -45,7 +45,7 @@ def view(out, name, loops):
         file.write(head + b"".join(struct.pack("<H", s) for s in starts) + body)
 
 
-def play(out, steps, script, emulator, interpreter):
+def play(out, steps, script, emulator, interpreter, cycles=3000):
     from PIL import Image
     from Xlib import XK, X, display
     from Xlib.ext import xtest
@@ -82,15 +82,24 @@ def play(out, steps, script, emulator, interpreter):
                         "cpu core=normal"):
             command += ["-set", setting]
         for line in (f'mount c "{work}/game"', "c:",
-                     "config -set cpu cycles=3000", "SIERRA"):
+                     f"config -set cpu cycles={cycles}", "SIERRA"):
             command += ["-c", line]
     x = display.Display(name)
     # Keep the pointer, which ScummVM draws, off the reports.
     xtest.fake_input(x, X.MotionNotify, x=639, y=399)
     x.sync()
     log = open(work + "/log", "w")
-    player = subprocess.Popen(command, env=env, stdout=log, stderr=log,
-                              cwd=work, start_new_session=True)
+
+    def start():
+        player = subprocess.Popen(command, env=env, stdout=log, stderr=log,
+                                  cwd=work, start_new_session=True)
+        time.sleep(7)
+        return player
+
+    def stop(player):
+        # ScummVM can ignore a request to stop. This is only its own group.
+        os.killpg(player.pid, signal.SIGKILL)
+        player.wait()
 
     def send(kind, key):
         code = x.keysym_to_keycode(XK.string_to_keysym(key))
@@ -106,8 +115,8 @@ def play(out, steps, script, emulator, interpreter):
     for word, keys in DIALOGS[emulator].items():
         steps = steps.replace(word, keys)
     shots = []
+    player = start()
     try:
-        time.sleep(7)
         for step in steps.split():
             if step == "shot":
                 png = subprocess.run(["import", "-window", "root", "png:-"],
@@ -116,6 +125,9 @@ def play(out, steps, script, emulator, interpreter):
                 if emulator == "dosbox":  # its window is half the size
                     shot = shot.crop((0, 0, 320, 200))
                 shots.append(shot)
+            elif step == "RELAUNCH":
+                stop(player)
+                player = start()
             elif step == "drop":
                 for key in "d r o p space s h e l l Return".split():
                     tap(key)
@@ -126,9 +138,7 @@ def play(out, steps, script, emulator, interpreter):
             else:
                 tap(step)
     finally:
-        # ScummVM can ignore a request to stop. This is only its own group.
-        os.killpg(player.pid, signal.SIGKILL)
-        player.wait()
+        stop(player)
         server.terminate()
         server.wait()
         log.close()
@@ -139,22 +149,24 @@ def play(out, steps, script, emulator, interpreter):
     sheet.save(f"{work}.png")
 
 
-def main(game, scripts, draw):
-    """Compiles GAME/GAME.qv, whose art `draw(folder)` makes, and plays each
-    script in `scripts` that the command line names, or all of them, on both
-    at once.
+def main(game, scripts, draw=None, source=None):
+    """Compiles GAME/GAME.qv, whose art `draw(folder)` makes, or else the game
+    `source`, which has its own, and plays each script in `scripts` that the
+    command line names, or all of them, on both at once.
 
     A step of a script is a key to tap, +KEY or -KEY to press or release one,
-    a number of seconds to wait, `shot`, or `drop`, which types a command.
+    a number of seconds to wait, `shot`, `drop`, which types a command, SAVE,
+    RESTORE, or RELAUNCH, which starts the interpreter afresh.
     """
     out = f"{ROOT}/target/{game}"
     if sys.argv[1] == "--play":
         play(out, scripts[sys.argv[2]], *sys.argv[2:])
         return
     os.makedirs(out, exist_ok=True)
-    draw(out)
-    shutil.copy(f"{HERE}/{game}/{game}.qv", out)
-    subprocess.run([f"{ROOT}/target/debug/qvc", "--force", f"{out}/{game}.qv",
+    if source is None:
+        draw(out)
+        source = shutil.copy(f"{HERE}/{game}/{game}.qv", out)
+    subprocess.run([f"{ROOT}/target/debug/qvc", "--force", source,
                     "-o", f"{out}/game"], check=True, stderr=subprocess.PIPE)
     runs = [(f"{script} {emulator}", subprocess.Popen(
         [sys.executable, sys.argv[0], "--play", script, emulator, sys.argv[1]]))

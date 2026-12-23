@@ -1,0 +1,331 @@
+// Combinations of scripted reactions, for check.py, which draws the art and
+// plays this.
+//
+// F1 starts the next of fourteen reactions, and F10 skips seven. The ends'
+// handlers print nothing, so that nothing holds the game up: each adds a
+// digit to a log, 1 and 2 for a walk's end in the area and the room, and 3
+// and 4 for a play's. F2 reports: s, the reaction; the log, last end first;
+// h, how many handlers found the player in control; and now, whether the
+// player has control, whether the walk was blocked, and where `ego` is.
+// The gull must go on flapping, and no exit may be taken.
+
+object ego {
+    location = beach;
+    view = v6;
+    x = 60;
+    y = 100;
+}
+// vN has N loops, and `plain` six, without `walk_from`.
+view v1 {
+    file = "v1.agv";
+    walk_from = 1;
+}
+view v2 {
+    file = "v2.agv";
+    walk_from = 1;
+}
+view v3 {
+    file = "v3.agv";
+    walk_from = 1;
+}
+view v4 {
+    file = "v4.agv";
+    walk_from = 1;
+}
+view v5 {
+    file = "v5.agv";
+    walk_from = 1;
+}
+view v6 {
+    file = "v6.agv";
+    walk_from = 1;
+}
+view plain {
+    file = "v6.agv";
+}
+
+unmanaged object gull {
+    view = gull_view;
+}
+view gull_view {
+    file = "gull.agv";
+}
+picture sand {
+    file = "sand.agp";
+}
+
+object shell {
+    name = "a shell";
+    words = "shell";
+    location = ego;
+    on drop {
+        default();
+        ego.stop();
+    }
+}
+
+var $s = 0;
+var $a = 0;
+var $b = 0;
+var $c = 0;
+var $d = 0;
+var $e = 0;
+var $h = 0;
+var $v = 0;
+// Whether the first walk's end is still to come, and whether the handler of
+// a reaction has done what it does.
+var $first = false;
+var $done = false;
+
+area coast {
+    // In the first eight, a walk of no distance ends with the play, and the
+    // area's handler, the first of four, does something.
+    on walk_end(ego) {
+        if $first {
+            $first = false;
+            ego.walk(east, 0);
+        } else {
+            $e = $d;
+            $d = $c;
+            $c = $b;
+            $b = $a;
+            $a = 1;
+            if ego.has_control() {
+                $h += 1;
+            }
+            if !$done {
+                $done = true;
+                if $s == 2 {
+                    ego.walk(east, 6);
+                }
+                if $s == 3 {
+                    ego.play(4);
+                }
+                if $s == 4 {
+                    ego.stop();
+                }
+                if $s == 5 {
+                    ego.release_loop();
+                }
+                if $s == 6 {
+                    ego.set_view(v1);
+                }
+                if $s == 7 {
+                    with ego.suspend_control {}
+                }
+                if $s == 8 {
+                    ego.move_to(cave);
+                }
+            }
+        }
+    }
+    on play_end(ego) {
+        $e = $d;
+        $d = $c;
+        $c = $b;
+        $b = $a;
+        $a = 3;
+        if ego.has_control() {
+            $h += 1;
+        }
+        if !$done && $s > 8 {
+            $done = true;
+            // Joins a hold.
+            if $s == 9 {
+                with ego.suspend_control {
+                    ego.play(4, 2);
+                }
+            }
+            // Begins during a walk with only its own hold, and outlasts it.
+            if $s == 10 {
+                with ego.suspend_control {
+                    ego.play(4, 10);
+                }
+            }
+            if $s == 11 {
+                ego.set_view(v1);
+            }
+            if $s == 12 {
+                ego.walk(east, 12);
+            }
+        }
+    }
+
+    on key(F1) {
+        $s += 1;
+        $a = 0;
+        $b = 0;
+        $c = 0;
+        $d = 0;
+        $e = 0;
+        $h = 0;
+        $first = $s < 9;
+        $done = false;
+        if $s == 14 {
+            ego.move_to(beach, 4, 150);
+        } else {
+            ego.move_to(beach, 20, 150);
+        }
+    }
+    on key(F10) {
+        $s += 7;
+    }
+    on key(F2) {
+        var $now = 0;
+        if ego.has_control() {
+            $now = 1;
+        }
+        var $blocked = 0;
+        if ego.walk_blocked() {
+            $blocked = 1;
+        }
+        let $x = ego.x();
+        print("s$s log$a$b$c$d$e h$h c$now b$blocked x$x");
+    }
+    // A walk and a play that both last 60 cycles.
+    on key(F6) {
+        with ego.suspend_control {
+            ego.play(4, 20);
+            ego.walk(east, 60);
+        }
+    }
+    // The next view; its last loop, or before the first, a block that leaves
+    // the room; and the loop's release.
+    on key(F3) {
+        $v += 1;
+        if $v == 1 {
+            ego.set_view(v1);
+        }
+        if $v == 2 {
+            ego.set_view(v2);
+        }
+        if $v == 3 {
+            ego.set_view(v3);
+        }
+        if $v == 4 {
+            ego.set_view(v4);
+        }
+        if $v == 5 {
+            ego.set_view(v5);
+        }
+        if $v == 6 {
+            ego.set_view(v6);
+        }
+    }
+    on key(F8) {
+        if $v == 0 {
+            with ego.suspend_control {
+                ego.play(4, 20);
+                ego.walk(east, 60);
+                ego.move_to(cave);
+            }
+        } else if ego.has_loop(5) {
+            ego.play(5);
+        } else if ego.has_loop(4) {
+            ego.play(4);
+        } else if ego.has_loop(3) {
+            ego.play(3);
+        } else if ego.has_loop(2) {
+            ego.play(2);
+        } else if ego.has_loop(1) {
+            ego.play(1);
+        } else {
+            ego.play(0);
+        }
+    }
+    on key(F4) {
+        ego.release_loop();
+    }
+
+    room beach {
+        picture = sand;
+        west = lost;
+
+        on draw {
+            ego.set_view(v6);
+            if $s == 13 {
+                ego.set_view(plain);
+            }
+        }
+
+        on enter {
+            gull.show(20, 60);
+            if $s > 0 && $s < 9 {
+                with ego.suspend_control {
+                    ego.play(5);
+                    ego.walk(east, 0);
+                }
+            }
+            if $s == 9 {
+                with ego.suspend_control {
+                    ego.walk(east, 20);
+                    ego.play(5, 3);
+                }
+            }
+            if $s == 10 {
+                ego.walk(east, 10);
+                ego.play(5, 3);
+            }
+            if $s == 11 {
+                with ego.suspend_control {
+                    ego.play(5, 5);
+                    ego.walk(east, 20);
+                }
+            }
+            if $s == 12 {
+                with ego.suspend_control {
+                    ego.walk(east, 80, 4);
+                    ego.play(5, 3);
+                }
+            }
+            if $s == 13 {
+                with ego.suspend_control {
+                    ego.play(4, 2);
+                    ego.walk(east, 20);
+                }
+            }
+            if $s == 14 {
+                with ego.suspend_control {
+                    ego.play(4, 2);
+                    ego.walk(west, 8, 2);
+                }
+            }
+        }
+
+        on walk_end(ego) {
+            $e = $d;
+            $d = $c;
+            $c = $b;
+            $b = $a;
+            $a = 2;
+            if ego.has_control() {
+                $h += 1;
+            }
+        }
+        on play_end(ego) {
+            $e = $d;
+            $d = $c;
+            $c = $b;
+            $b = $a;
+            $a = 4;
+            if ego.has_control() {
+                $h += 1;
+            }
+        }
+    }
+
+    room cave {
+        on walk_end(ego) {
+            print("STALE");
+        }
+        on play_end(ego) {
+            print("STALE");
+        }
+    }
+
+    room lost {
+        on enter {
+            print("EXIT TAKEN");
+        }
+    }
+}
