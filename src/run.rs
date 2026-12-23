@@ -331,7 +331,7 @@ const LOG: &str = "dosbox-x.log";
 /// It runs in `dir` and mounts the game's directory by its relative name.
 /// `mount` is a DOS command line, in which a path could not be quoted safely.
 fn dosbox(program: &Path, dir: &Path, windowed: bool) -> io::Result<Command> {
-    let mut command = Command::new(find(program)?);
+    let mut command = command_from_here(program)?;
     // DOSBox-X takes settings from these, even with `-defaultconf`. They could
     // put files outside `dir`, or change the machine.
     for (name, _) in std::env::vars_os() {
@@ -365,30 +365,29 @@ fn dosbox(program: &Path, dir: &Path, windowed: bool) -> io::Result<Command> {
     Ok(command)
 }
 
-/// Finds `program` from the directory `qvc` runs in, for a command that runs
-/// in another one: a relative path, or a relative directory on the `PATH`,
-/// would otherwise be looked for there.
-fn find(program: &Path) -> io::Result<PathBuf> {
+/// A command for `program` that can run in another directory. A relative path
+/// to it, or a relative directory on the `PATH`, is still relative to the one
+/// `qvc` runs in.
+fn command_from_here(program: &Path) -> io::Result<Command> {
     if program.components().count() > 1 {
-        return std::path::absolute(program);
+        return Ok(Command::new(std::path::absolute(program)?));
     }
-    // Windows looks for the program before it changes directory.
+    #[cfg_attr(not(unix), expect(unused_mut))]
+    let mut command = Command::new(program);
+    // The system looks for the program, after changing directory, so give it
+    // a `PATH` that means the same there. Windows looks before that.
     #[cfg(unix)]
     if let Some(path) = std::env::var_os("PATH") {
-        use std::os::unix::fs::PermissionsExt;
         let here = std::env::current_dir()?;
-        for dir in std::env::split_paths(&path) {
+        let dirs = std::env::split_paths(&path)
             // An empty entry is the current directory, as joining it gives.
-            let candidate = here.join(dir).join(program);
-            let runs = std::fs::metadata(&candidate)
-                .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0);
-            if runs {
-                return Ok(candidate);
-            }
-        }
-        return Err(io::ErrorKind::NotFound.into());
+            .map(|dir| here.join(dir))
+            // A directory with a colon in its name cannot be on a `PATH`.
+            .filter(|dir| std::env::join_paths([dir]).is_ok());
+        let path = std::env::join_paths(dirs).map_err(io::Error::other)?;
+        command.env("PATH", path);
     }
-    Ok(program.to_path_buf())
+    Ok(command)
 }
 
 /// Waits for the runner to end. If `qvc` is interrupted, stops the runner,

@@ -47,8 +47,18 @@ fn main() {
         }
         std::fs::write("game/SAVE.1", "x").unwrap();
         println!("the mock's output");
-        for (name, value) in std::env::vars() {
-            log += &format!("variable {name}={value}\n");
+        // Only what the tests need to know: the environment can hold secrets,
+        // so no other name, and no value, goes in the log.
+        for (name, _) in std::env::vars_os() {
+            let name = name.to_string_lossy();
+            if name.to_ascii_uppercase().starts_with("DOSBOX_") {
+                log += &format!("setting {name}\n");
+            }
+        }
+        for name in ["DOSBOX", "MY_DOSBOX_NOTE"] {
+            if std::env::var_os(name).is_some_and(|value| value == "kept") {
+                log += &format!("kept {name}\n");
+            }
         }
     }
     log += "end\n";
@@ -429,17 +439,14 @@ fn dosbox_settings_are_not_inherited() {
         .unwrap();
     assert!(out.status.success(), "{}", stderr(&out));
     let log = test.log().unwrap();
-    let variables: Vec<_> = log
+    let settings: Vec<_> = log
         .iter()
-        .filter_map(|line| line.strip_prefix("variable "))
+        .filter(|line| line.starts_with("setting "))
         .collect();
-    let settings = variables
-        .iter()
-        .filter(|line| line.to_ascii_uppercase().starts_with("DOSBOX_"));
-    assert_eq!(settings.count(), 0, "{variables:?}");
+    assert!(settings.is_empty(), "{settings:?}");
     // Others are left alone.
-    assert!(variables.contains(&"DOSBOX=kept"));
-    assert!(variables.contains(&"MY_DOSBOX_NOTE=kept"));
+    assert!(log.contains(&"kept DOSBOX".to_string()));
+    assert!(log.contains(&"kept MY_DOSBOX_NOTE".to_string()));
     // Save states go in the temporary directory.
     let saves = log.iter().skip_while(|line| *line != "-savedir").nth(1);
     let saves = Path::new(saves.expect("a directory for save states"));
@@ -488,6 +495,32 @@ fn dosbox_is_found_from_the_current_directory() {
     let stderr = stderr(&out);
     assert!(stderr.contains("cannot find `dosbox-x`"), "{stderr}");
     assert!(stderr.contains("install DOSBox-X"), "{stderr}");
+    test.assert_clean();
+}
+
+/// A program on the `PATH` that this user may not run is passed over for a
+/// later one, although others may run it.
+#[cfg(unix)]
+#[test]
+fn a_dosbox_that_cannot_be_run_is_passed_over() {
+    use std::os::unix::fs::PermissionsExt;
+    let test = Test::new("sierra unsuitable", HELLO);
+    let mut command = sierra(&test);
+    let unsuitable = directory(test.dir.join("unsuitable"), &["dosbox-x"]);
+    let program = unsuitable.join("dosbox-x");
+    // Its owner may not run it, and everyone else may.
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o611)).unwrap();
+    let error = Command::new(&program).spawn().map(|_| ()).unwrap_err();
+    if error.kind() != std::io::ErrorKind::PermissionDenied {
+        eprintln!("skipped: this user can run anything");
+        return;
+    }
+    let mock_dir = mock().parent().unwrap();
+    let path = std::env::join_paths([Path::new("unsuitable"), mock_dir]).unwrap();
+    let out = command.current_dir(&test.dir).env("PATH", path).output();
+    let out = out.unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(test.log().is_some());
     test.assert_clean();
 }
 
