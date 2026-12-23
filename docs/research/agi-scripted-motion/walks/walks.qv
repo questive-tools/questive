@@ -1,0 +1,213 @@
+// Scripted walks, for check.py, which draws the art and plays this.
+//
+// F1 starts the next of ten walks, each from a position of its own. Every
+// walk's end is reported: s, the walk; n, how many have ended since F1, F3 or
+// F4; c, whether the player has control; b, whether it was blocked; and where
+// `ego` is. No exit may be taken, and the gull must go on flapping.
+
+object ego {
+    location = beach;
+    view = small;
+    x = 60;
+    y = 100;
+}
+view small {
+    file = "small.agv";
+    walk_from = 1;
+}
+view wide {
+    file = "wide.agv";
+}
+view six {
+    file = "six.agv";
+    walk_from = 1;
+}
+
+unmanaged object gull {
+    view = gull_view;
+}
+view gull_view {
+    file = "gull.agv";
+}
+picture wall {
+    file = "wall.agp";
+}
+
+object shell {
+    name = "a shell";
+    words = "shell";
+    location = ego;
+    on drop {
+        default();
+        ego.walk(west, 30, 2);
+    }
+}
+
+var $s = 0;
+var $n = 0;
+var $c = 0;
+var $b = 0;
+
+area coast {
+    on key(F2) {
+        $c = 0;
+        $b = 0;
+        if ego.has_control() {
+            $c = 1;
+        }
+        if ego.walk_blocked() {
+            $b = 1;
+        }
+        let $x = ego.x();
+        let $y = ego.y();
+        print("key c$c b$b x$x y$y");
+    }
+
+    room beach {
+        north = lost;
+        south = lost;
+        east = lost;
+        west = lost;
+        picture = wall;
+
+        on draw {
+            ego.set_view(small);
+            if $s == 1 || $s == 2 {
+                ego.set_view(wide);
+            }
+            if $s == 10 {
+                ego.set_view(six);
+            }
+        }
+
+        on enter {
+            gull.show(20, 60);
+            // The cels of `wide` push it back from the right edge.
+            if $s == 1 {
+                ego.walk(east, 30);
+            }
+            if $s == 2 {
+                with ego.suspend_control {
+                    ego.walk(north, 30);
+                }
+            }
+            if $s == 3 {
+                with ego.suspend_control {
+                    ego.walk(east, 60);
+                }
+            }
+            if $s == 4 {
+                ego.walk(north, 255);
+            }
+            if $s == 5 {
+                ego.walk(west, 8, 2);
+            }
+            if $s == 6 {
+                ego.walk(west, 0);
+            }
+            if $s == 7 {
+                ego.walk(east, 20, 7);
+            }
+            if $s == 8 {
+                ego.walk(south, 255, 3);
+            }
+            if $s == 9 {
+                ego.walk(west, 4, 2);
+            }
+            if $s == 10 {
+                with ego.suspend_control {
+                    ego.walk(west, 24, 2);
+                }
+            }
+        }
+
+        on walk_end(ego) {
+            $n += 1;
+            $c = 0;
+            $b = 0;
+            if ego.has_control() {
+                $c = 1;
+            }
+            if ego.walk_blocked() {
+                $b = 1;
+            }
+            let $x = ego.x();
+            let $y = ego.y();
+            print("end s$s n$n c$c b$b x$x y$y");
+            // F3's walks go on under one hold.
+            if $s == 0 && $n < 3 && $c == 0 {
+                ego.walk(east, 10, 5);
+            }
+        }
+
+        on key(F1) {
+            $s += 1;
+            $n = 0;
+            if $s == 1 {
+                ego.move_to(beach, 140, 100);
+            }
+            if $s == 2 {
+                ego.move_to(beach, 148, 150);
+            }
+            if $s == 3 {
+                ego.move_to(beach, 100, 110);
+            }
+            if $s == 4 {
+                ego.move_to(beach, 60, 50);
+            }
+            if $s == 5 {
+                ego.move_to(beach, 8, 100);
+            }
+            if $s == 6 {
+                ego.move_to(beach, 0, 100);
+            }
+            if $s == 7 {
+                ego.move_to(beach, 60, 100);
+            }
+            if $s == 8 {
+                ego.move_to(beach, 60, 150);
+            }
+            if $s == 9 {
+                ego.move_to(beach, 3, 100);
+            }
+            if $s == 10 {
+                ego.move_to(beach, 60, 100);
+            }
+        }
+        on key(F3) {
+            $n = 0;
+            with ego.suspend_control {
+                ego.walk(west, 10, 5);
+            }
+        }
+        on key(F4) {
+            $n = 9;
+            ego.walk(west, 40);
+        }
+        on key(F6) {
+            ego.move_to(cave);
+        }
+        on key(F8) {
+            ego.stop();
+        }
+    }
+
+    room cave {
+        on enter {
+            $c = 0;
+            if ego.has_control() {
+                $c = 1;
+            }
+            print("cave c$c");
+        }
+        on walk_end(ego) {
+            print("STALE");
+        }
+    }
+
+    room lost {
+        on enter {
+            print("EXIT TAKEN");
+        }
+    }
+}

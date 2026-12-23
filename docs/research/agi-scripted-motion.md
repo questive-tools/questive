@@ -122,5 +122,5 @@ At normal speed the interpreter runs 10 cycles a second, so all of them leave ti
 
 ## To verify
 
-- On 2.936 and ScummVM, with the implementation: an arrow key held from before a scripted walk until after control returns; `ego` moved by `FindPosn` during a walk; a scripted walk against another object; exits, which the probe does not have; restarting; and a room change during a walk or a one-shot loop. A restore during a walk or a loop, and one in a new session, were not tested either.
+- On 2.936 and ScummVM, with the implementation: a scripted walk against another object; a room change or a restart during a one-shot loop; and a restore in a new session. The rest of this list was checked for walks with #179 (see [the AGI backend](../agi-backend.md#scripted-walks)).
 - On physical hardware: all of the above. On phaistos, once it is available: the speed builds, compared with the table above.

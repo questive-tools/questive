@@ -10,7 +10,7 @@
 //! area       = "area" IDENT "{" ( binding | "room" ... | area | handler )* "}"
 //! property   = IDENT "=" expr ( "," expr )* ";"
 //! binding    = ( "var" | "let" ) VAR "=" expr ";"
-//! handler    = "on" IDENT block
+//! handler    = "on" IDENT [ "(" [ expr ( "," expr )* ] ")" ] block
 //! block      = "{" stmt* "}"
 //! stmt       = call | method | assign | property | if | with | binding | block
 //! call       = IDENT "(" [ expr ( "," expr )* ] ")" ";"
