@@ -118,6 +118,18 @@ pub enum Instr {
     /// `step.size(oN, vM)`: moves object N by the number of pixels in
     /// variable M at a time.
     StepSize(u8, u8),
+    /// `cycle.time(oN, vM)`: advances object N's cels once every so many
+    /// cycles, the number in variable M.
+    CycleTime(u8, u8),
+    /// `normal.cycle(oN)`: makes object N's cels go round and round, ending
+    /// an `end.of.loop`, and starts them.
+    NormalCycle(u8),
+    /// `end.of.loop(oN, fM)`: shows object N's cels from the current one to
+    /// its loop's last, then sets flag M and stops them.
+    EndOfLoop(u8, u8),
+    /// `set.loop.v(oN, vM)`: gives object N the loop whose number is in
+    /// variable M.
+    SetLoopV(u8, u8),
     /// `fix.loop(oN)`: keeps object N's loop as it moves.
     FixLoop(u8),
     /// `release.loop(oN)`: lets the interpreter choose object N's loop from
@@ -246,6 +258,10 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
             Instr::CurrentLoop(object, var) => out.extend([0x33, *object, *var]),
             Instr::NumberOfLoops(object, var) => out.extend([0x35, *object, *var]),
             Instr::StepSize(object, var) => out.extend([0x4F, *object, *var]),
+            Instr::CycleTime(object, var) => out.extend([0x4C, *object, *var]),
+            Instr::NormalCycle(object) => out.extend([0x48, *object]),
+            Instr::EndOfLoop(object, flag) => out.extend([0x49, *object, *flag]),
+            Instr::SetLoopV(object, var) => out.extend([0x2C, *object, *var]),
             Instr::FixLoop(object) => out.extend([0x2D, *object]),
             Instr::ReleaseLoop(object) => out.extend([0x2E, *object]),
             Instr::LastCel(object, var) => out.extend([0x31, *object, *var]),

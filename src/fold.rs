@@ -25,6 +25,8 @@ pub struct Limits {
     pub max: u32,
     /// The target's name, for diagnostics.
     pub target: &'static str,
+    /// The most loops any view `ego` can have has, if that is known.
+    pub ego_loops: Option<u32>,
 }
 
 /// A game's bindings and statements, folded.
@@ -58,6 +60,8 @@ pub struct FoldedArea {
     pub on_key: Vec<Vec<Stmt>>,
     /// The bodies of its `on walk_end` handlers, in the same order.
     pub on_walk_end: Vec<Vec<Stmt>>,
+    /// The bodies of its `on play_end` handlers, in the same order.
+    pub on_play_end: Vec<Vec<Stmt>>,
     /// The area's local bindings, unchanged.
     pub locals: Vec<Local>,
 }
@@ -71,6 +75,8 @@ pub struct FoldedRoom {
     pub on_key: Vec<Vec<Stmt>>,
     /// The bodies of its `on walk_end` handlers, in the same order.
     pub on_walk_end: Vec<Vec<Stmt>>,
+    /// The bodies of its `on play_end` handlers, in the same order.
+    pub on_play_end: Vec<Vec<Stmt>>,
     /// The room's local bindings, unchanged.
     pub locals: Vec<Local>,
 }
@@ -81,6 +87,7 @@ impl FoldedArea {
         self.on_key
             .iter()
             .chain(&self.on_walk_end)
+            .chain(&self.on_play_end)
             .map(Vec::as_slice)
     }
 }
@@ -91,6 +98,7 @@ impl FoldedRoom {
         self.on_key
             .iter()
             .chain(&self.on_walk_end)
+            .chain(&self.on_play_end)
             .map(Vec::as_slice)
     }
 }
@@ -143,12 +151,14 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
                 .map(|handler| folder.stmts(&handler.body))
                 .collect();
             let on_walk_end = area.on_walk_end.iter().map(|b| folder.stmts(b)).collect();
+            let on_play_end = area.on_play_end.iter().map(|b| folder.stmts(b)).collect();
             FoldedArea {
                 bindings,
                 on_enter,
                 on_exit,
                 on_key,
                 on_walk_end,
+                on_play_end,
                 locals: area.locals.clone(),
             }
         })
@@ -185,12 +195,14 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
                 .map(|handler| folder.stmts(&handler.body))
                 .collect();
             let on_walk_end = room.on_walk_end.iter().map(|b| folder.stmts(b)).collect();
+            let on_play_end = room.on_play_end.iter().map(|b| folder.stmts(b)).collect();
             FoldedRoom {
                 bindings,
                 on_draw,
                 on_enter,
                 on_key,
                 on_walk_end,
+                on_play_end,
                 locals: room.locals.clone(),
             }
         })
@@ -305,7 +317,8 @@ impl Folder {
             | Stmt::Picture { .. }
             | Stmt::Default { .. }
             | Stmt::Stop { .. }
-            | Stmt::EndHandler
+            | Stmt::ReleaseLoop { .. }
+            | Stmt::EndHandler { .. }
             | Stmt::SetView { .. } => stmt.clone(),
             Stmt::Walk {
                 direction,
@@ -315,7 +328,20 @@ impl Folder {
             } => Stmt::Walk {
                 direction: *direction,
                 distance: self.expr(distance),
-                step: self.step(step),
+                step: self.at_least_1(
+                    step,
+                    "the step given to `ego.walk`",
+                    "it is how many pixels `ego` moves at a time, so with 0 it would never move",
+                ),
+                span: *span,
+            },
+            Stmt::Play { number, time, span } => Stmt::Play {
+                number: self.ego_loop(number, "ego.play"),
+                time: self.at_least_1(
+                    time,
+                    "the time given to `ego.play`",
+                    "it is how long each cel is shown, so with 0 the loop would never advance",
+                ),
                 span: *span,
             },
             Stmt::MoveEgo {
@@ -438,10 +464,12 @@ impl Folder {
                     self.draw_expr_uses(x);
                     self.draw_expr_uses(y);
                 }
-                // `on draw` has none of the statements about walks.
+                // `on draw` has none of the statements about walks and plays.
                 Stmt::Walk { .. }
+                | Stmt::Play { .. }
+                | Stmt::ReleaseLoop { .. }
                 | Stmt::Stop { .. }
-                | Stmt::EndHandler
+                | Stmt::EndHandler { .. }
                 | Stmt::Print { .. }
                 | Stmt::Quit { .. }
                 | Stmt::Picture { .. }
@@ -461,6 +489,7 @@ impl Folder {
                 self.draw_expr_uses(lhs);
                 self.draw_expr_uses(rhs);
             }
+            Expr::HasLoop { number, .. } => self.draw_expr_uses(number),
             Expr::Int { .. } | Expr::Bool { .. } | Expr::IsIn { .. } | Expr::Ego { .. } => {}
         }
     }
@@ -514,30 +543,63 @@ impl Folder {
         value
     }
 
-    /// Folds the `STEP` of an `ego.walk`, which must be known, and at least
-    /// 1.
-    fn step(&mut self, written: &Expr) -> Expr {
+    /// Folds an argument that must be known, called `what`, and returns it
+    /// with its value, or `None` if an error has been reported.
+    fn known_argument(&mut self, written: &Expr, what: &str) -> (Expr, Option<i128>) {
         let errors = self.diagnostics.len();
         let value = self.expr(written);
-        if self.diagnostics.len() > errors {
-            return value;
-        }
-        let error = match self.limits.known(&value) {
-            None => Diagnostic::error(
-                "the step given to `ego.walk` must be known when the game is compiled",
-            )
-            .with_note(
-                "use an integer literal, `let` bindings with known values, and arithmetic on \
-                 them",
-            ),
-            Some(Value::Int(0)) => {
-                Diagnostic::error("the step given to `ego.walk` must be at least 1").with_note(
-                    "it is how many pixels `ego` moves at a time, so with 0 it would never move",
-                )
+        let known = match self.limits.known(&value) {
+            _ if self.diagnostics.len() > errors => None,
+            Some(Value::Int(known)) => Some(known),
+            _ => {
+                self.diagnostics.push(
+                    Diagnostic::error(format!("{what} must be known when the game is compiled"))
+                        .with_span(written.span())
+                        .with_note(
+                            "use an integer literal, `let` bindings with known values, and \
+                         arithmetic on them",
+                        ),
+                );
+                None
             }
-            Some(_) => return value,
         };
-        self.diagnostics.push(error.with_span(written.span()));
+        (value, known)
+    }
+
+    /// Folds an argument that must be known, and at least 1 for the reason
+    /// `why`.
+    fn at_least_1(&mut self, written: &Expr, what: &str, why: &str) -> Expr {
+        let (value, known) = self.known_argument(written, what);
+        if known == Some(0) {
+            self.diagnostics.push(
+                Diagnostic::error(format!("{what} must be at least 1"))
+                    .with_span(written.span())
+                    .with_note(why),
+            );
+        }
+        value
+    }
+
+    /// Folds the `LOOP` given to `method`, which must be known, and a loop
+    /// of some view `ego` can have.
+    fn ego_loop(&mut self, written: &Expr, method: &str) -> Expr {
+        let (value, known) = self.known_argument(written, &format!("the loop given to `{method}`"));
+        if let (Some(number), Some(loops)) = (known, self.limits.ego_loops)
+            && number >= i128::from(loops)
+        {
+            let has = match loops {
+                1 => "its views have only loop 0".to_string(),
+                _ => format!(
+                    "loops are numbered from 0, and its views have none past {}",
+                    loops - 1
+                ),
+            };
+            self.diagnostics.push(
+                Diagnostic::error(format!("no view `ego` can have has loop {number}"))
+                    .with_span(written.span())
+                    .with_note(has),
+            );
+        }
         value
     }
 
@@ -556,6 +618,10 @@ impl Folder {
             // Where an object is is never known when the game is compiled,
             // and neither is anything about `ego`.
             Expr::Bool { .. } | Expr::IsIn { .. } | Expr::Ego { .. } => expr.clone(),
+            Expr::HasLoop { number, span } => Expr::HasLoop {
+                number: Box::new(self.ego_loop(number, "ego.has_loop")),
+                span: *span,
+            },
             Expr::Var { var, span } => {
                 let known = match var {
                     Var::Global(index) => self.globals[*index],
@@ -656,6 +722,7 @@ impl Limits {
             | Expr::Not { .. }
             | Expr::Binary { .. }
             | Expr::IsIn { .. }
+            | Expr::HasLoop { .. }
             | Expr::Ego { .. } => None,
         }
     }
@@ -740,6 +807,7 @@ mod tests {
     const AGI: Limits = Limits {
         max: 255,
         target: "AGI",
+        ego_loops: None,
     };
 
     /// Checks and folds a game with `items` at the top level and `room`

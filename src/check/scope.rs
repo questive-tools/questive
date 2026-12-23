@@ -626,6 +626,9 @@ impl<'a> Scope<'a> {
                 not_a_value(diagnostics, name.span, Some(&name.name));
                 None
             }
+            ast::Expr::Method(call) if call.method.name == "has_loop" => {
+                Some((super::loop_query(call, self, diagnostics)?, Type::Bool))
+            }
             ast::Expr::Method(call) => {
                 let expr = super::query(call, &self.objects, diagnostics)?;
                 let ty = match expr {

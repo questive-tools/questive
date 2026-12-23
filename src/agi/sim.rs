@@ -40,14 +40,14 @@ pub enum Event {
 /// mappings, the inventory items' rooms and the animated objects.
 #[derive(Clone)]
 pub struct Saved {
-    vars: [u8; 256],
+    pub vars: [u8; 256],
     flags: [bool; 256],
     script: Vec<Entry>,
     keys: Vec<[u8; 3]>,
     items: Vec<u8>,
     objects: [Object; OBJECTS],
     input: bool,
-    control: bool,
+    pub control: bool,
 }
 
 /// The animated objects a Questive game has.
@@ -81,6 +81,16 @@ pub struct Object {
     pub extra_step: u8,
     /// Whether `fix.loop` keeps its loop as it moves.
     pub fixed: bool,
+    /// The flag `end.of.loop` sets at its loop's last cel, while it plays
+    /// the loop.
+    pub playing: Option<u8>,
+    /// Whether `end.of.loop` keeps its cel at the next advance (`NOADVANC`
+    /// in Sierra's `ANIMATE.C`).
+    pub waiting: bool,
+    /// How many cycles more than one each cel is shown for (`cycle.time`),
+    /// and how many of them are left before the next advance.
+    pub extra_time: u8,
+    pub clock: u8,
 }
 
 impl Object {
@@ -113,7 +123,7 @@ pub struct Machine {
     strings: [String; 12],
     /// What has happened since the events were last taken.
     events: Vec<Event>,
-    quit: bool,
+    pub quit: bool,
     /// The script buffer since the last `new.room`.
     script: Vec<Entry>,
     /// The most entries the script buffer has held.
@@ -255,8 +265,30 @@ impl Machine {
         if lp != SAME && !ego.fixed {
             ego.show(loops, lp);
         }
-        if ego.cycling {
-            ego.cel = (ego.cel + 1) % loops[usize::from(ego.lp)];
+        let mut dir = dir;
+        if ego.cycling && ego.clock > 0 {
+            ego.clock -= 1;
+        } else if ego.cycling {
+            ego.clock = ego.extra_time;
+            let cels = loops[usize::from(ego.lp)];
+            if std::mem::take(&mut ego.waiting) {
+            } else if let Some(flag) = ego.playing {
+                // `AdvanceCel` in Sierra's `ADVANCEL.C`: at the last cel, it
+                // also clears `ego`'s direction, which `v6` is copied from in
+                // the next cycle unless the player has control.
+                ego.cel = (ego.cel + 1).min(cels - 1);
+                if ego.cel == cels - 1 {
+                    self.flags[usize::from(flag)] = true;
+                    ego.playing = None;
+                    ego.cycling = false;
+                    dir = 0;
+                    if !self.control {
+                        self.vars[EGO_DIR] = 0;
+                    }
+                }
+            } else {
+                ego.cel = (ego.cel + 1) % cels;
+            }
         }
         if !self.blocked {
             let (dx, dy) = [
@@ -569,6 +601,7 @@ impl Machine {
                         object.drawn = false;
                         object.animated = false;
                         object.extra_step = 0;
+                        (object.extra_time, object.clock) = (0, 0);
                     }
                     self.record(Entry::LoadLogic(arg(0)));
                     return Some(Stop::NewRoom);
@@ -686,6 +719,7 @@ impl Machine {
                     if !object.animated {
                         (object.animated, object.cycling) = (true, true);
                         object.fixed = false;
+                        (object.playing, object.waiting) = (None, false);
                     }
                     2
                 }
@@ -709,15 +743,42 @@ impl Machine {
                 }
                 0x7D | 0x7E | 0x80 => 1,
                 0x2F => {
-                    self.object(arg(0)).cel = arg(1);
+                    let object = self.object(arg(0));
+                    object.cel = arg(1);
+                    object.waiting = false;
                     3
                 }
-                0x2B => {
+                0x48 => {
+                    let object = self.object(arg(0));
+                    object.playing = None;
+                    object.cycling = true;
+                    2
+                }
+                0x49 => {
+                    let object = self.object(arg(0));
+                    object.playing = Some(arg(1));
+                    (object.waiting, object.cycling) = (true, true);
+                    self.flags[usize::from(arg(1))] = false;
+                    3
+                }
+                0x4C => {
+                    let time = self.vars[var(1)];
+                    let object = self.object(arg(0));
+                    object.extra_time = time.checked_sub(1).expect("a time");
+                    object.clock = object.extra_time;
+                    3
+                }
+                0x2B | 0x2C => {
+                    let lp = if op == 0x2B {
+                        arg(1)
+                    } else {
+                        self.vars[var(1)]
+                    };
                     let object = &mut self.objects[usize::from(arg(0))];
                     let view = object.view.expect("`set.loop` needs a view");
                     let loops = &self.views[usize::from(view)];
-                    assert!(usize::from(arg(1)) < loops.len(), "no such loop");
-                    object.show(loops, arg(1));
+                    assert!(usize::from(lp) < loops.len(), "no such loop");
+                    object.show(loops, lp);
                     3
                 }
                 0x33 => {

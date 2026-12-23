@@ -122,5 +122,5 @@ At normal speed the interpreter runs 10 cycles a second, so all of them leave ti
 
 ## To verify
 
-- On 2.936 and ScummVM, with the implementation: a scripted walk against another object; a room change or a restart during a one-shot loop; and a restore in a new session. The rest of this list was checked for walks with #179 (see [the AGI backend](../agi-backend.md#scripted-walks)).
+- On 2.936 and ScummVM, with the implementation: a scripted walk against another object; and a restore in a new session. The rest of this list was checked for walks with #179, and for one-shot loops with #180 (see [the AGI backend](../agi-backend.md#scripted-walks)).
 - On physical hardware: all of the above. On phaistos, once it is available: the speed builds, compared with the table above.

@@ -55,3 +55,7 @@ python3 walks/check.py INTERPRETERDIR ends save    # some of them
 ```
 
 It needs the same programs as `run.py`. Compare each script's two sheets by eye. A walk cut short by a report, such as those in `chain` and `cancel`, can differ by a pixel between the interpreters, as the keys are timed by the clock.
+
+## One-shot animations
+
+[`plays/plays.qv`](plays/plays.qv) checks `ego.play` in the same way (see [the AGI backend](../../agi-backend.md#playing-a-loop-once)), and `python3 plays/check.py INTERPRETERDIR` writes its sheets to `target/plays`. A walk of one pixel in each cycle times the plays beside it, so `x` in a report of a play's end, less the 20 the walk starts from, is how many cycles the play took. Both use [`emulators.py`](emulators.py) to run the interpreters.

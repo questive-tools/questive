@@ -60,10 +60,10 @@ use crate::source::Span;
 
 use super::logic::{Cond, Instr};
 use super::lower::{
-    EGO_DIR_VAR, EGO_X_VAR, FORMAT_STRINGS, LAST_X_VAR, Messages, NEW_ROOM_FLAG, PLACE_EGO_FLAG,
-    Piece, STILL_FLAG, check_text, encode, escape, item_room,
+    EGO_DIR_VAR, EGO_X_VAR, EGO_Y_VAR, FORMAT_STRINGS, LAST_X_VAR, LAST_Y_VAR, Messages,
+    NEW_ROOM_FLAG, PLACE_EGO_FLAG, Piece, STILL_FLAG, check_text, encode, escape, item_room,
 };
-use super::walk;
+use super::{play, walk};
 
 /// The variables Questive may use: all but v0 to v26, which the
 /// interpreter uses, a margin above them, and v200 to v205, which the
@@ -114,8 +114,8 @@ pub const STANDING_CEL: u8 = 0;
 
 /// Set when `ego` is to start its walk again at the end of the cycle, for
 /// the view it was given last: `ego.set_view` clears it first. Only a game
-/// that gives `ego` a view with `walk_from = 1` reserves and uses it (see
-/// [`gives_walking_view`]).
+/// that needs it for a view with `walk_from = 1` reserves and uses it (see
+/// [`restarts_walk`]).
 pub const RESTART_WALK_FLAG: u8 = 204;
 
 /// Set while a `with ego.suspend_control` block keeps control of `ego` from
@@ -148,7 +148,12 @@ pub struct EgoUses {
     pub suspends: bool,
     /// It has anything to do with scripted walks.
     pub walks: bool,
-    /// It asks which way `ego` is facing.
+    /// It has anything to do with playing loops.
+    pub plays: bool,
+    /// It plays loops slowly: with a `TIME` that is not written as 1.
+    pub slow_plays: bool,
+    /// It asks which way `ego` is facing, or plays loops, which end with the
+    /// loop for that way.
     pub facing: bool,
 }
 
@@ -166,6 +171,7 @@ impl EgoUses {
             uses.stmts(&area.on_enter);
             uses.stmts(&area.on_exit);
             uses.walks |= !area.on_walk_end.is_empty();
+            uses.plays |= !area.on_play_end.is_empty();
             for stmts in area.repeated() {
                 uses.stmts(stmts);
             }
@@ -174,6 +180,7 @@ impl EgoUses {
             uses.stmts(&room.on_draw);
             uses.stmts(&room.on_enter);
             uses.walks |= !room.on_walk_end.is_empty();
+            uses.plays |= !room.on_play_end.is_empty();
             for stmts in room.repeated() {
                 uses.stmts(stmts);
             }
@@ -183,6 +190,7 @@ impl EgoUses {
                 uses.stmts(stmts);
             }
         }
+        uses.facing |= uses.plays;
         uses
     }
 
@@ -210,7 +218,12 @@ impl EgoUses {
                     self.walks = true;
                     self.expr(distance);
                 }
-                Stmt::Stop { .. } => self.walks = true,
+                Stmt::Play { time, .. } => {
+                    self.plays = true;
+                    self.slow_plays |= !matches!(time, Expr::Int { digits, .. } if digits == "1");
+                }
+                // This and `stop` do something only if something else
+                // starts a play or a walk.
                 // Positions are known, and only bindings are printed.
                 Stmt::Print { .. }
                 | Stmt::Quit { .. }
@@ -219,7 +232,9 @@ impl EgoUses {
                 | Stmt::Default { .. }
                 | Stmt::Move { .. }
                 | Stmt::MoveEgo { .. }
-                | Stmt::EndHandler
+                | Stmt::ReleaseLoop { .. }
+                | Stmt::Stop { .. }
+                | Stmt::EndHandler { .. }
                 | Stmt::SetView { .. } => {}
             }
         }
@@ -238,7 +253,11 @@ impl EgoUses {
                 self.expr(lhs);
                 self.expr(rhs);
             }
-            Expr::Int { .. } | Expr::Bool { .. } | Expr::Var { .. } | Expr::IsIn { .. } => {}
+            Expr::Int { .. }
+            | Expr::Bool { .. }
+            | Expr::Var { .. }
+            | Expr::HasLoop { .. }
+            | Expr::IsIn { .. } => {}
         }
     }
 
@@ -256,7 +275,9 @@ impl EgoUses {
     /// among four walking loops. This comes last, so that a suspended
     /// cycle changes nothing, and neither does one of a scripted walk, whose
     /// direction is not the player's.
-    pub fn each_cycle(self) -> Vec<Instr> {
+    ///
+    /// `restarts` is whether the game uses [`RESTART_WALK_FLAG`].
+    pub fn each_cycle(self, restarts: bool) -> Vec<Instr> {
         let mut out = Vec::new();
         if self.control {
             out.push(Instr::If(
@@ -266,6 +287,9 @@ impl EgoUses {
         }
         if self.walks {
             out.extend(walk::each_cycle(self));
+        }
+        if self.plays {
+            out.extend(play::each_cycle(self, restarts));
         }
         let walking = || Cond::IsSet(walk::WALK_FLAG);
         if self.control {
@@ -315,12 +339,13 @@ pub struct Arrival {
     pub placed: bool,
 }
 
-/// Whether `game` gives `ego`, with `ego.set_view`, a view whose standing
-/// cel is not part of its walk.
-pub fn gives_walking_view(game: &Game) -> bool {
-    game.ego_views
-        .iter()
-        .any(|&(view, _)| game.views[view].walk_from == 1)
+/// Whether `game` can start `ego`'s walk again at a cel that is not its
+/// standing cel: by giving it a view that keeps that out of the walk, with
+/// `ego.set_view`, or by releasing a loop played while it has one.
+pub fn restarts_walk(game: &Game) -> bool {
+    let kept = |view: usize| game.views[view].walk_from == 1;
+    game.ego_views.iter().any(|&(view, _)| kept(view))
+        || (EgoUses::new(game).plays && game.ego_view.is_some_and(kept))
 }
 
 /// Shows a step of the walk rather than the standing cel, after `ego` has
@@ -426,10 +451,20 @@ pub fn ego_moves(stmts: &[Stmt], found: &mut impl FnMut(usize, bool)) {
             | Stmt::Move { .. }
             | Stmt::Walk { .. }
             | Stmt::Stop { .. }
-            | Stmt::EndHandler
+            | Stmt::Play { .. }
+            | Stmt::ReleaseLoop { .. }
+            | Stmt::EndHandler { .. }
             | Stmt::SetView { .. } => {}
         }
     }
+}
+
+/// The value of an argument that is known when the game is compiled.
+fn known(expr: &Expr) -> u8 {
+    let Expr::Int { digits, .. } = expr else {
+        unreachable!("the argument is known");
+    };
+    digits.parse().expect("folded integers are in range")
 }
 
 /// The message shown when a program divides by zero.
@@ -514,7 +549,7 @@ fn reserved(game: &Game) -> (Vec<u8>, Vec<u8>) {
     if commands_move_ego(game) {
         vars.push(DESTINATION_VAR);
     }
-    if gives_walking_view(game) {
+    if restarts_walk(game) {
         flags.push(RESTART_WALK_FLAG);
     }
     let uses = EgoUses::new(game);
@@ -527,6 +562,11 @@ fn reserved(game: &Game) -> (Vec<u8>, Vec<u8>) {
     if uses.walks {
         vars.extend(walk::VARS);
         flags.extend(walk::FLAGS);
+    }
+    if uses.plays {
+        let (play_vars, play_flags) = play::reserved(uses);
+        vars.extend(play_vars);
+        flags.extend(play_flags);
     }
     (vars, flags)
 }
@@ -725,12 +765,6 @@ fn out_of_storage(span: Span, ty: Type, size: usize) -> Diagnostic {
         ))
 }
 
-/// Ends the hold on `ego`'s control that a `with ego.suspend_control` block
-/// began, once nothing scripted is under way (see [`Code::settle`]).
-fn end_hold() -> [Instr; 2] {
-    [Instr::Reset(HOLD_FLAG), Instr::PlayerControl]
-}
-
 /// How many `default()` statements `stmts` contain, even ones that can
 /// never run.
 fn defaults(stmts: &[Stmt]) -> usize {
@@ -825,6 +859,8 @@ pub struct Code<'a> {
     walks: &'a [Option<bool>],
     /// Whether the game uses [`RESTART_WALK_FLAG`].
     restarts: bool,
+    /// The number of each view `ego` can have, and how many loops it has.
+    ego_loops: &'a [(u8, u8)],
     /// The logic number of each of the game's rooms.
     rooms: &'a [u8],
     /// The animated objects showing the game's objects.
@@ -834,8 +870,8 @@ pub struct Code<'a> {
     /// Whether the code is a room's `on draw`, where assigning `picture`
     /// only chooses the picture the room will be shown with.
     drawing: bool,
-    /// Whether the code is an `on key` or `on walk_end` handler, which
-    /// cannot change the picture.
+    /// Whether the code is an `on key`, `on walk_end` or `on play_end`
+    /// handler, which cannot change the picture.
     keying: bool,
     /// Where `ego` is about to be put, for its position before the room has
     /// set it up.
@@ -845,7 +881,8 @@ pub struct Code<'a> {
     /// Whether the code is in a `with ego.suspend_control` block, or runs
     /// because of one, as an `on exit` does.
     suspended: bool,
-    /// Whether the code is an `on walk_end` handler, or runs because of one.
+    /// Whether the code is an `on walk_end` or `on play_end` handler, or
+    /// runs because of one.
     /// The hold lasts at least until the last of them has run.
     ending: bool,
     /// Whether the code may run because of such a block in the main logic,
@@ -890,6 +927,7 @@ impl<'a> Code<'a> {
             views: &[],
             walks: &[],
             restarts: false,
+            ego_loops: &[],
             rooms: &[],
             animated: &NO_ANIMATED,
             world: None,
@@ -922,10 +960,17 @@ impl<'a> Code<'a> {
     /// Gives, for each of the game's views with `walk_from = 1`, whether
     /// being given it restarts `ego`'s walk (see [`super::lower`]'s
     /// `Walks`), and whether the game gives `ego` any of them (see
-    /// [`gives_walking_view`]).
+    /// [`restarts_walk`]).
     pub fn with_walks(mut self, walks: &'a [Option<bool>], given: bool) -> Self {
         self.walks = walks;
         self.restarts = given;
+        self
+    }
+
+    /// Gives the number of each view `ego` can have, and how many loops it
+    /// has.
+    pub fn with_ego_loops(mut self, loops: &'a [(u8, u8)]) -> Self {
+        self.ego_loops = loops;
         self
     }
 
@@ -972,6 +1017,8 @@ impl<'a> Code<'a> {
             self.area_handler(area, &folded.areas[area].on_exit, out);
         }
         self.keying = keying;
+        // `ego` keeps the loop it shows in the next room.
+        self.release_loop(out);
     }
 
     /// [`Code::leave`], for an object's handler, which may be suspending
@@ -980,6 +1027,83 @@ impl<'a> Code<'a> {
         self.commanded = true;
         self.leave(target, out);
         self.commanded = false;
+    }
+
+    /// Releases `ego`'s loop if a play has locked it.
+    fn release_loop(&self, out: &mut Vec<Instr>) {
+        let uses = self.storage.uses;
+        if !uses.plays {
+            return;
+        }
+        let scratch = self.scratch();
+        let walking: Vec<u8> = self
+            .views
+            .iter()
+            .zip(self.walks)
+            .filter(|(_, walks)| walks.is_some())
+            .filter_map(|(number, _)| *number)
+            .collect();
+        let step = if walking.len() == self.ego_loops.len() {
+            vec![show_step(scratch.0)]
+        } else {
+            walking
+                .into_iter()
+                .map(|view| Instr::If(Cond::EqualN(EGO_VIEW_VAR, view), vec![show_step(scratch.0)]))
+                .collect()
+        };
+        out.push(play::release(uses, scratch, step));
+    }
+
+    /// Two variables that are free between statements. The main logic's
+    /// handlers run between finding whether `ego` is still, which needs the
+    /// position it had, and remembering the one it has; a room's run before
+    /// both.
+    fn scratch(&self) -> (u8, u8) {
+        match self.room {
+            Some(_) => (EGO_X_VAR, EGO_Y_VAR),
+            None => (LAST_X_VAR, LAST_Y_VAR),
+        }
+    }
+
+    /// Sets `flag` if `ego`'s view has loop `number`, and clears it
+    /// otherwise.
+    fn has_loop(&self, number: u8, flag: u8, out: &mut Vec<Instr>) {
+        if self.always_has_loop(number) {
+            out.push(Instr::Set(flag));
+            return;
+        }
+        out.push(Instr::Reset(flag));
+        for &(view, loops) in self.ego_loops {
+            if loops > number {
+                let shown = Cond::EqualN(EGO_VIEW_VAR, view);
+                out.push(Instr::If(shown, vec![Instr::Set(flag)]));
+            }
+        }
+    }
+
+    /// Whether every view `ego` can have has loop `number`.
+    fn always_has_loop(&self, number: u8) -> bool {
+        self.ego_loops.iter().all(|&(_, loops)| loops > number)
+    }
+
+    /// `ego.play(NUMBER, TIME)`.
+    fn play(&mut self, number: &Expr, time: &Expr, span: Span, out: &mut Vec<Instr>) -> Option<()> {
+        if !self.always_has_loop(known(number)) {
+            let flag = self.temp_flag(span)?;
+            self.has_loop(known(number), flag, out);
+            let error = format!(
+                "Questive runtime error: ego's view has no loop {}.",
+                known(number)
+            );
+            let message = self.message(escape(&error), span)?;
+            out.push(Instr::If(
+                Cond::Not(Box::new(Cond::IsSet(flag))),
+                vec![Instr::Print(message), Instr::Quit(1)],
+            ));
+        }
+        let uses = self.storage.uses;
+        out.extend(play::start(uses, known(number), known(time), self.restarts));
+        Some(())
     }
 
     /// `with ego.suspend_control { BODY }`.
@@ -995,10 +1119,11 @@ impl<'a> Code<'a> {
         }
         let pools = self.pools;
         let mut joined = None;
-        // With scripted walks, any handler can run during a hold that an
+        // With scripted walks or plays, any handler can run during a hold an
         // earlier block began. A block that joins it does not end it, even if
-        // it stops the walk: the handler's end does.
-        if self.commanded || (self.storage.uses.walks && !self.ending) {
+        // it stops them: the handler's end does.
+        let uses = self.storage.uses;
+        if self.commanded || ((uses.walks || uses.plays) && !self.ending) {
             let Some(flag) = self.temp_flag(span) else {
                 self.check_messages(body);
                 return;
@@ -1037,20 +1162,29 @@ impl<'a> Code<'a> {
     }
 
     /// Ends the hold a `with` block began, if there is one and nothing it
-    /// waits for is left: no scripted walk, and no `on walk_end` handler
-    /// running or still to run.
+    /// waits for is left: no scripted walk or play, and no handler of their
+    /// ends running or still to run. That releases a locked loop, before the
+    /// player gets control.
     fn settle(&self, out: &mut Vec<Instr>) {
         let uses = self.storage.uses;
         if self.ending || !uses.suspends {
             return;
         }
-        if uses.walks {
+        let mut end = vec![Instr::Reset(HOLD_FLAG)];
+        self.release_loop(&mut end);
+        end.push(Instr::PlayerControl);
+        if uses.walks || uses.plays {
             let mut done = vec![Cond::IsSet(HOLD_FLAG)];
-            done.extend(walk::idle());
-            out.push(Instr::If(Cond::All(done), end_hold().to_vec()));
+            if uses.walks {
+                done.extend(walk::idle());
+            }
+            if uses.plays {
+                done.extend(play::idle());
+            }
+            out.push(Instr::If(Cond::All(done), end));
         } else {
             // Only the end of a block comes here, and nothing outlasts one.
-            out.extend(end_hold());
+            out.extend(end);
         }
     }
 
@@ -1058,10 +1192,23 @@ impl<'a> Code<'a> {
     /// each `on walk_end` handler in `handlers`, of an area or, for `None`,
     /// the room, unless one before it has discarded the event.
     pub fn walk_end(&mut self, handlers: &[(Option<usize>, &[Stmt])], out: &mut Vec<Instr>) {
-        if !self.storage.uses.walks {
-            return;
+        if self.storage.uses.walks {
+            self.end(walk::WALK_END_FLAG, handlers, out);
         }
-        let pending = || Cond::IsSet(walk::WALK_END_FLAG);
+    }
+
+    /// [`Code::walk_end`], for a play and `on play_end`, which comes after
+    /// it.
+    pub fn play_end(&mut self, handlers: &[(Option<usize>, &[Stmt])], out: &mut Vec<Instr>) {
+        if self.storage.uses.plays {
+            self.end(play::PLAY_END_FLAG, handlers, out);
+        }
+    }
+
+    /// Runs `handlers` for the event `flag` stands for. If the other event is
+    /// still to be handled, the hold does not end here.
+    fn end(&mut self, flag: u8, handlers: &[(Option<usize>, &[Stmt])], out: &mut Vec<Instr>) {
+        let pending = || Cond::IsSet(flag);
         let mut body = Vec::new();
         self.ending = true;
         for &(area, stmts) in handlers {
@@ -1074,7 +1221,7 @@ impl<'a> Code<'a> {
             }
         }
         self.ending = false;
-        body.push(Instr::Reset(walk::WALK_END_FLAG));
+        body.push(Instr::Reset(flag));
         self.settle(&mut body);
         out.push(Instr::If(pending(), body));
     }
@@ -1413,20 +1560,31 @@ impl<'a> Code<'a> {
             } => self.statement(
                 |code, out| {
                     let distance = code.int(distance, out)?;
-                    let Expr::Int { digits, .. } = step else {
-                        unreachable!("a step is known");
-                    };
-                    let step = digits.parse().expect("a checked step");
-                    out.extend(walk::start(*direction, distance, step, code.room.is_none()));
+                    let (uses, main) = (code.storage.uses, code.room.is_none());
+                    out.extend(walk::start(uses, *direction, distance, known(step), main));
                     Some(())
                 },
                 out,
             ),
-            Stmt::Stop { .. } => out.extend(walk::stop(self.storage.uses)),
+            Stmt::Play { number, time, span } => {
+                self.statement(|code, out| code.play(number, time, *span, out), out);
+            }
+            Stmt::ReleaseLoop { .. } => self.release_loop(out),
+            Stmt::Stop { .. } => {
+                let uses = self.storage.uses;
+                if uses.walks {
+                    out.extend(walk::stop(uses));
+                }
+                if uses.plays {
+                    out.extend(play::stop());
+                }
+            }
             // An `on exit` that a block's `ego.move_to` runs, or may be run by,
             // is not the end of that block's handler.
-            Stmt::EndHandler => {
-                if !self.suspended && !self.commanded {
+            Stmt::EndHandler { stops } => {
+                let uses = self.storage.uses;
+                let ends = uses.plays || (*stops && uses.walks);
+                if ends && !self.suspended && !self.commanded {
                     self.settle(out);
                 }
             }
@@ -1435,6 +1593,9 @@ impl<'a> Code<'a> {
             // room, which then uses the view chosen.
             Stmt::SetView { view, .. } => {
                 let number = self.views[*view].expect("a view `ego` is given is used");
+                if !self.drawing {
+                    self.release_loop(out);
+                }
                 out.push(Instr::AssignN(EGO_VIEW_VAR, number));
                 // A restart the last view asked for, in this cycle or
                 // before leaving the last room, is not this view's.
@@ -1444,14 +1605,7 @@ impl<'a> Code<'a> {
                 if !self.drawing {
                     out.extend([Instr::LoadView(number), Instr::SetView(EGO, number)]);
                     if let Some(restarts) = self.walks[*view] {
-                        // The main logic's handlers run between finding
-                        // whether `ego` is still, which needs the position
-                        // it had, and remembering the one it has; a room's
-                        // run before both.
-                        out.push(show_step(match self.room {
-                            Some(_) => EGO_X_VAR,
-                            None => LAST_X_VAR,
-                        }));
+                        out.push(show_step(self.scratch().0));
                         if restarts {
                             out.push(Instr::Set(RESTART_WALK_FLAG));
                         }
@@ -1787,6 +1941,7 @@ impl<'a> Code<'a> {
                     Expr::Not { .. }
                     | Expr::Binary { .. }
                     | Expr::IsIn { .. }
+                    | Expr::HasLoop { .. }
                     | Expr::Ego { .. } => {
                         unreachable!("an interpolation is a binding")
                     }
@@ -1828,7 +1983,9 @@ impl<'a> Code<'a> {
                 | Stmt::MoveEgo { .. }
                 | Stmt::Walk { .. }
                 | Stmt::Stop { .. }
-                | Stmt::EndHandler
+                | Stmt::Play { .. }
+                | Stmt::ReleaseLoop { .. }
+                | Stmt::EndHandler { .. }
                 | Stmt::SetView { .. } => {}
             }
         }
@@ -2002,6 +2159,9 @@ impl<'a> Code<'a> {
                     Instr::If(Cond::ObjInRoom(item(*object), temp), vec![Instr::Set(flag)]),
                 ]);
             }
+            Expr::HasLoop { number, .. } => {
+                self.has_loop(known(number), flag, out);
+            }
             // Those that are booleans are tested directly.
             Expr::Var { .. } | Expr::Int { .. } | Expr::Ego { .. } => {
                 unreachable!("not a boolean expression")
@@ -2014,7 +2174,7 @@ impl<'a> Code<'a> {
     fn is_bool(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Int { .. } => false,
-            Expr::Bool { .. } | Expr::Not { .. } | Expr::IsIn { .. } => true,
+            Expr::Bool { .. } | Expr::Not { .. } | Expr::IsIn { .. } | Expr::HasLoop { .. } => true,
             Expr::Ego { query, .. } => query.ty() == Type::Bool,
             Expr::Var { var, .. } => matches!(self.slot(*var), Slot::Flag(_)),
             Expr::Binary { op, .. } => !matches!(
@@ -2058,7 +2218,11 @@ impl<'a> Code<'a> {
                 query: query @ (EgoQuery::X | EgoQuery::Y),
                 span,
             } => self.position(*query == EgoQuery::X, *span, out),
-            Expr::Bool { .. } | Expr::Not { .. } | Expr::IsIn { .. } | Expr::Ego { .. } => {
+            Expr::Bool { .. }
+            | Expr::Not { .. }
+            | Expr::IsIn { .. }
+            | Expr::HasLoop { .. }
+            | Expr::Ego { .. } => {
                 unreachable!("not an integer")
             }
         }
@@ -2223,6 +2387,7 @@ mod tests {
     const AGI: crate::fold::Limits = crate::fold::Limits {
         max: 255,
         target: "AGI",
+        ego_loops: None,
     };
 
     /// Lowers the code of a game with `items` at the top level and `room`

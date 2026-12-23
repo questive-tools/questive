@@ -131,7 +131,7 @@ use super::code::{
     EGO_VIEW_VAR, PICTURE_VAR, RESTART_WALK_FLAG, STANDING_CEL,
 };
 use super::logic::{self, Cond, Instr};
-use super::{v2, view, walk};
+use super::{play, v2, view, walk};
 
 /// Set by the interpreter during the first cycle after `new.room`.
 pub(super) const NEW_ROOM_FLAG: u8 = 5;
@@ -163,8 +163,8 @@ pub(super) const EGO_DIR_VAR: u8 = 6;
 pub(super) const EGO_X_VAR: u8 = 201;
 pub(super) const EGO_Y_VAR: u8 = 202;
 pub(super) const LAST_X_VAR: u8 = 203;
-const LAST_Y_VAR: u8 = 204;
-const LAST_DIR_VAR: u8 = 205;
+pub(super) const LAST_Y_VAR: u8 = 204;
+pub(super) const LAST_DIR_VAR: u8 = 205;
 /// Set while `ego` is standing still.
 pub(super) const STILL_FLAG: u8 = 202;
 /// The keys of the interpreter's standard interfaces, as Sierra's games
@@ -315,7 +315,9 @@ pub struct Resources {
 /// This runs after the room's logic, which has given `ego` its view: in the
 /// first cycle in a room, `set.cel` would fail before that. [`remember`]
 /// follows it.
-fn standing() -> Vec<Instr> {
+///
+/// While `ego`'s loop is locked, this only finds out whether it is still.
+fn standing(uses: code::EgoUses) -> Vec<Instr> {
     let still = Instr::Set(STILL_FLAG);
     vec![
         Instr::GetPosn(EGO, EGO_X_VAR, EGO_Y_VAR),
@@ -330,11 +332,11 @@ fn standing() -> Vec<Instr> {
             vec![still],
         ),
         Instr::If(
-            Cond::IsSet(STILL_FLAG),
+            play::unless_locked(uses, Cond::IsSet(STILL_FLAG)),
             vec![Instr::StopCycling(EGO), Instr::SetCel(EGO, STANDING_CEL)],
         ),
         Instr::If(
-            Cond::Not(Box::new(Cond::IsSet(STILL_FLAG))),
+            play::unless_locked(uses, Cond::Not(Box::new(Cond::IsSet(STILL_FLAG)))),
             vec![Instr::StartCycling(EGO)],
         ),
     ]
@@ -403,6 +405,9 @@ fn turning(game: &Game, views: &[Option<view::Checked>], uses: code::EgoUses) ->
     if uses.walks {
         when.push(Cond::Not(Box::new(Cond::IsSet(walk::WALK_FLAG))));
     }
+    if uses.plays {
+        when.push(Cond::Not(Box::new(play::locked())));
+    }
     if turned == all.len() {
         let when = if when.len() == 1 {
             when.remove(0)
@@ -427,8 +432,9 @@ struct Walks {
     views: Vec<(u8, bool)>,
     /// Whether every view `ego` can have is one.
     all: bool,
-    /// Whether `ego.set_view` gives one.
-    given: bool,
+    /// Whether something starts `ego`'s walk again (see
+    /// [`code::restarts_walk`]).
+    restarts: bool,
 }
 
 impl Walks {
@@ -442,7 +448,7 @@ impl Walks {
             .collect();
         Walks {
             all: walks.len() == all.len(),
-            given: code::gives_walking_view(game),
+            restarts: code::restarts_walk(game),
             views: walks,
         }
     }
@@ -460,14 +466,17 @@ impl Walks {
     /// advance to cel 0, if the loops' lengths differ. So a view with such
     /// loops starts the walk again, by setting cel 0, when `ego`'s direction
     /// changes, in the first cycle in a room, which may have given it the
-    /// view, and after `ego.set_view`, which sets [`RESTART_WALK_FLAG`]
-    /// rather than showing the standing cel while its handler still runs.
+    /// view, and after `ego.set_view` or the release of a loop, which set
+    /// [`RESTART_WALK_FLAG`] rather than showing the standing cel while its
+    /// handler still runs.
     ///
     /// This must be the last thing the main logic does before [`remember`]:
     /// a command's handler may change `ego`'s view, and one that draws an
     /// object draws `ego` too, with the cel it then has. The variables
     /// `remember` sets are used until then.
-    fn code(&self) -> Vec<Instr> {
+    ///
+    /// While `ego`'s loop is locked, its cels are left alone.
+    fn code(&self, uses: code::EgoUses) -> Vec<Instr> {
         let restart = || vec![Instr::SetCel(EGO, STANDING_CEL)];
         let not = |cond| Cond::Not(Box::new(cond));
         let (cel, last) = (LAST_X_VAR, LAST_Y_VAR);
@@ -496,8 +505,9 @@ impl Walks {
                 .map(|&(view, uneven)| Instr::If(Cond::EqualN(EGO_VIEW_VAR, view), wrap(uneven)))
                 .collect()
         };
-        let mut code = vec![Instr::If(not(Cond::IsSet(STILL_FLAG)), body)];
-        if self.given {
+        let walking = play::unless_locked(uses, not(Cond::IsSet(STILL_FLAG)));
+        let mut code = vec![Instr::If(walking, body)];
+        if self.restarts {
             // A standing `ego` shows this cel already.
             code.push(Instr::If(
                 Cond::IsSet(RESTART_WALK_FLAG),
@@ -658,7 +668,25 @@ fn uneven_walking(view: view::Checked, span: Option<Span>) -> Option<Diagnostic>
 const LIMITS: fold::Limits = fold::Limits {
     max: 255,
     target: "AGI",
+    ego_loops: None,
 };
+
+/// The handlers of an event that the areas in `chain`, outermost first, and
+/// then a room run: each with its area, or `None` for the room.
+fn endings<'a>(
+    chain: &[usize],
+    folded: &'a fold::Folded,
+    of_room: &'a [Vec<Stmt>],
+    of_area: fn(&fold::FoldedArea) -> &[Vec<Stmt>],
+) -> Vec<(Option<usize>, &'a [Stmt])> {
+    let mut endings = Vec::new();
+    for &area in chain {
+        let bodies = of_area(&folded.areas[area]).iter();
+        endings.extend(bodies.map(|body| (Some(area), body.as_slice())));
+    }
+    endings.extend(of_room.iter().map(|body| (None, body.as_slice())));
+    endings
+}
 
 /// Lowers a game to encoded resources. Pictures and views are validated
 /// separately, and may be invalid: `views` holds what was found checking
@@ -765,28 +793,46 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                 )
         }));
     }
-    let mut pictures = Vec::new();
-    for body in game
-        .areas
+    let (areas, rooms) = (&game.areas, &game.rooms);
+    let walk_ends = areas
         .iter()
         .flat_map(|area| &area.on_walk_end)
-        .chain(game.rooms.iter().flat_map(|room| &room.on_walk_end))
-    {
+        .chain(rooms.iter().flat_map(|room| &room.on_walk_end));
+    let play_ends = areas
+        .iter()
+        .flat_map(|area| &area.on_play_end)
+        .chain(rooms.iter().flat_map(|room| &room.on_play_end));
+    let ends = walk_ends
+        .map(|body| ("walk", body))
+        .chain(play_ends.map(|body| ("play", body)));
+    for (what, body) in ends {
+        let mut pictures = Vec::new();
         picture_spans(body, &mut pictures);
+        diagnostics.extend(pictures.into_iter().map(|span| {
+            Diagnostic::error(format!("`on {what}_end` cannot change the picture on AGI"))
+                .with_span(span)
+                .with_note(format!(
+                    "the interpreter records every picture change in a buffer of 50 entries \
+                     until the player leaves the room, and stops the game when it is full; any \
+                     number of {what}s can end in one visit"
+                ))
+                .with_note(
+                    "a game that steps through backgrounds can give each one a room of its own",
+                )
+        }));
     }
-    diagnostics.extend(pictures.into_iter().map(|span| {
-        Diagnostic::error("`on walk_end` cannot change the picture on AGI")
-            .with_span(span)
-            .with_note(
-                "the interpreter records every picture change in a buffer of 50 entries until \
-                 the player leaves the room, and stops the game when it is full; any number of \
-                 walks can end in one visit",
-            )
-            .with_note("a game that steps through backgrounds can give each one a room of its own")
-    }));
     // Values are checked before storage is allocated, which needs to know
     // which `let` bindings have known values.
-    let storage = fold::fold(game, LIMITS).and_then(|folded| {
+    let limits = fold::Limits {
+        // Unknown if a view is invalid, which has been reported.
+        ego_loops: ego_views(game)
+            .iter()
+            .map(|&view| Some(u32::from(views[view]?.loops)))
+            .collect::<Option<Vec<_>>>()
+            .and_then(|loops| loops.into_iter().max()),
+        ..LIMITS
+    };
+    let storage = fold::fold(game, limits).and_then(|folded| {
         let storage = code::allocate(game, &folded)?;
         Ok((folded, storage))
     });
@@ -833,6 +879,11 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     let turning = turning(game, views, uses);
     let walks = Walks::new(game, views, &view_numbers);
     let walks_by_view = walks.by_view(&view_numbers);
+    let ego_loops: Vec<(u8, u8)> = ego_views(game)
+        .iter()
+        // An invalid view has been reported.
+        .filter_map(|&view| Some((view_numbers[view]?, views[view]?.loops)))
+        .collect();
 
     // `ego`'s view number and starting position, if it is drawn. A starting
     // position is checked even without a view.
@@ -919,6 +970,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     let mut main_messages = Messages::default();
     Code::new(&storage, None, &mut main_messages, &mut diagnostics)
         .with_rooms(&room_numbers)
+        .with_ego_loops(&ego_loops)
         .with_arrival(arrival(None))
         .initialize(&folded.globals, &mut new_game);
     new_game.push(Instr::NewRoom(start));
@@ -935,11 +987,14 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             vec![Instr::Status],
         ));
     }
-    main.extend(uses.each_cycle());
+    // The code after the commands uses the variables `remember` sets, and so
+    // do commands' handlers that release `ego`'s loop.
+    let remembers_last = !walks.views.is_empty() || !turning.is_empty() || uses.plays;
+    main.extend(uses.each_cycle(walks.restarts));
     main.push(Instr::CallV(ROOM_VAR));
     if ego.is_some() {
-        main.extend(standing());
-        if walks.views.is_empty() && turning.is_empty() {
+        main.extend(standing(uses));
+        if !remembers_last {
             main.extend(remember());
         }
     }
@@ -966,7 +1021,8 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             .for_commands()
             .with_rooms(&room_numbers)
             .with_views(&view_numbers)
-            .with_walks(&walks_by_view, walks.given)
+            .with_walks(&walks_by_view, walks.restarts)
+            .with_ego_loops(&ego_loops)
             .with_animated(&animated);
         main.push(command_block(
             game,
@@ -978,9 +1034,9 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         ));
         commands_shown = code.shown().clone();
     }
-    if ego.is_some() && !(walks.views.is_empty() && turning.is_empty()) {
+    if ego.is_some() && remembers_last {
         main.extend(turning);
-        main.extend(walks.code());
+        main.extend(walks.code(uses));
         main.extend(remember());
     }
     main.push(Instr::Return);
@@ -1116,14 +1172,15 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         let mut prepare = Vec::new();
         let mut handler = Vec::new();
         let mut exits = Vec::new();
-        let mut walk_ends = Vec::new();
+        let mut ends = Vec::new();
         let mut keys = Vec::new();
         let mut commanded_moves = Vec::new();
         let shown = {
             let mut code = Code::new(&storage, Some(index), &mut messages, &mut diagnostics)
                 .with_pictures(&numbers)
                 .with_views(&view_numbers)
-                .with_walks(&walks_by_view, walks.given)
+                .with_walks(&walks_by_view, walks.restarts)
+                .with_ego_loops(&ego_loops)
                 .with_rooms(&room_numbers)
                 .with_animated(&animated)
                 .with_arrival(arrival(Some(index)))
@@ -1188,22 +1245,16 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                 body.extend([Instr::AssignN(EGO_EDGE_VAR, 0), Instr::NewRoom(number)]);
                 commanded_moves.push(Instr::If(Cond::EqualN(DESTINATION_VAR, number), body));
             }
-            // A scripted walk that has ended, which logic 0 has found before
-            // calling this logic.
-            let endings: Vec<(Option<usize>, &[Stmt])> = chain
-                .iter()
-                .flat_map(|&area| {
-                    let bodies = &folded.areas[area].on_walk_end;
-                    bodies.iter().map(move |body| (Some(area), body.as_slice()))
-                })
-                .chain(
-                    folded_room
-                        .on_walk_end
-                        .iter()
-                        .map(|body| (None, body.as_slice())),
-                )
-                .collect();
-            code.walk_end(&endings, &mut walk_ends);
+            // A scripted walk or a play that has ended, which logic 0 has
+            // found before calling this logic.
+            let walks = endings(&chain, &folded, &folded_room.on_walk_end, |area| {
+                &area.on_walk_end
+            });
+            code.walk_end(&walks, &mut ends);
+            let plays = endings(&chain, &folded, &folded_room.on_play_end, |area| {
+                &area.on_play_end
+            });
+            code.play_end(&plays, &mut ends);
             // Each key the room or its areas handle, in ascending order:
             // the areas' handlers, outermost first, then the room's.
             let keys_here: BTreeSet<Key> = chain
@@ -1479,7 +1530,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         let mut code = commanded_moves;
         code.push(Instr::If(Cond::IsSet(NEW_ROOM_FLAG), on_enter));
         code.extend(exits);
-        code.extend(walk_ends);
+        code.extend(ends);
         code.extend(keys);
         code.push(Instr::Return);
         let resource = logic::encode(&code)
@@ -1748,7 +1799,9 @@ fn moves(stmts: &[Stmt], found: &mut impl FnMut(usize, usize)) {
             | Stmt::MoveEgo { .. }
             | Stmt::Walk { .. }
             | Stmt::Stop { .. }
-            | Stmt::EndHandler
+            | Stmt::Play { .. }
+            | Stmt::ReleaseLoop { .. }
+            | Stmt::EndHandler { .. }
             | Stmt::SetView { .. } => {}
         }
     }
@@ -2238,7 +2291,9 @@ fn set_view_calls(stmts: &[Stmt], found: &mut Vec<(usize, Span)>) {
             | Stmt::MoveEgo { .. }
             | Stmt::Walk { .. }
             | Stmt::Stop { .. }
-            | Stmt::EndHandler
+            | Stmt::Play { .. }
+            | Stmt::ReleaseLoop { .. }
+            | Stmt::EndHandler { .. }
             | Stmt::Move { .. } => {}
         }
     }
@@ -2312,7 +2367,9 @@ fn check_shows(
             | Stmt::MoveEgo { .. }
             | Stmt::Walk { .. }
             | Stmt::Stop { .. }
-            | Stmt::EndHandler
+            | Stmt::Play { .. }
+            | Stmt::ReleaseLoop { .. }
+            | Stmt::EndHandler { .. }
             | Stmt::SetView { .. } => {}
         }
     }
@@ -2434,7 +2491,9 @@ fn picture_changes(stmts: &[Stmt]) -> usize {
             | Stmt::MoveEgo { .. }
             | Stmt::Walk { .. }
             | Stmt::Stop { .. }
-            | Stmt::EndHandler
+            | Stmt::Play { .. }
+            | Stmt::ReleaseLoop { .. }
+            | Stmt::EndHandler { .. }
             | Stmt::SetView { .. } => 0,
         })
         .sum()
@@ -2465,7 +2524,9 @@ fn picture_spans(stmts: &[Stmt], found: &mut Vec<Span>) {
             | Stmt::MoveEgo { .. }
             | Stmt::Walk { .. }
             | Stmt::Stop { .. }
-            | Stmt::EndHandler
+            | Stmt::Play { .. }
+            | Stmt::ReleaseLoop { .. }
+            | Stmt::EndHandler { .. }
             | Stmt::SetView { .. } => {}
         }
     }
@@ -2490,7 +2551,9 @@ fn has_show(stmts: &[Stmt]) -> bool {
         | Stmt::MoveEgo { .. }
         | Stmt::Walk { .. }
         | Stmt::Stop { .. }
-        | Stmt::EndHandler
+        | Stmt::Play { .. }
+        | Stmt::ReleaseLoop { .. }
+        | Stmt::EndHandler { .. }
         | Stmt::SetView { .. } => false,
     })
 }
@@ -2787,6 +2850,7 @@ mod tests {
             on_enter,
             on_key: Vec::new(),
             on_walk_end: Vec::new(),
+            on_play_end: Vec::new(),
             locals: Vec::new(),
         }
     }
@@ -5494,7 +5558,7 @@ mod tests {
         for (body, walks) in [
             ("with ego.suspend_control {}", false),
             ("ego.walk(west, 1);", true),
-            ("ego.stop();", true),
+            ("ego.stop();", false),
             ("if ego.walk_blocked() { quit(); }", true),
         ] {
             let found = game(body)
@@ -8967,5 +9031,889 @@ mod tests {
             "object ego {{ location = r; }} {globals} room r {{ on enter {{ {handler} }} }}"
         );
         compile(&source, &[]).is_ok()
+    }
+
+    /// A game with a six-loop view, `v`, that walks from `from`, a one-loop
+    /// view, `w`, a command, `drop hat`, and three keys. The end handlers of
+    /// area `a` and room `r` say what ended.
+    struct Plays {
+        from: u8,
+        f1: &'static str,
+        f2: &'static str,
+        f3: &'static str,
+        drop: &'static str,
+        walk_end: &'static str,
+        play_end: &'static str,
+    }
+
+    const PLAYS: Plays = Plays {
+        from: 0,
+        f1: "",
+        f2: "",
+        f3: "",
+        drop: "",
+        walk_end: "",
+        play_end: "",
+    };
+
+    const F1_KEY: (u8, u8) = (0, 0x3B);
+
+    impl Plays {
+        fn text(&self) -> String {
+            let Plays {
+                from,
+                f1,
+                f2,
+                f3,
+                drop,
+                walk_end,
+                play_end,
+            } = self;
+            format!(
+                "object ego {{ location = r; view = v; x = 80; y = 100; }}\n\
+                 view v {{ file = \"v.agv\"; walk_from = {from}; }}\n\
+                 view w {{ file = \"w.agv\"; }}\n\
+                 managed object hat {{ location = ego; name = \"hat\"; words = \"hat\";\n\
+                     on drop {{ default(); {drop} }} }}\n\
+                 area a {{ on walk_end(ego) {{ print(\"walked a\"); {walk_end} }}\n\
+                     on play_end(ego) {{ print(\"played a\"); {play_end} }}\n\
+                 room r {{ on key(F1) {{ {f1} }} on key(F2) {{ {f2} }} on key(F3) {{ {f3} }}\n\
+                     on key(F4) {{ {TELL} if ego.is_facing(west) {{ print(\"west\"); }} }}\n\
+                     on key(F10) {{ ego.set_view(w); }}\n\
+                     on walk_end(ego) {{ print(\"walked r\"); }}\n\
+                     on play_end(ego) {{ print(\"played r\"); }} }}\n\
+                 room s {{ on enter {{ {TELL} }} }} }}"
+            )
+        }
+
+        /// Runs `test` with loops of these numbers of cels, on both kinds of
+        /// machines.
+        fn on_both(&self, loops: &[u8], test: impl Fn(&mut Machine)) {
+            on_both(&self.text(), &[("v.agv", loops), ("w.agv", &[3])], test);
+        }
+    }
+
+    fn frame(game: &Machine) -> (u8, u8) {
+        (game.objects[0].lp, game.objects[0].cel)
+    }
+
+    /// Runs `cycles` cycles with the arrow key for `dir` held, and returns
+    /// what each showed.
+    fn frames(game: &mut Machine, dir: u8, cycles: usize) -> Vec<(u8, u8)> {
+        (0..cycles)
+            .map(|_| {
+                game.steer(dir);
+                assert!(!game.cycle(), "changed rooms");
+                frame(game)
+            })
+            .collect()
+    }
+
+    const F4_KEY: (u8, u8) = (0, 62);
+    const F10_KEY: (u8, u8) = (0, 68);
+
+    #[test]
+    fn a_play_shows_every_cel_once_and_holds_the_last() {
+        for (time, f1, drop) in [
+            (1, "ego.play(4);", "ego.play(4);"),
+            (2, "ego.play(4, 2);", "ego.play(4, 2);"),
+            (5, "ego.play(4, 5);", "ego.play(4, 5);"),
+        ] {
+            for from in [0, 1] {
+                let game = Plays {
+                    from,
+                    f1,
+                    drop,
+                    f3: "ego.release_loop();",
+                    ..PLAYS
+                };
+                for played in [1, 2, 6] {
+                    game.on_both(&[5, 5, 5, 5, played, 1], |game| {
+                        for (command, dir) in [(false, 0), (true, 0), (false, LEFT), (true, UP)] {
+                            let case = format!("{time} {from} {played} {command} {dir}");
+                            frames(game, dir, 3);
+                            game.steer(dir);
+                            assert!(!if command {
+                                game.type_line("drop hat")
+                            } else {
+                                game.press(F1_KEY.0, F1_KEY.1)
+                            });
+                            game.items[1] = 255;
+                            let mut seen = vec![frame(game)];
+                            assert_eq!(game.printed().len(), usize::from(command), "{case}");
+                            // A loop of one cel ends when it would advance.
+                            let shown = if played == 1 {
+                                time + 1
+                            } else {
+                                time * usize::from(played - 1) + 1
+                            };
+                            seen.extend(frames(game, dir, shown - 1));
+                            let wanted: Vec<(u8, u8)> = (0..shown)
+                                .map(|i| (4, u8::try_from(i / time).unwrap().min(played - 1)))
+                                .collect();
+                            assert_eq!(seen, wanted, "{case}");
+                            assert_eq!(game.printed(), [""; 0], "{case}");
+                            frames(game, dir, 1);
+                            assert_eq!(game.printed(), ["played a", "played r"], "{case}");
+                            // The last cel stays, however `ego` moves.
+                            for held in [dir, 0, RIGHT, DOWN, 0, dir] {
+                                let last = [(4, played - 1); 4];
+                                assert_eq!(frames(game, held, 4), last, "{case}");
+                            }
+                            assert_eq!(game.printed(), [""; 0], "{case}");
+                            // Released, it stands or walks as usual, a cel in
+                            // each cycle.
+                            game.steer(dir);
+                            press(game, F3_KEY);
+                            let mut seen = vec![frame(game)];
+                            seen.extend(frames(game, dir, 5));
+                            let wanted: Vec<(u8, u8)> = match dir {
+                                0 => vec![(2, 0); 6],
+                                _ => {
+                                    let lp = if dir == UP { 3 } else { 1 };
+                                    // Cel 0 has advanced before it is drawn.
+                                    let cels = if from == 1 {
+                                        [1, 2, 3, 4, 1, 2]
+                                    } else {
+                                        [1, 2, 3, 4, 0, 1]
+                                    };
+                                    cels.into_iter().map(|cel| (lp, cel)).collect()
+                                }
+                            };
+                            assert_eq!(seen, wanted, "{case}");
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_walk_and_a_play_end_on_their_own() {
+        // Started in either order, the walk goes as far as it would alone,
+        // each event comes once, the player has no control until both have
+        // ended, and only then is the loop released.
+        let plays = ["ego.play(4);", "ego.play(4, 2);", "ego.play(4, 4);"];
+        let walks = [
+            ("ego.walk(east, 0);", 0),
+            ("ego.walk(east, 2, 2);", 2),
+            ("ego.walk(east, 8, 2);", 8),
+            ("ego.walk(east, 20);", 20),
+        ];
+        for play in plays {
+            for (walk, distance) in walks {
+                for body in [format!("{play} {walk}"), format!("{walk} {play}")] {
+                    let text = PLAYS.text().replace(
+                        "on key(F1) {",
+                        &format!("on key(F1) {{ with ego.suspend_control {{ {body} }}"),
+                    );
+                    for played in [1, 4] {
+                        let views: [(&str, &[u8]); 2] =
+                            [("v.agv", &[5, 5, 5, 5, played, 1]), ("w.agv", &[3])];
+                        on_both(&text, &views, |game| {
+                            steps(game, LEFT, 2);
+                            steps(game, 0, 2);
+                            let x = whereabouts(game).0;
+                            press(game, F1_KEY);
+                            let mut told = game.printed();
+                            for _ in 0..60 {
+                                if told.len() < 4 {
+                                    assert!(!game.control, "{body}");
+                                    assert_eq!(game.objects[0].lp, 4, "{body}");
+                                }
+                                game.cycle();
+                                told.extend(game.printed());
+                            }
+                            told.sort();
+                            let all = ["played a", "played r", "walked a", "walked r"];
+                            assert_eq!(told, all, "{body}");
+                            assert!(game.control, "{body}");
+                            assert_eq!(whereabouts(game).0, x + distance, "{body}");
+                            assert_eq!(frame(game), (1, 0), "{body}");
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_play_does_not_block_a_walk() {
+        // Something is in the way for one cycle, just before or after the
+        // one in which the play ends, when the interpreter does not move
+        // `ego`.
+        let game = Plays {
+            f1: "with ego.suspend_control { ego.play(4); ego.walk(west, 20); }",
+            ..PLAYS
+        };
+        for played in 1..=5 {
+            for obstructed in 0..8 {
+                game.on_both(&[5, 5, 5, 5, played, 1], |game| {
+                    game.blocked = obstructed == 0;
+                    press(game, F1_KEY);
+                    for cycle in 1..40 {
+                        game.blocked = cycle == obstructed;
+                        game.cycle();
+                    }
+                    let case = format!("{played} {obstructed}");
+                    assert_eq!(whereabouts(game).0, 60, "{case}");
+                    assert_eq!(game.printed().len(), 4, "{case}");
+                });
+            }
+        }
+        // One that stays in the way still blocks it, even if plays that end
+        // in every other cycle follow each other.
+        let game = Plays {
+            f1: "ego.play(4); ego.walk(west, 20);",
+            play_end: "ego.play(4);",
+            walk_end: "if ego.walk_blocked() { print(\"blocked\"); }",
+            ..PLAYS
+        };
+        game.on_both(&[5, 5, 5, 5, 1, 1], |game| {
+            game.blocked = true;
+            press(game, F1_KEY);
+            for _ in 0..6 {
+                game.cycle();
+            }
+            assert!(game.printed().contains(&"blocked".to_string()));
+        });
+    }
+
+    #[test]
+    fn a_statement_discards_only_its_own_events() {
+        // A walk of no distance, begun in the cycle the play ends in, ends
+        // with it. The area's first handler then does something, which decides
+        // which others run.
+        let (walked, played) = (["walked r"], ["played a", "played r"]);
+        for (walk_end, room, plays) in [
+            ("", true, true),
+            ("ego.walk(west, 40);", false, true),
+            ("ego.play(5);", true, false),
+            ("ego.stop();", false, false),
+            ("ego.release_loop();", true, true),
+            ("ego.set_view(w);", true, true),
+            ("with ego.suspend_control {}", true, true),
+            ("with ego.suspend_control { ego.stop(); }", false, false),
+        ] {
+            let game = Plays {
+                f1: "with ego.suspend_control { ego.play(4); }",
+                f2: "ego.walk(west, 0);",
+                walk_end,
+                ..PLAYS
+            };
+            game.on_both(&[5, 5, 5, 5, 2, 2], |game| {
+                press(game, F1_KEY);
+                press(game, F2_KEY);
+                let mut wanted = vec!["walked a"];
+                wanted.extend(walked.iter().filter(|_| room));
+                wanted.extend(played.iter().filter(|_| plays));
+                assert_eq!(until_told(game).0, wanted, "{walk_end}");
+                let goes_on = walk_end.contains("walk(") || walk_end.contains("play(");
+                assert_eq!(game.control, !goes_on, "{walk_end}");
+                // The player gets the walking loop with control.
+                assert_eq!(game.objects[0].lp >= 4, goes_on, "{walk_end}");
+            });
+        }
+        // The same between the handlers of a play's end, and leaving.
+        for (play_end, room) in [
+            ("", true),
+            ("ego.walk(west, 1);", true),
+            ("ego.play(5);", false),
+            ("ego.stop();", false),
+            ("ego.release_loop();", true),
+            ("ego.move_to(s);", false),
+        ] {
+            let game = Plays {
+                f1: "ego.play(4);",
+                play_end,
+                ..PLAYS
+            };
+            game.on_both(&[5, 5, 5, 5, 3, 2], |game| {
+                press(game, F1_KEY);
+                frames(game, 0, 2);
+                let moved = game.cycle();
+                assert_eq!(moved, play_end.contains("move_to"));
+                game.settle();
+                let printed = game.printed();
+                assert_eq!(printed[0], "played a");
+                assert_eq!(
+                    printed.contains(&"played r".to_string()),
+                    room,
+                    "{play_end}"
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn plays_are_replaced_and_stopped_without_their_event() {
+        let game = Plays {
+            f1: "ego.play(4, 3);",
+            f2: "ego.play(5);",
+            f3: "ego.stop();",
+            ..PLAYS
+        };
+        game.on_both(&[5, 5, 5, 5, 4, 3], |game| {
+            for wait in 0..9 {
+                press(game, F1_KEY);
+                frames(game, 0, wait);
+                press(game, F2_KEY);
+                // The new play has its own time.
+                assert_eq!(frame(game), (5, 0));
+                assert_eq!(frames(game, 0, 3), [(5, 1), (5, 2), (5, 2)]);
+                assert_eq!(game.printed(), ["played a", "played r"]);
+
+                press(game, F1_KEY);
+                frames(game, 0, wait);
+                press(game, F3_KEY);
+                let held = frame(game);
+                assert_eq!(held, (4, u8::try_from(wait / 3).unwrap()));
+                assert_eq!(frames(game, RIGHT, 9), [held; 9]);
+                assert_eq!(game.printed(), [""; 0]);
+            }
+        });
+    }
+
+    #[test]
+    fn a_hold_with_only_a_play_ends_with_it() {
+        let hold = "with ego.suspend_control { ego.play(4); }";
+        // With an arrow key held all the time, `ego` neither moves nor turns
+        // until its play has ended.
+        let game = Plays { f1: hold, ..PLAYS };
+        game.on_both(&[5, 5, 5, 5, 3, 2], |game| {
+            steps(game, LEFT, 2);
+            press(game, F1_KEY);
+            let at = whereabouts(game);
+            assert_eq!(frames(game, UP, 2), [(4, 1), (4, 2)]);
+            assert_eq!(whereabouts(game), at);
+            press(game, F4_KEY);
+            assert_eq!(game.printed(), ["played a", "played r", "free", "west"]);
+            assert_eq!(frame(game), (1, 0));
+            frames(game, UP, 2);
+            assert_eq!(whereabouts(game), (at.0, at.1 - 2));
+        });
+
+        // A chained play keeps the hold. `stop`, `release_loop` and
+        // `set_view` end it with their handler, from a key or a command.
+        let game = Plays {
+            f1: hold,
+            play_end: "if ego.has_loop(4) { ego.play(5, 3); }",
+            f2: "ego.stop();",
+            f3: "ego.release_loop();",
+            drop: "ego.stop();",
+            ..PLAYS
+        };
+        type Cancel = fn(&mut Machine) -> bool;
+        let cancels: [Cancel; 4] = [
+            |game| game.press(F2_KEY.0, F2_KEY.1),
+            |game| game.press(F3_KEY.0, F3_KEY.1),
+            |game| game.press(F10_KEY.0, F10_KEY.1),
+            |game| game.type_line("drop hat"),
+        ];
+        for cancel in cancels {
+            game.on_both(&[5, 5, 5, 5, 3, 2], |game| {
+                press(game, F1_KEY);
+                assert_eq!(until_told(game).0, ["played a"]);
+                assert!(!game.control);
+                assert_eq!(frame(game), (5, 0));
+                assert!(!cancel(game));
+                assert!(game.control);
+                assert_eq!(frame(game), (0, 0));
+                game.printed();
+                assert_eq!(frames(game, 0, 9), [(0, 0); 9]);
+                assert_eq!(game.printed(), [""; 0]);
+                // Its cels advance in each cycle again.
+                assert_eq!(frames(game, RIGHT, 2), [(0, 1), (0, 2)]);
+            });
+        }
+    }
+
+    #[test]
+    fn a_loop_is_released_for_the_way_ego_faces() {
+        // In views of one to six loops, facing each way.
+        let text = |loops: usize| {
+            format!(
+                "object ego {{ location = r; view = v; x = 80; y = 100; }}\n\
+                 view v {{ file = \"v.agv\"; }}\n\
+                 room r {{ on key(F1) {{ ego.play({}); }} on key(F3) {{ ego.release_loop(); }}\n\
+                 on key(F2) {{ ego.walk(west, 30); }} }}",
+                loops - 1
+            )
+        };
+        for loops in 1..=6 {
+            for first in [LEFT, RIGHT] {
+                for dir in [UP, RIGHT, DOWN, LEFT] {
+                    on_both(&text(loops), &[("v.agv", &vec![3; loops])], |game| {
+                        steps(game, first, 2);
+                        let lp = steps(game, dir, 2)[1].0;
+                        steps(game, 0, 1);
+                        press(game, F1_KEY);
+                        // The player may turn it back while it is locked.
+                        frames(game, dir, 1);
+                        frames(game, 0, 5);
+                        press(game, F3_KEY);
+                        assert_eq!(frame(game), (lp, 0), "{loops} {first} {dir}");
+                        // During a scripted walk, the loop still does not
+                        // follow the walk.
+                        press(game, F1_KEY);
+                        press(game, F2_KEY);
+                        frames(game, 0, 3);
+                        press(game, F3_KEY);
+                        let walked = frames(game, 0, 4);
+                        assert!(walked.iter().all(|&(shown, _)| shown == lp));
+                        assert_ne!(walked[0], walked[1]);
+                        frames(game, 0, 40);
+                        assert_eq!(frame(game), (lp, 0));
+                        if loops > 1 {
+                            assert_eq!(steps(game, LEFT, 1)[0].0, 1);
+                            assert_eq!(steps(game, RIGHT, 1)[0].0, 0);
+                        }
+                    });
+                }
+            }
+        }
+        // Nothing happens without a locked loop.
+        on_both(&text(6), &[("v.agv", &[5; 6])], |game| {
+            let cels = steps(game, LEFT, 2);
+            game.steer(LEFT);
+            press(game, F3_KEY);
+            assert_eq!(frame(game), (1, cels[1].1 + 1));
+        });
+    }
+
+    #[test]
+    fn releasing_a_loop_during_a_walk_never_shows_the_standing_cel() {
+        // Including in the cycle its play ends in, when the interpreter does
+        // not move `ego`.
+        let game = Plays {
+            from: 1,
+            f1: "ego.play(4);",
+            f2: "ego.walk(west, 60);",
+            f3: "ego.release_loop();",
+            play_end: "ego.release_loop();",
+            ..PLAYS
+        };
+        for scripted in [false, true] {
+            for wait in 0..5 {
+                game.on_both(&[5, 5, 5, 5, 3, 2], |game| {
+                    frames(game, LEFT, 3);
+                    if scripted {
+                        press(game, F2_KEY);
+                    }
+                    game.steer(LEFT);
+                    press(game, F1_KEY);
+                    frames(game, LEFT, wait);
+                    game.steer(LEFT);
+                    press(game, F3_KEY);
+                    assert_ne!(frame(game).1, 0, "{scripted} {wait}");
+                    let cels = frames(game, LEFT, 8);
+                    for pair in cels.windows(2) {
+                        assert_eq!(pair[1], (1, 1 + pair[0].1 % 4), "{scripted} {wait}");
+                    }
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn a_released_loop_is_never_redrawn_standing_while_walking() {
+        // Moving the hat redraws `ego` at once, before its cel can advance.
+        let game = Plays {
+            from: 1,
+            f1: "ego.play(4, 2);",
+            f3: "ego.release_loop(); hat.move_to(r, 9, 90);",
+            drop: "ego.release_loop(); hat.move_to(r, 19, 90);",
+            ..PLAYS
+        };
+        let text = game.text().replace(
+            "words = \"hat\";",
+            "words = \"hat\"; view = w; x = 9; y = 90;",
+        );
+        for command in [false, true] {
+            for wait in 0..6 {
+                for walks in [false, true] {
+                    let views: [(&str, &[u8]); 2] =
+                        [("v.agv", &[5, 5, 5, 5, 3, 2]), ("w.agv", &[3])];
+                    on_both(&text, &views, |game| {
+                        let dir = if walks { LEFT } else { 0 };
+                        steps(game, LEFT, 3);
+                        steps(game, 0, 1);
+                        game.steer(dir);
+                        press(game, F1_KEY);
+                        frames(game, dir, wait);
+                        game.steer(dir);
+                        game.redrawn.clear();
+                        assert!(!if command {
+                            game.type_line("drop hat")
+                        } else {
+                            game.press(F3_KEY.0, F3_KEY.1)
+                        });
+                        // `default` moves the hat before the release.
+                        let last = game.redrawn.last();
+                        assert_eq!(last, Some(&u8::from(walks)), "{command} {wait}");
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_loop_released_as_a_walk_starts_is_redrawn_walking() {
+        // `ego` stood in the last cycle, and is about to walk: with a
+        // scripted walk begun by the same handler, or the player's.
+        let release = "ego.release_loop(); hat.move_to(r, 19, 90);";
+        for (walk, dir, cel) in [
+            ("ego.walk(west, 20);", 0, 1),
+            ("ego.walk(north, 20, 2);", 0, 1),
+            ("ego.walk(west, 0);", 0, 0),
+            ("ego.walk(west, 20); ego.stop();", 0, 0),
+            ("", UP, 1),
+            ("", 0, 0),
+        ] {
+            let text = Plays {
+                from: 1,
+                f1: "ego.play(4, 2);",
+                ..PLAYS
+            }
+            .text()
+            .replace("on key(F3) {", &format!("on key(F3) {{ {walk} {release}"))
+            .replace("default(); ", &format!("default(); {walk} {release}"))
+            .replace(
+                "words = \"hat\";",
+                "words = \"hat\"; view = w; x = 9; y = 90;",
+            );
+            for command in [false, true] {
+                for wait in 0..8 {
+                    let views: [(&str, &[u8]); 2] =
+                        [("v.agv", &[5, 5, 5, 5, 3, 2]), ("w.agv", &[3])];
+                    on_both(&text, &views, |game| {
+                        steps(game, LEFT, 3);
+                        steps(game, 0, 2);
+                        press(game, F1_KEY);
+                        frames(game, 0, wait);
+                        game.redrawn.clear();
+                        game.steer(dir);
+                        assert!(!if command {
+                            game.type_line("drop hat")
+                        } else {
+                            game.press(F3_KEY.0, F3_KEY.1)
+                        });
+                        let case = format!("{walk} {dir} {command} {wait}");
+                        assert_eq!(game.redrawn.last(), Some(&cel), "{case}");
+                        // It then walks on without a gap, or stands.
+                        let seen = frames(game, dir, 5);
+                        assert!(seen.iter().all(|&(_, shown)| (shown == 0) == (cel == 0)));
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_loop_released_by_a_command_stands_or_walks_on() {
+        // Logic 0 has already looked at whether `ego` is still, and has yet
+        // to remember where it is.
+        for loops in [&[4, 4, 4, 4][..], &[4, 4, 4, 4, 2, 3]] {
+            for from in [0, 1] {
+                let game = Plays {
+                    from,
+                    f1: "ego.play(3);",
+                    drop: "ego.release_loop();",
+                    ..PLAYS
+                };
+                game.on_both(loops, |game| {
+                    steps(game, LEFT, 2);
+                    // Walking into something is standing.
+                    game.blocked = true;
+                    for dir in [0, LEFT] {
+                        frames(game, dir, 3);
+                        game.steer(dir);
+                        press(game, F1_KEY);
+                        frames(game, dir, 5);
+                        game.steer(dir);
+                        assert!(!game.type_line("drop hat"));
+                        game.items[1] = 255;
+                        assert_eq!(frame(game), (1, 0), "{from} {dir}");
+                        assert_eq!(frames(game, dir, 5), [(1, 0); 5], "{from} {dir}");
+                    }
+                    game.blocked = false;
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_walk_leaves_a_played_loop_locked() {
+        // However the walk ends, the player's next one does not turn `ego`.
+        let game = Plays {
+            f1: "ego.play(3); ego.walk(west, 4, 2);",
+            f2: "ego.stop();",
+            f3: "ego.release_loop();",
+            ..PLAYS
+        };
+        for loops in [&[4, 4, 4, 2][..], &[4, 4, 4, 2, 1]] {
+            for stops in [false, true] {
+                game.on_both(loops, |game| {
+                    press(game, F1_KEY);
+                    if stops {
+                        press(game, F2_KEY);
+                    }
+                    frames(game, 0, 6);
+                    let held = frame(game);
+                    assert_eq!(held.0, 3);
+                    assert!(game.control);
+                    assert_eq!(frames(game, LEFT, 5), [held; 5]);
+                    press(game, F3_KEY);
+                    assert_eq!(frames(game, DOWN, 1)[0].0, 2);
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn a_view_given_during_a_play_releases_the_loop() {
+        let game = Plays {
+            f1: "ego.play(5, 2);",
+            f2: "with ego.suspend_control { ego.walk(west, 20); ego.play(5, 2); }",
+            ..PLAYS
+        };
+        for key in [F1_KEY, F2_KEY] {
+            for wait in 0..8 {
+                game.on_both(&[5, 5, 5, 5, 3, 3], |game| {
+                    press(game, key);
+                    frames(game, 0, wait);
+                    press(game, F10_KEY);
+                    // A play that has just ended has had its event.
+                    game.printed();
+                    assert_eq!(game.objects[0].lp, 0);
+                    // Its walk goes on, and still ends the hold.
+                    assert_eq!(game.control, key == F1_KEY);
+                    let printed: Vec<_> = (0..30)
+                        .flat_map(|_| {
+                            game.cycle();
+                            assert_eq!(game.objects[0].lp, 0);
+                            game.printed()
+                        })
+                        .collect();
+                    if key == F1_KEY {
+                        assert_eq!(printed, [""; 0]);
+                    } else {
+                        assert_eq!(printed, ["walked a", "walked r"]);
+                        assert_eq!(whereabouts(game).0, 60);
+                    }
+                    assert!(game.control);
+                    assert_eq!(frame(game), (0, 0));
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn a_room_change_ends_a_play() {
+        let game = Plays {
+            from: 1,
+            f1: "with ego.suspend_control { ego.play(4, 2); }",
+            f2: "ego.play(4, 2);",
+            f3: "ego.move_to(s);",
+            drop: "ego.move_to(s);",
+            ..PLAYS
+        };
+        for key in [F1_KEY, F2_KEY] {
+            for command in [false, true] {
+                for wait in 0..7 {
+                    game.on_both(&[5, 5, 5, 5, 3, 2], |game| {
+                        steps(game, LEFT, 2);
+                        steps(game, 0, 1);
+                        press(game, key);
+                        frames(game, 0, wait);
+                        game.printed();
+                        assert!(if command {
+                            game.type_line("drop hat")
+                        } else {
+                            game.press(F3_KEY.0, F3_KEY.1)
+                        });
+                        game.settle();
+                        // The end of the play in that very cycle was handled
+                        // before the command.
+                        let printed = game.printed();
+                        assert_eq!(printed.last().unwrap(), "free");
+                        assert_eq!(frame(game), (1, 0), "{key:?} {command} {wait}");
+                        assert_eq!(frames(game, 0, 9), [(1, 0); 9]);
+                        assert_eq!(game.printed(), [""; 0]);
+                        assert_eq!(cels(game, LEFT, 5), [1, 2, 3, 4, 1]);
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_play_is_saved_and_a_restart_forgets_it() {
+        // `ego` stands still while a held play is saved and restored, with
+        // an arrow key held.
+        let game = Plays {
+            f1: "with ego.suspend_control { ego.play(4, 3); }",
+            ..PLAYS
+        };
+        for wait in 0..6 {
+            // An interpreter that gives the player control as it restores a
+            // game must not let the key move `ego` either.
+            for loses in [false, true] {
+                game.on_both(&[5, 5, 5, 5, 3, 2], |game| {
+                    steps(game, LEFT, 2);
+                    press(game, F1_KEY);
+                    frames(game, UP, wait);
+                    let at = whereabouts(game);
+                    let (saved, rest) = (game.save(), frames(game, UP, 12));
+                    assert_eq!(game.printed(), ["played a", "played r"]);
+                    game.restart();
+                    assert!(game.control);
+                    // The simulator keeps the loop shown, unlike AGI.
+                    let still = (game.objects[0].lp, 0);
+                    assert_eq!(frames(game, 0, 12), [still; 12]);
+                    assert_eq!(game.printed(), [""; 0]);
+                    let mut saved = saved;
+                    if loses {
+                        saved.control = true;
+                        saved.vars[usize::from(EGO_DIR_VAR)] = UP;
+                    }
+                    game.restore(&saved);
+                    assert_eq!(frame(game), rest[0]);
+                    assert_eq!(whereabouts(game), at);
+                    for &wanted in rest[1..].iter().take_while(|&&(lp, _)| lp == 4) {
+                        assert_eq!(whereabouts(game), at);
+                        press(game, F4_KEY);
+                        if !game.control {
+                            assert_eq!(frame(game), wanted);
+                            assert_eq!(game.printed(), ["held", "west"]);
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn a_loop_is_looked_for_in_the_view_shown() {
+        let game = Plays {
+            f1: "if ego.has_loop(4) { print(\"has\"); } else { print(\"lacks\"); }",
+            f2: "if ego.has_loop(0) { print(\"has\"); }",
+            f3: "ego.play(4);",
+            ..PLAYS
+        };
+        game.on_both(&[5, 5, 5, 5, 3], |game| {
+            press(game, F1_KEY);
+            press(game, F2_KEY);
+            press(game, F10_KEY);
+            press(game, F1_KEY);
+            press(game, F2_KEY);
+            assert_eq!(game.printed(), ["has", "has", "lacks", "has"]);
+            press(game, F3_KEY);
+            let error = "Questive runtime error: ego's view has no loop 4.";
+            assert_eq!(game.printed(), [error]);
+            assert!(game.quit);
+        });
+    }
+
+    #[test]
+    fn a_play_is_given_a_loop_and_a_time_that_are_known() {
+        let errors = |body: &str| {
+            let text = PLAYS
+                .text()
+                .replace("on key(F1) {", &format!("on key(F1) {{ {body}"));
+            let text = format!("var $v = 1; let $two = 2; {text}");
+            let views = [("v.agv", loops_view(&[1; 6])), ("w.agv", loops_view(&[1]))];
+            match compile(&text, &views) {
+                Ok(_) => Vec::new(),
+                Err(errors) => errors
+                    .into_iter()
+                    .map(|error| {
+                        let span = error.span.expect("a source location");
+                        (error.message, text[span.start..span.end].to_string())
+                    })
+                    .collect(),
+            }
+        };
+        for body in [
+            "ego.play($two * 2, $two);",
+            "ego.play(5, 255);",
+            "if ego.has_loop($two) {}",
+        ] {
+            assert_eq!(errors(body), [], "{body}");
+        }
+        for (body, message, at) in [
+            (
+                "ego.play($v);",
+                "the loop given to `ego.play` must be known when the game is compiled",
+                "$v",
+            ),
+            (
+                "ego.play(1, $v);",
+                "the time given to `ego.play` must be known when the game is compiled",
+                "$v",
+            ),
+            (
+                "ego.play(1, $two - 2);",
+                "the time given to `ego.play` must be at least 1",
+                "$two - 2",
+            ),
+            ("ego.play(6);", "no view `ego` can have has loop 6", "6"),
+            // Even where it never runs.
+            (
+                "if false { ego.play(6); }",
+                "no view `ego` can have has loop 6",
+                "6",
+            ),
+            (
+                "if ego.has_loop($two * 3) {}",
+                "no view `ego` can have has loop 6",
+                "$two * 3",
+            ),
+            (
+                "if ego.has_loop($v) {}",
+                "the loop given to `ego.has_loop` must be known when the game is compiled",
+                "$v",
+            ),
+            ("ego.play(256);", "integer out of range for AGI", "256"),
+        ] {
+            assert_eq!(
+                errors(body),
+                [(message.to_string(), at.to_string())],
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_games_with_plays_have_their_code() {
+        // What the statements reserve, by how many variables still fit.
+        let fits = |count: usize, body: &str| {
+            let vars: String = (0..count).map(|i| format!("var $v{i} = 1;")).collect();
+            let text = controlled(&format!("{vars} room r {{ on key(F2) {{ {body} }} }}"));
+            compile(&text.replace("DROP", ""), &[("v.agv", DOT.to_vec())]).is_ok()
+        };
+        for (body, reserved) in [
+            ("ego.release_loop();", 0),
+            ("ego.stop();", 0),
+            ("if ego.has_loop(0) { quit(); }", 0),
+            // The facing, and the loop shown before.
+            ("ego.play(0);", 2),
+            // The time.
+            ("ego.play(0, 2);", 3),
+        ] {
+            assert!(fits(218 - reserved, body), "{body}");
+            assert!(!fits(219 - reserved, body), "{body}");
+        }
+    }
+
+    #[test]
+    fn on_play_end_cannot_change_the_picture() {
+        let text = "object ego { location = r; view = v; x = 80; y = 140; }\n\
+             view v { file = \"v.agv\"; } picture p { file = \"p.agp\"; }\n\
+             room r { on play_end(ego) { picture = p; } }";
+        let files = [("v.agv", DOT.to_vec()), ("p.agp", vec![0xFF])];
+        let errors = compile(text, &files).unwrap_err();
+        let messages: Vec<_> = errors.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(messages, ["`on play_end` cannot change the picture on AGI"]);
     }
 }
