@@ -21,7 +21,8 @@ SCRIPTS = {
     # F10 skips a reaction.
     "ends2": "F10 .3 F10 .3 F10 .3 F10 .3 F1 1.5 shot Return 4 shot Return .5 "
              "F1 1.2 shot Return 2 shot Return .5 shot "
-             "F1 1 shot Return .3 shot Return .5 shot",
+             "F1 1 shot Return .3 shot Return .5 shot F10 .3 "
+             "F1 1 shot Return .3 shot Return .3 shot Return .5 shot",
     "chain": "F10 .3 F10 .3 F10 .3 F10 .3 F10 .3 F10 .3 F10 .3 F1 1.5 shot "
              "Return 1.3 shot Return 1.3 shot Return 4 shot Return .5 shot F2 .4 shot "
              "Return",
@@ -38,6 +39,12 @@ SCRIPTS = {
     "save": "Left .3 Left .2 F6 .5 +Up 1 -Up F2 .4 shot Return .2 SAVE 1 F9 .5 Return "
             "1.5 F2 .4 shot Return .3 +Up RESTORE .5 F2 .4 shot Return .5 Up .5 -Up "
             "F2 .4 shot Return 9 shot Return .5 F2 .4 shot Return",
+    # The same, but Up is down all the time from before the save until after
+    # the play has ended. As on a real keyboard, it stops repeating when
+    # another key is pressed. Pressed again at the end, it walks `ego` north.
+    "held": "Left .3 Left .2 F6 .5 +Up 1 F2 .4 shot Return .2 SAVE .5 RESTORE .5 "
+            "F2 .4 shot Return 9 shot Return .3 F2 .4 shot Return .3 -Up .1 +Up .8 -Up "
+            "F2 .4 shot Return",
 }
 
 

@@ -1,6 +1,6 @@
 // One-shot animations, for check.py, which draws the art and plays this.
 //
-// F1 starts the next of eight reactions, each from x = 20 but one. A walk of
+// F1 starts the next of nine reactions, each from x = 20 but one. A walk of
 // one pixel in each cycle times the play beside it: `x` in its report is how
 // many cycles it took. Every end is reported: s, the reaction; n, how many
 // have ended in it; c, whether the player has control; and where `ego` is.
@@ -115,7 +115,8 @@ area coast {
                     ego.walk(east, 8, 2);
                 }
             }
-            // Against the wall, both end at once.
+            // Against the wall. The cycle the play ends in is not held
+            // against the walk, which is blocked one later.
             if $s == 7 {
                 with ego.suspend_control {
                     ego.play(6);
@@ -129,10 +130,20 @@ area coast {
                     ego.walk(east, 40);
                 }
             }
+            // The second of two walks of no distance ends with the play.
+            if $s == 9 {
+                with ego.suspend_control {
+                    ego.play(5);
+                    ego.walk(east, 0);
+                }
+            }
         }
 
         on walk_end(ego) {
             $n += 1;
+            if $s == 9 && $n == 1 {
+                ego.walk(east, 0);
+            }
             var $c = 0;
             if ego.has_control() {
                 $c = 1;
