@@ -9238,10 +9238,51 @@ mod tests {
     }
 
     #[test]
+    fn the_end_of_a_play_does_not_block_a_walk() {
+        // Something is in the way for one cycle, just before or after the
+        // one in which the play ends, when the interpreter does not move
+        // `ego`.
+        let game = Plays {
+            f1: "with ego.suspend_control { ego.play(4); ego.walk(west, 20); }",
+            ..PLAYS
+        };
+        for played in 1..=5 {
+            for obstructed in 0..8 {
+                game.on_both(&[5, 5, 5, 5, played, 1], |game| {
+                    game.blocked = obstructed == 0;
+                    press(game, F1_KEY);
+                    for cycle in 1..40 {
+                        game.blocked = cycle == obstructed;
+                        game.cycle();
+                    }
+                    let case = format!("{played} {obstructed}");
+                    assert_eq!(whereabouts(game).0, 60, "{case}");
+                    assert_eq!(game.printed().len(), 4, "{case}");
+                });
+            }
+        }
+        // One that stays in the way still blocks it, even if plays that end
+        // in every other cycle follow each other.
+        let game = Plays {
+            f1: "ego.play(4); ego.walk(west, 20);",
+            play_end: "ego.play(4);",
+            walk_end: "if ego.walk_blocked() { print(\"blocked\"); }",
+            ..PLAYS
+        };
+        game.on_both(&[5, 5, 5, 5, 1, 1], |game| {
+            game.blocked = true;
+            press(game, F1_KEY);
+            for _ in 0..6 {
+                game.cycle();
+            }
+            assert!(game.printed().contains(&"blocked".to_string()));
+        });
+    }
+
+    #[test]
     fn a_statement_discards_only_its_own_events() {
-        // `ego` does not move in the cycle its loop ends in, so a walk does
-        // not reach its target then, but one that is blocked can end at the
-        // same time. The area's first handler then does something, which decides
+        // A walk of no distance, begun in the cycle the play ends in, ends
+        // with it. The area's first handler then does something, which decides
         // which others run.
         let (walked, played) = (["walked r"], ["played a", "played r"]);
         for (walk_end, room, plays) in [
@@ -9255,13 +9296,14 @@ mod tests {
             ("with ego.suspend_control { ego.stop(); }", false, false),
         ] {
             let game = Plays {
-                f1: "with ego.suspend_control { ego.play(4); ego.walk(west, 40); }",
+                f1: "with ego.suspend_control { ego.play(4); }",
+                f2: "ego.walk(west, 0);",
                 walk_end,
                 ..PLAYS
             };
             game.on_both(&[5, 5, 5, 5, 2, 2], |game| {
-                game.blocked = true;
                 press(game, F1_KEY);
+                press(game, F2_KEY);
                 let mut wanted = vec!["walked a"];
                 wanted.extend(walked.iter().filter(|_| room));
                 wanted.extend(played.iter().filter(|_| plays));

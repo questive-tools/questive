@@ -188,12 +188,19 @@ pub fn each_cycle(uses: EgoUses) -> Vec<Instr> {
         Cond::EqualV(across, ACROSS_VAR),
     );
     let setback = Instr::AddN(SETBACKS_VAR, 1);
+    let mut stalled = vec![same_along.clone(), same_across.clone()];
+    if uses.plays {
+        // The interpreter does not move `ego` in the cycle its loop ends in,
+        // so that says nothing about an obstacle, and a stall before it still
+        // counts.
+        stalled.push(not(play::ended()));
+    }
     walk.extend([
         // Not having moved for one cycle is no obstacle: the interpreter does
         // not take a step in a cycle in which it has moved `ego` to fit a new
         // cel. Two are.
         Instr::If(
-            Cond::All(vec![same_along.clone(), same_across.clone()]),
+            Cond::All(stalled),
             vec![
                 Instr::If(
                     Cond::IsSet(STALLED_FLAG),

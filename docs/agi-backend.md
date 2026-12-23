@@ -408,7 +408,7 @@ In an object's `on take` or `on drop`, which run after logic 0 has found `ego` s
 
 The interpreter moves `ego` after the logics have run. In each later cycle, before the room's logic, logic 0 does this while `f206` is set:
 
-1. It compares `ego`'s position with the last. Forward movement is taken from `v213`, down to 0, and backward movement added, up to 255. A move back or aside adds 1 to `v217`, and getting nearer than `v214` sets it to 0. `f209` is set when `ego` has not moved. If it was already set, `ego` is stuck, and `v217` becomes 8.
+1. It compares `ego`'s position with the last. Forward movement is taken from `v213`, down to 0, and backward movement added, up to 255. A move back or aside adds 1 to `v217`, and getting nearer than `v214` sets it to 0. `f209` is set when `ego` has not moved. If it was already set, `ego` is stuck, and `v217` becomes 8. A cycle in which [a play](#playing-a-loop-once) ended, when `f213` is set, changes neither.
 2. If `v2` is set, the walk is blocked, and `v2` is cleared, so that the room's exits are not taken. Otherwise, if `v213` is less than `v212`, the target is reached. Otherwise, if `v217` is 8 or more, the walk is blocked.
 3. If the walk has ended, it sets `f207`, and `f208` if it was blocked, and ends it: it resets `f206`, sets `v6` to 0 and the step size to 1, runs `release.loop`, and runs `player.control` unless `f205` is set. Otherwise it runs `program.control` and sets `v6` to the direction again.
 
@@ -464,7 +464,7 @@ end.of.loop(o0, f213);
 - `end.of.loop` keeps cel 0 at the first advance, or it would never be drawn. With a cycle time of 3 from the start, cel 0 would be kept for that advance and then for 3 cycles more. So a play starts with a time of 1, and if `f214` is set, logic 0 resets it in the next cycle and runs `cycle.time(o0, v219)`. Then every cel but the last is shown for exactly `TIME` cycles. `end.of.loop` comes last because `set.cel` would make it advance at once.
 - If some view `ego` can have lacks the loop, a flag is first worked out from `v206`, and if it is not set the game prints `Questive runtime error: ego's view has no loop 4.` and quits. `ego.has_loop(LOOP)` is the same test, and is true at once if every view has the loop. Using `v206` instead of `number.of.loops` makes it right in `on draw` too, before `ego` has its view. A loop no view has is a compilation error, even in code that never runs.
 
-The interpreter sets `f213` when it shows the last cel. It then stops cycling `ego` and, in that cycle, does not move it. In the next one, before the room's logic, logic 0 finds `f211` and `f213` set, resets `f211` and sets `f212`. If `ego` was walking, it also sets `v205` to 255, which is no direction: `ego` has not moved, but is not standing, and a loop released in this cycle must go on walking.
+The interpreter sets `f213` when it shows the last cel. It then stops cycling `ego` and, in that cycle, does not move it. In the next one, before the room's logic, logic 0 finds `f213` set, resets it and `f211`, and sets `f212`. If `ego` was walking, it also sets `v205` to 255, which is no direction: `ego` has not moved, but is not standing, and a loop released in this cycle must go on walking.
 
 If `f212` is set, each room's logic runs the `on play_end` handlers just as it runs those of `on walk_end`, and after them.
 
@@ -521,10 +521,10 @@ A hold ends only when `f211` and `f212` are not set either, and first releases t
 **Checked** on interpreter 2.936 in DOSBox-X and on ScummVM 2026.1.0, with [a test game](research/agi-scripted-motion/README.md#one-shot-animations) that both showed the same results for:
 
 - the length of a play, timed by a walk of one pixel a cycle beside it: 3, 6 and 21 cycles for four cels with a `TIME` of 1, 2 and 7, and 1 and 5 cycles for one cel with a `TIME` of 1 and 5;
-- plays that end before, after and in the same cycle as a walk under one hold, and plays chained by `on play_end`: the last cel stayed until the hold ended, and `ego` then stood in its walking loop;
+- plays that end before, after and in the same cycle as a walk under one hold, one that ends while a walk is stopped by a block line, and plays chained by `on play_end`: the last cel stayed until the hold ended, and `ego` then stood in its walking loop;
 - the last cel of a play kept while the player walked and turned `ego`, and the walk after its release, a play stopped by a shortcut, a view given by `drop`, and then the error for a loop that view lacks;
 - a room change during a held play, after which `ego` stood and walked as usual, with no event;
-- a play saved while `ego` was held still, and restored after a restart with an arrow key held down before and after: `ego` did not move or turn, and `is_facing` did not change, until the play had ended.
+- a play saved while `ego` was held still, and restored after a restart with an arrow key held down before and after, and another saved and restored without ever letting go of the key: `ego` did not move or turn, and `is_facing` did not change, until the play had ended.
 
 Another object went on cycling in all of these.
 

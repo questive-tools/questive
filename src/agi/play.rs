@@ -24,7 +24,8 @@ const PLAYING_FLAG: u8 = 211;
 /// play_end` handlers have run, in the same cycle, or until a statement
 /// discards the event.
 pub const PLAY_END_FLAG: u8 = 212;
-/// Set by the interpreter when it shows the loop's last cel.
+/// Set by the interpreter when it shows the loop's last cel, until logic 0
+/// notices in the next cycle.
 const DONE_FLAG: u8 = 213;
 /// Set in the cycle a play starts in, in a game with slow plays.
 const STARTING_FLAG: u8 = 214;
@@ -74,6 +75,12 @@ pub fn idle() -> [Cond; 2] {
         not(Cond::IsSet(PLAYING_FLAG)),
         not(Cond::IsSet(PLAY_END_FLAG)),
     ]
+}
+
+/// Whether a play ended in the last cycle, before [`each_cycle`] has noticed
+/// it.
+pub fn ended() -> Cond {
+    Cond::IsSet(DONE_FLAG)
 }
 
 /// Makes `ego`'s cels advance in every cycle, as they do unless a slow play
@@ -205,8 +212,9 @@ pub fn each_cycle(uses: EgoUses, restarts: bool) -> Vec<Instr> {
         ));
     }
     out.push(Instr::If(
-        Cond::All(vec![Cond::IsSet(PLAYING_FLAG), Cond::IsSet(DONE_FLAG)]),
+        ended(),
         vec![
+            Instr::Reset(DONE_FLAG),
             Instr::Reset(PLAYING_FLAG),
             Instr::Set(PLAY_END_FLAG),
             // The interpreter does not move `ego` in the cycle its loop ends
