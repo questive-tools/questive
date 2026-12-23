@@ -287,6 +287,43 @@ fn interrupt(signal: &str) {
     test.assert_clean();
 }
 
+/// A wrapper that becomes the runner with `exec`, as the README asks, is
+/// stopped like the runner itself.
+#[cfg(unix)]
+#[test]
+fn an_interruption_stops_a_wrapped_runner() {
+    use std::os::unix::fs::PermissionsExt;
+    let test = Test::new("wrapped", HELLO);
+    let wrapper = test.dir.join("wrapper");
+    let pid = test.dir.join("pid");
+    let script = format!(
+        "#!/bin/sh\necho $$ > '{}'\nexec '{}' \"$@\"\n",
+        pid.display(),
+        mock().display()
+    );
+    std::fs::write(&wrapper, script).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut command = test.command(&[]);
+    command.arg("--runner-path").arg(&wrapper);
+    let mut child = command.env("MOCK_WAIT", "1").spawn().unwrap();
+    let start = std::time::Instant::now();
+    while test.log().is_none() {
+        assert!(start.elapsed().as_secs() < 20, "did not start");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let runs = |pid: &str| {
+        let out = Command::new("kill").args(["-0", pid]).output().unwrap();
+        out.status.success()
+    };
+    let pid = std::fs::read_to_string(&pid).unwrap();
+    assert!(runs(pid.trim()));
+    let sent = Command::new("kill").arg(child.id().to_string()).status();
+    assert!(sent.unwrap().success());
+    assert_eq!(child.wait().unwrap().code(), Some(130));
+    assert!(!runs(pid.trim()));
+    test.assert_clean();
+}
+
 /// Only the player's own account can read the game while it runs.
 #[cfg(unix)]
 #[test]

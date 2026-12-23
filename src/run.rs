@@ -1,9 +1,15 @@
 //! Playing a compiled game from a temporary directory (`qvc --run`).
 //!
-//! Everything the game and the program that plays it write goes in one new
-//! directory, which is deleted when that program ends: the game's files, its
-//! saves, and the program's settings and log. Nothing is written beside the
-//! source, and the player's own settings and saves are not used.
+//! What belongs to this run goes in one new directory, which is deleted when
+//! the runner, the program that plays the game, ends: the game's files, its
+//! saves, and the runner's settings, log and screenshots. Nothing is written
+//! beside the source, and the player's own settings and saves are not used.
+//! The caches that ScummVM shares between all games, such as for icons, stay
+//! where it normally has them, and are not deleted.
+//!
+//! The runner must be the interpreter itself, or become it, as a shell script
+//! does with `exec`. An interruption stops only the process started here, not
+//! any that it starts.
 
 use std::ffi::OsString;
 use std::io;
@@ -57,14 +63,31 @@ pub struct Played {
     pub status: u8,
     /// What to tell the user if the runner failed.
     pub failure: Option<String>,
-    /// The temporary directory, if it could not be deleted, and why.
+}
+
+/// How [`run`] ended.
+#[derive(Debug)]
+pub struct Ended {
+    pub result: Result<Played, RunError>,
+    /// The temporary directory, if it could not be deleted, and why. This can
+    /// happen whether or not the game was played.
     pub left: Option<(PathBuf, io::Error)>,
 }
 
 /// Plays the game in `files`, and returns when the runner has ended and the
 /// temporary directory is gone. To be called once in a process.
-pub fn run(files: &[OutputFile], options: &Options) -> Result<Played, RunError> {
-    // Before there is anything to clean up.
+pub fn run(files: &[OutputFile], options: &Options) -> Ended {
+    match prepare() {
+        Ok(dir) => play_in(dir, |dir| play(files, options, dir)),
+        Err(error) => Ended {
+            result: Err(error),
+            left: None,
+        },
+    }
+}
+
+/// Makes the temporary directory, once an interruption cannot leave it.
+fn prepare() -> Result<tempfile::TempDir, RunError> {
     ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::SeqCst)).map_err(RunError::Handler)?;
     let mut builder = tempfile::Builder::new();
     builder.prefix("qvc-run-");
@@ -73,11 +96,25 @@ pub fn run(files: &[OutputFile], options: &Options) -> Result<Played, RunError> 
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    let dir = builder.tempdir().map_err(RunError::Directory)?;
-    // On an error, dropping `dir` deletes it.
-    let ended = play(files, options, dir.path())?;
-    let left = delete(dir);
-    let (status, failure) = match ended {
+    builder.tempdir().map_err(RunError::Directory)
+}
+
+/// Runs `play` with the temporary directory, then deletes that, whatever the
+/// result.
+fn play_in(
+    dir: tempfile::TempDir,
+    play: impl FnOnce(&Path) -> Result<Option<ExitStatus>, RunError>,
+) -> Ended {
+    let result = play(dir.path()).map(played);
+    Ended {
+        result,
+        left: delete(dir),
+    }
+}
+
+/// What the runner's status, or `None` for an interruption, means for `qvc`.
+fn played(status: Option<ExitStatus>) -> Played {
+    let (status, failure) = match status {
         None => (INTERRUPTED_STATUS, None),
         Some(status) if status.success() => (0, None),
         // A runner ended by a signal has no status of its own.
@@ -90,11 +127,7 @@ pub fn run(files: &[OutputFile], options: &Options) -> Result<Played, RunError> 
             Some(status.to_string()),
         ),
     };
-    Ok(Played {
-        status,
-        failure,
-        left,
-    })
+    Played { status, failure }
 }
 
 /// The program that plays the game.
@@ -128,7 +161,13 @@ fn play(
         .args(scummvm_arguments(dir, &game, &saves, options.windowed))
         .spawn()
         .map_err(failed)?;
-    wait(&mut child).map_err(failed)
+    let ended = wait(&mut child);
+    if ended.is_err() {
+        // Do not leave it running without its files.
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    ended.map_err(failed)
 }
 
 /// The arguments with which ScummVM plays `game`, keeping what it writes in
@@ -190,5 +229,62 @@ fn delete(dir: tempfile::TempDir) -> Option<(PathBuf, io::Error)> {
             Err(error) if Instant::now() >= deadline => return Some((path, error)),
             Err(_) => std::thread::sleep(POLL),
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn set_mode(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Ends a run with `result` after leaving a directory that cannot be
+    /// deleted. Returns how it ended, or `None` for someone who can delete
+    /// anything, such as root.
+    fn undeletable(result: Result<Option<ExitStatus>, RunError>) -> Option<Ended> {
+        let ended = play_in(tempfile::tempdir().unwrap(), |dir| {
+            let locked = dir.join("locked");
+            std::fs::create_dir(&locked).unwrap();
+            std::fs::write(locked.join("file"), "").unwrap();
+            set_mode(&locked, 0o500);
+            result
+        });
+        let (path, _) = ended.left.as_ref()?;
+        assert!(path.exists());
+        set_mode(&path.join("locked"), 0o700);
+        std::fs::remove_dir_all(path).unwrap();
+        Some(ended)
+    }
+
+    #[test]
+    fn a_directory_that_is_left_is_reported_with_the_result() {
+        // The game was played.
+        if let Some(ended) = undeletable(Ok(Some(ExitStatus::default()))) {
+            assert_eq!(ended.result.unwrap().status, 0);
+        }
+        // It could not be, and that error is kept.
+        let error = RunError::Runner {
+            program: "scummvm".into(),
+            error: io::ErrorKind::NotFound.into(),
+        };
+        if let Some(ended) = undeletable(Err(error)) {
+            assert!(matches!(ended.result, Err(RunError::Runner { .. })));
+        }
+    }
+
+    #[test]
+    fn the_directory_is_deleted_after_an_error() {
+        let mut made = PathBuf::new();
+        let ended = play_in(tempfile::tempdir().unwrap(), |dir| {
+            made = dir.to_path_buf();
+            std::fs::write(dir.join("file"), "").unwrap();
+            Err(RunError::Directory(io::ErrorKind::StorageFull.into()))
+        });
+        assert!(ended.left.is_none());
+        assert!(ended.result.is_err());
+        assert!(!made.exists());
     }
 }

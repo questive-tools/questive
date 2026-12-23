@@ -120,45 +120,52 @@ fn main() -> ExitCode {
 /// Plays the game for `--run`, and returns the status to exit with.
 fn play(files: &[OutputFile], options: &run::Options) -> ExitCode {
     let shown = |path: &Path| escape(&path.display().to_string());
-    let played = match run::run(files, options) {
-        Ok(played) => played,
-        Err(error) => {
-            match error {
-                RunError::Handler(error) => {
-                    eprintln!("error: cannot prepare to be interrupted: {error}");
-                }
-                RunError::Directory(error) => {
-                    eprintln!("error: cannot make a temporary directory for the game: {error}");
-                }
-                RunError::Output(error) => report_output_error(&std::env::temp_dir(), error),
-                RunError::Runner { program, error } if error.kind() == ErrorKind::NotFound => {
-                    eprintln!(
-                        "error: cannot find `{}` to play the game with\n  \
-                         = note: install ScummVM, or give the path of its program with \
-                         `--runner-path`",
-                        shown(&program)
-                    );
-                }
-                RunError::Runner { program, error } => {
-                    eprintln!("error: cannot run `{}`: {error}", shown(&program));
-                }
+    let ended = run::run(files, options);
+    let status = match ended.result {
+        Ok(played) => {
+            if let Some(failure) = played.failure {
+                let program = shown(run::program(options));
+                eprintln!("error: `{program}` failed: {failure}");
             }
-            return ExitCode::FAILURE;
+            ExitCode::from(played.status)
+        }
+        Err(error) => {
+            report_run_error(error);
+            ExitCode::FAILURE
         }
     };
-    if let Some(failure) = played.failure {
-        eprintln!(
-            "error: `{}` failed: {failure}",
-            shown(run::program(options))
-        );
-    }
-    if let Some((path, error)) = played.left {
+    if let Some((path, error)) = ended.left {
         eprintln!(
             "warning: cannot delete the temporary directory `{}`: {error}",
             shown(&path)
         );
     }
-    ExitCode::from(played.status)
+    status
+}
+
+/// Explains why the game could not be played.
+fn report_run_error(error: RunError) {
+    let shown = |path: &Path| escape(&path.display().to_string());
+    match error {
+        RunError::Handler(error) => {
+            eprintln!("error: cannot prepare to be interrupted: {error}");
+        }
+        RunError::Directory(error) => {
+            eprintln!("error: cannot make a temporary directory for the game: {error}");
+        }
+        RunError::Output(error) => report_output_error(&std::env::temp_dir(), error),
+        RunError::Runner { program, error } if error.kind() == ErrorKind::NotFound => {
+            eprintln!(
+                "error: cannot find `{}` to play the game with\n  \
+                 = note: install ScummVM, or give the path of its program with \
+                 `--runner-path`",
+                shown(&program)
+            );
+        }
+        RunError::Runner { program, error } => {
+            eprintln!("error: cannot run `{}`: {error}", shown(&program));
+        }
+    }
 }
 
 /// Explains why the game could not be written in `dir`.
