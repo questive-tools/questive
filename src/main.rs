@@ -199,6 +199,19 @@ fn report_run_error(error: RunError, name: &str) {
         RunError::Interpreter { path, error } => {
             eprintln!("error: cannot read `{}`: {error}", shown(&path));
         }
+        RunError::AmbiguousInterpreter { path, names } => {
+            let names: Vec<_> = names
+                .iter()
+                .map(|name| format!("`{}`", escape(name)))
+                .collect();
+            eprintln!(
+                "error: `{}` has files whose names differ only in case: {}\n  \
+                 = note: they are one file to DOS; keep the one that belongs to the \
+                 interpreter",
+                shown(&path),
+                names.join(", ")
+            );
+        }
         RunError::NotAnInterpreter { path, missing } => {
             let missing: Vec<_> = missing.iter().map(|name| format!("`{name}`")).collect();
             eprintln!(

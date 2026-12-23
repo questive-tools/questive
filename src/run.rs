@@ -102,6 +102,8 @@ pub enum RunError {
         path: PathBuf,
         missing: Vec<&'static str>,
     },
+    /// The interpreter's directory has files whose names are one name to DOS.
+    AmbiguousInterpreter { path: PathBuf, names: Vec<String> },
     /// The runner could not be started, or waited for.
     Runner { program: PathBuf, error: io::Error },
 }
@@ -205,26 +207,39 @@ fn interpreter_files(runner: &Runner) -> Result<Vec<OutputFile>, RunError> {
         path: path.to_path_buf(),
         error,
     };
-    let mut files = Vec::new();
+    let mut files: Vec<OutputFile> = Vec::new();
+    let mut names = Vec::new();
     let mut missing = REQUIRED_FILES.to_vec();
     let entries = std::fs::read_dir(interpreter).map_err(|e| cannot_read(interpreter, e))?;
     for entry in entries {
         let entry = entry.map_err(|e| cannot_read(interpreter, e))?;
         let name = entry.file_name();
-        let mut names = REQUIRED_FILES.iter().chain(&GRAPHICS_FILES);
-        let Some(&known) = names.find(|known| name.eq_ignore_ascii_case(known)) else {
+        let mut wanted = REQUIRED_FILES.iter().chain(&GRAPHICS_FILES);
+        let Some(&known) = wanted.find(|known| name.eq_ignore_ascii_case(known)) else {
             continue;
         };
         let path = entry.path();
         let bytes = std::fs::read(&path).map_err(|e| cannot_read(&path, e))?;
         missing.retain(|&file| file != known);
-        // Two names that differ only in case are one file to DOS.
-        if !files.iter().any(|file: &OutputFile| file.name == known) {
-            files.push(OutputFile {
-                name: known,
-                data: bytes,
-            });
-        }
+        names.push((known, name.to_string_lossy().into_owned()));
+        files.push(OutputFile {
+            name: known,
+            data: bytes,
+        });
+    }
+    // Which of `AGI` and `agi` is meant cannot be known, and a wrong guess
+    // could mix two versions of the interpreter.
+    names.sort();
+    let same = |(known, _): &(&str, String)| names.iter().filter(|(k, _)| k == known).count() > 1;
+    let ambiguous: Vec<_> = names.iter().filter(|name| same(name)).collect();
+    if !ambiguous.is_empty() {
+        return Err(RunError::AmbiguousInterpreter {
+            path: interpreter.clone(),
+            names: ambiguous
+                .into_iter()
+                .map(|(_, name)| name.clone())
+                .collect(),
+        });
     }
     if missing.is_empty() {
         Ok(files)
@@ -316,13 +331,15 @@ const LOG: &str = "dosbox-x.log";
 /// It runs in `dir` and mounts the game's directory by its relative name.
 /// `mount` is a DOS command line, in which a path could not be quoted safely.
 fn dosbox(program: &Path, dir: &Path, windowed: bool) -> io::Result<Command> {
-    // One given by a relative path is relative to where `qvc` runs. A name
-    // alone is looked for on the `PATH`.
-    let mut command = if program.components().count() > 1 {
-        Command::new(std::path::absolute(program)?)
-    } else {
-        Command::new(program)
-    };
+    let mut command = Command::new(find(program)?);
+    // DOSBox-X takes settings from these, even with `-defaultconf`. They could
+    // put files outside `dir`, or change the machine.
+    for (name, _) in std::env::vars_os() {
+        let bytes = name.as_encoded_bytes();
+        if bytes.len() >= 7 && bytes[..7].eq_ignore_ascii_case(b"DOSBOX_") {
+            command.env_remove(name);
+        }
+    }
     let log = std::fs::File::create(dir.join(LOG))?;
     command.stderr(log.try_clone()?).stdout(log);
     command.stdin(Stdio::null()).current_dir(dir);
@@ -330,6 +347,8 @@ fn dosbox(program: &Path, dir: &Path, windowed: bool) -> io::Result<Command> {
     command.args(["-defaultconf", "-defaultmapper"]);
     command.args(["-fastlaunch", "-nomenu", "-nopromptfolder"]);
     command.arg("-defaultdir").arg(dir);
+    // For the emulator's own save states.
+    command.arg("-savedir").arg(dir.join("saves"));
     if !windowed {
         command.arg("-fullscreen");
     }
@@ -344,6 +363,32 @@ fn dosbox(program: &Path, dir: &Path, windowed: bool) -> io::Result<Command> {
         command.args(["-c", line]);
     }
     Ok(command)
+}
+
+/// Finds `program` from the directory `qvc` runs in, for a command that runs
+/// in another one: a relative path, or a relative directory on the `PATH`,
+/// would otherwise be looked for there.
+fn find(program: &Path) -> io::Result<PathBuf> {
+    if program.components().count() > 1 {
+        return std::path::absolute(program);
+    }
+    // Windows looks for the program before it changes directory.
+    #[cfg(unix)]
+    if let Some(path) = std::env::var_os("PATH") {
+        use std::os::unix::fs::PermissionsExt;
+        let here = std::env::current_dir()?;
+        for dir in std::env::split_paths(&path) {
+            // An empty entry is the current directory, as joining it gives.
+            let candidate = here.join(dir).join(program);
+            let runs = std::fs::metadata(&candidate)
+                .is_ok_and(|file| file.is_file() && file.permissions().mode() & 0o111 != 0);
+            if runs {
+                return Ok(candidate);
+            }
+        }
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    Ok(program.to_path_buf())
 }
 
 /// Waits for the runner to end. If `qvc` is interrupted, stops the runner,

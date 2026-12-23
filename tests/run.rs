@@ -47,6 +47,9 @@ fn main() {
         }
         std::fs::write("game/SAVE.1", "x").unwrap();
         println!("the mock's output");
+        for (name, value) in std::env::vars() {
+            log += &format!("variable {name}={value}\n");
+        }
     }
     log += "end\n";
     let mut file = std::fs::File::create(std::env::var_os("MOCK_LOG").unwrap()).unwrap();
@@ -399,6 +402,113 @@ fn a_directory_without_an_interpreter_is_reported() {
         assert_eq!(out.status.code(), Some(1));
         assert!(stderr(&out).contains(expected), "{}", stderr(&out));
     }
+    assert!(test.log().is_none());
+    test.assert_clean();
+}
+
+/// `qvc` with the mock as DOSBox-X, and made-up interpreter files.
+fn sierra(test: &Test) -> Command {
+    let files = ["SIERRA.COM", "AGI", "AGIDATA.OVL"];
+    let interpreter = directory(test.dir.join("interpreter"), &files);
+    let mut command = test.command(&["--runner", "sierra"]);
+    command.arg("--interpreter").arg(interpreter);
+    command
+}
+
+#[test]
+fn dosbox_settings_are_not_inherited() {
+    let test = Test::new("sierra settings", HELLO);
+    let out = sierra(&test)
+        .arg("--runner-path")
+        .arg(mock())
+        .env("DOSBOX_DOSBOX_CAPTURES", &test.dir)
+        .env("dosbox_dosbox_machine", "hercules")
+        .env("DOSBOX", "kept")
+        .env("MY_DOSBOX_NOTE", "kept")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let log = test.log().unwrap();
+    let variables: Vec<_> = log
+        .iter()
+        .filter_map(|line| line.strip_prefix("variable "))
+        .collect();
+    let settings = variables
+        .iter()
+        .filter(|line| line.to_ascii_uppercase().starts_with("DOSBOX_"));
+    assert_eq!(settings.count(), 0, "{variables:?}");
+    // Others are left alone.
+    assert!(variables.contains(&"DOSBOX=kept"));
+    assert!(variables.contains(&"MY_DOSBOX_NOTE=kept"));
+    // Save states go in the temporary directory.
+    let saves = log.iter().skip_while(|line| *line != "-savedir").nth(1);
+    let saves = Path::new(saves.expect("a directory for save states"));
+    assert!(saves.starts_with(&test.temporary), "{saves:?}");
+    test.assert_clean();
+}
+
+/// DOSBox-X runs in the temporary directory, but is looked for from the one
+/// `qvc` runs in.
+#[test]
+fn dosbox_is_found_from_the_current_directory() {
+    let mock_dir = mock().parent().unwrap();
+    let parent = mock_dir.parent().unwrap();
+    let name = mock_dir.file_name().unwrap();
+    let program = format!("dosbox-x{}", std::env::consts::EXE_SUFFIX);
+    // A relative directory on the `PATH`.
+    let test = Test::new("sierra relative path", HELLO);
+    let mut command = sierra(&test);
+    let out = command.current_dir(parent).env("PATH", name).output();
+    let out = out.unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(test.log().is_some());
+    // A relative path to the program.
+    let test = Test::new("sierra relative program", HELLO);
+    let mut command = sierra(&test);
+    command
+        .arg("--runner-path")
+        .arg(Path::new(name).join(program));
+    let out = command.current_dir(parent).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(test.log().is_some());
+    // An empty entry, which is the current directory on Unix.
+    if cfg!(unix) {
+        let test = Test::new("sierra empty path", HELLO);
+        let mut command = sierra(&test);
+        command.current_dir(mock_dir).env("PATH", ":/nowhere");
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert!(test.log().is_some());
+    }
+    // Nowhere.
+    let test = Test::new("sierra no dosbox", HELLO);
+    let mut command = sierra(&test);
+    let out = command.env("PATH", &test.temporary).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = stderr(&out);
+    assert!(stderr.contains("cannot find `dosbox-x`"), "{stderr}");
+    assert!(stderr.contains("install DOSBox-X"), "{stderr}");
+    test.assert_clean();
+}
+
+#[test]
+fn interpreter_files_that_differ_only_in_case_are_rejected() {
+    let test = Test::new("sierra ambiguous", HELLO);
+    let files = ["SIERRA.COM", "AGI", "agi", "AGIDATA.OVL"];
+    let interpreter = directory(test.dir.join("interpreter"), &files);
+    if contents(&interpreter).len() < files.len() {
+        eprintln!("skipped: names that differ only in case are one file here");
+        return;
+    }
+    let mut command = test.mocked(&["--runner", "sierra"]);
+    let out = command.arg("--interpreter").arg(&interpreter).output();
+    let out = out.unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = stderr(&out);
+    assert!(
+        stderr.contains("differ only in case: `AGI`, `agi`"),
+        "{stderr}"
+    );
     assert!(test.log().is_none());
     test.assert_clean();
 }

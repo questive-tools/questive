@@ -63,7 +63,8 @@ qvc --run --runner sierra --interpreter ~/games/sq2 hello.qv
 ```
 
 - `--interpreter` is the directory with `SIERRA.COM`, `AGI` and `AGIDATA.OVL`. These, and the interpreter's `*_GRAF.OVL`, `*_OBJS.OVL` and `HGC_FONT` files, are copied into the temporary directory. The directory itself is only read, and the rest of the game in it is not used.
-- DOSBox-X emulates a PC with an EGA card, with its default settings rather than yours, and ends when the game does. What it prints is shown only if it fails.
+- The interpreter must run by itself from a hard disk, started with `SIERRA.COM`. Some games' interpreters have a loader with another name, or ask for the original floppy disk, and cannot be used. Version 2.936, from *Space Quest II*, is the one this has been tested with.
+- DOSBox-X emulates a PC with an EGA card, with its default settings rather than yours, including any in `DOSBOX_` environment variables, and ends when the game does. What it prints is shown only if it fails.
 - `--windowed` works as with ScummVM, and `--runner-path` gives the DOSBox-X program, with the same rule for wrappers.
 
 ## Building
