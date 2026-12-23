@@ -5904,6 +5904,30 @@ mod tests {
     }
 
     #[test]
+    fn ego_turns_again_after_a_room_change_cancels_a_walk() {
+        let text = "object ego { location = r; view = v; x = 80; y = 100; }\n\
+             view v { file = \"v.agv\"; walk_from = 1; }\n\
+             room r { on key(F1) { ego.walk(west, 40, 2); } on key(F2) { ego.move_to(s); } }\n\
+             room s {}";
+        for loops in [&[4, 4, 4, 4][..], &[5, 3, 4, 2, 7, 1]] {
+            on_both(text, &[("v.agv", loops)], |game| {
+                steps(game, RIGHT, 2);
+                game.press(0, 0x3B);
+                game.cycle();
+                assert_eq!(game.objects[0].lp, 0);
+                assert!(game.objects[0].fixed);
+                assert!(game.press(0, 0x3C));
+                game.settle();
+                assert!(!game.objects[0].fixed);
+                for (dir, lp) in [(LEFT, 1), (UP, 3), (RIGHT, 0), (DOWN, 2)] {
+                    let turned = steps(game, dir, 2);
+                    assert_eq!(turned[1].0, lp, "{loops:?} {dir}");
+                }
+            });
+        }
+    }
+
+    #[test]
     fn a_walk_goes_on_when_the_view_changes() {
         // Facing left, `ego` is given views with and without its loop.
         let text = "object ego { location = r; view = four; x = 80; y = 100; }\n\

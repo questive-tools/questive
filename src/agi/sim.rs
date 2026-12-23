@@ -685,6 +685,7 @@ impl Machine {
                     let object = self.object(arg(0));
                     if !object.animated {
                         (object.animated, object.cycling) = (true, true);
+                        object.fixed = false;
                     }
                     2
                 }
