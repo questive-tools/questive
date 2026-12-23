@@ -4,17 +4,17 @@
 //! the runner, the program that plays the game, ends: the game's files, its
 //! saves, and the runner's settings, log and screenshots. Nothing is written
 //! beside the source, and the player's own settings and saves are not used.
-//! The caches that ScummVM shares between all games, such as for icons, stay
-//! where it normally has them, and are not deleted.
+//! Caches shared with other programs, such as ScummVM's for icons, stay where
+//! they normally are, and are not deleted.
 //!
-//! The runner must be the interpreter itself, or become it, as a shell script
+//! The runner must be the emulator itself, or become it, as a shell script
 //! does with `exec`. An interruption stops only the process started here, not
 //! any that it starts.
 
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -34,12 +34,55 @@ const GRACE: Duration = Duration::from_secs(2);
 /// Set when `qvc` is asked to stop.
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
+/// The files of Sierra's AGI 2 interpreter that are needed to run a game.
+const REQUIRED_FILES: [&str; 3] = ["SIERRA.COM", "AGI", "AGIDATA.OVL"];
+
+/// Its files for particular graphics hardware, which not every version has.
+const GRAPHICS_FILES: [&str; 8] = [
+    "CGA_GRAF.OVL",
+    "EGA_GRAF.OVL",
+    "HGC_FONT",
+    "HGC_GRAF.OVL",
+    "HGC_OBJS.OVL",
+    "IBM_OBJS.OVL",
+    "JR_GRAF.OVL",
+    "VG_GRAF.OVL",
+];
+
+/// What plays the game.
+#[derive(Debug)]
+pub enum Runner {
+    /// ScummVM, with its own interpreter.
+    ScummVm,
+    /// Sierra's interpreter, from the directory `interpreter`, in DOSBox-X.
+    Sierra { interpreter: PathBuf },
+}
+
+impl Runner {
+    /// The program to run, looked for on the `PATH`.
+    fn program(&self) -> &'static str {
+        match self {
+            Runner::ScummVm => "scummvm",
+            Runner::Sierra { .. } => "dosbox-x",
+        }
+    }
+
+    /// What to call that program.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Runner::ScummVm => "ScummVM",
+            Runner::Sierra { .. } => "DOSBox-X",
+        }
+    }
+}
+
 /// How to play the game.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Options {
+    pub runner: Runner,
     /// Play in a window rather than full screen.
     pub windowed: bool,
-    /// The program to run instead of `scummvm`.
+    /// The program to run instead of the runner's usual one.
     pub runner_path: Option<PathBuf>,
 }
 
@@ -52,6 +95,13 @@ pub enum RunError {
     Directory(io::Error),
     /// The game could not be written in it.
     Output(OutputError),
+    /// The interpreter's directory, or a file in it, could not be read.
+    Interpreter { path: PathBuf, error: io::Error },
+    /// The interpreter's directory does not have these files.
+    NotAnInterpreter {
+        path: PathBuf,
+        missing: Vec<&'static str>,
+    },
     /// The runner could not be started, or waited for.
     Runner { program: PathBuf, error: io::Error },
 }
@@ -63,6 +113,8 @@ pub struct Played {
     pub status: u8,
     /// What to tell the user if the runner failed.
     pub failure: Option<String>,
+    /// What the runner printed, if it failed and that was not shown.
+    pub log: String,
 }
 
 /// How [`run`] ended.
@@ -77,8 +129,9 @@ pub struct Ended {
 /// Plays the game in `files`, and returns when the runner has ended and the
 /// temporary directory is gone. To be called once in a process.
 pub fn run(files: &[OutputFile], options: &Options) -> Ended {
-    match prepare() {
-        Ok(dir) => play_in(dir, |dir| play(files, options, dir)),
+    let prepared = interpreter_files(&options.runner).and_then(|more| Ok((more, prepare()?)));
+    match prepared {
+        Ok((more, dir)) => play_in(dir, |dir| play(files, &more, options, dir)),
         Err(error) => Ended {
             result: Err(error),
             left: None,
@@ -105,7 +158,14 @@ fn play_in(
     dir: tempfile::TempDir,
     play: impl FnOnce(&Path) -> Result<Option<ExitStatus>, RunError>,
 ) -> Ended {
-    let result = play(dir.path()).map(played);
+    let result = play(dir.path()).map(|status| {
+        let mut played = played(status);
+        if played.failure.is_some() {
+            let log = std::fs::read(dir.path().join(LOG)).unwrap_or_default();
+            played.log = String::from_utf8_lossy(&log).into_owned();
+        }
+        played
+    });
     Ended {
         result,
         left: delete(dir),
@@ -127,7 +187,53 @@ fn played(status: Option<ExitStatus>) -> Played {
             Some(status.to_string()),
         ),
     };
-    Played { status, failure }
+    Played {
+        status,
+        failure,
+        log: String::new(),
+    }
+}
+
+/// The interpreter's files to put with the game, with their names. Only those
+/// are read from its directory, which can hold a whole game. DOS ignores the
+/// case of names, so this does too.
+fn interpreter_files(runner: &Runner) -> Result<Vec<OutputFile>, RunError> {
+    let Runner::Sierra { interpreter } = runner else {
+        return Ok(Vec::new());
+    };
+    let cannot_read = |path: &Path, error| RunError::Interpreter {
+        path: path.to_path_buf(),
+        error,
+    };
+    let mut files = Vec::new();
+    let mut missing = REQUIRED_FILES.to_vec();
+    let entries = std::fs::read_dir(interpreter).map_err(|e| cannot_read(interpreter, e))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| cannot_read(interpreter, e))?;
+        let name = entry.file_name();
+        let mut names = REQUIRED_FILES.iter().chain(&GRAPHICS_FILES);
+        let Some(&known) = names.find(|known| name.eq_ignore_ascii_case(known)) else {
+            continue;
+        };
+        let path = entry.path();
+        let bytes = std::fs::read(&path).map_err(|e| cannot_read(&path, e))?;
+        missing.retain(|&file| file != known);
+        // Two names that differ only in case are one file to DOS.
+        if !files.iter().any(|file: &OutputFile| file.name == known) {
+            files.push(OutputFile {
+                name: known,
+                data: bytes,
+            });
+        }
+    }
+    if missing.is_empty() {
+        Ok(files)
+    } else {
+        Err(RunError::NotAnInterpreter {
+            path: interpreter.clone(),
+            missing,
+        })
+    }
 }
 
 /// The program that plays the game.
@@ -135,18 +241,20 @@ pub fn program(options: &Options) -> &Path {
     options
         .runner_path
         .as_deref()
-        .unwrap_or(Path::new("scummvm"))
+        .unwrap_or(Path::new(options.runner.program()))
 }
 
-/// Writes the game in `dir` and plays it. Returns the runner's status, or
-/// `None` if `qvc` was interrupted.
+/// Writes the game in `dir`, with the interpreter's files, and plays it.
+/// Returns the runner's status, or `None` if `qvc` was interrupted.
 fn play(
     files: &[OutputFile],
+    interpreter: &[OutputFile],
     options: &Options,
     dir: &Path,
 ) -> Result<Option<ExitStatus>, RunError> {
     let game = dir.join("game");
     write_files(&game, files, false).map_err(RunError::Output)?;
+    write_files(&game, interpreter, false).map_err(RunError::Output)?;
     let saves = dir.join("saves");
     std::fs::create_dir(&saves).map_err(RunError::Directory)?;
     if INTERRUPTED.load(Ordering::SeqCst) {
@@ -157,10 +265,15 @@ fn play(
         program: program.to_path_buf(),
         error,
     };
-    let mut child = Command::new(program)
-        .args(scummvm_arguments(dir, &game, &saves, options.windowed))
-        .spawn()
-        .map_err(failed)?;
+    let mut command = match options.runner {
+        Runner::ScummVm => {
+            let mut command = Command::new(program);
+            command.args(scummvm_arguments(dir, &game, &saves, options.windowed));
+            command
+        }
+        Runner::Sierra { .. } => dosbox(program, dir, options.windowed).map_err(failed)?,
+    };
+    let mut child = command.spawn().map_err(failed)?;
     let ended = wait(&mut child);
     if ended.is_err() {
         // Do not leave it running without its files.
@@ -191,6 +304,46 @@ fn scummvm_arguments(dir: &Path, game: &Path, saves: &Path, windowed: bool) -> V
         with("--path=", game),
         "--auto-detect".into(),
     ]
+}
+
+/// The file in the temporary directory for what DOSBox-X prints, which is a
+/// hundred lines even when all is well.
+const LOG: &str = "dosbox-x.log";
+
+/// The command with which DOSBox-X plays the game in `dir`, and ends when the
+/// interpreter does.
+///
+/// It runs in `dir` and mounts the game's directory by its relative name.
+/// `mount` is a DOS command line, in which a path could not be quoted safely.
+fn dosbox(program: &Path, dir: &Path, windowed: bool) -> io::Result<Command> {
+    // One given by a relative path is relative to where `qvc` runs. A name
+    // alone is looked for on the `PATH`.
+    let mut command = if program.components().count() > 1 {
+        Command::new(std::path::absolute(program)?)
+    } else {
+        Command::new(program)
+    };
+    let log = std::fs::File::create(dir.join(LOG))?;
+    command.stderr(log.try_clone()?).stdout(log);
+    command.stdin(Stdio::null()).current_dir(dir);
+    // Not the user's own settings and key mappings.
+    command.args(["-defaultconf", "-defaultmapper"]);
+    command.args(["-fastlaunch", "-nomenu", "-nopromptfolder"]);
+    command.arg("-defaultdir").arg(dir);
+    if !windowed {
+        command.arg("-fullscreen");
+    }
+    for setting in [
+        "dosbox machine=ega",
+        "dosbox quit warning=false",
+        "render aspect=true",
+    ] {
+        command.args(["-set", setting]);
+    }
+    for line in ["mount c game", "c:", "SIERRA", "exit"] {
+        command.args(["-c", line]);
+    }
+    Ok(command)
 }
 
 /// Waits for the runner to end. If `qvc` is interrupted, stops the runner,

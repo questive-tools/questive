@@ -4,13 +4,13 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use questive::FsHost;
 use questive::agi::OutputFile;
 use questive::diagnostic::escape;
 use questive::load::Main;
 use questive::output::{OutputError, write_files};
-use questive::run::{self, RunError};
+use questive::run::{self, RunError, Runner};
 
 /// The Questive compiler. Compiles a game to AGI 2 files.
 #[derive(Parser)]
@@ -28,7 +28,7 @@ struct Cli {
     #[arg(short, long, conflicts_with = "check")]
     force: bool,
 
-    /// Play the game in ScummVM from a temporary directory, deleted afterwards
+    /// Play the game from a temporary directory, deleted afterwards
     #[arg(short, long, conflicts_with_all = ["check", "output", "force"])]
     run: bool,
 
@@ -38,12 +38,41 @@ struct Cli {
     #[arg(long, requires = "run", conflicts_with_all = ["check", "output", "force"])]
     windowed: bool,
 
-    /// With --run, the ScummVM program to use instead of the one on the PATH
+    /// With --run, what plays the game
+    #[arg(
+        long,
+        value_enum,
+        default_value_t = RunnerName::Scummvm,
+        requires = "run",
+        conflicts_with_all = ["check", "output", "force"]
+    )]
+    runner: RunnerName,
+
+    /// With --runner sierra, the directory that has Sierra's interpreter
+    #[arg(
+        long,
+        value_name = "PATH",
+        requires = "run",
+        required_if_eq("runner", "sierra"),
+        conflicts_with_all = ["check", "output", "force"]
+    )]
+    interpreter: Option<PathBuf>,
+
+    /// With --run, the emulator to use instead of the one on the PATH
     #[arg(long, value_name = "PATH", requires = "run", conflicts_with_all = ["check", "output", "force"])]
     runner_path: Option<PathBuf>,
 
     /// Questive source file
     input: PathBuf,
+}
+
+/// The values of `--runner`.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum RunnerName {
+    /// ScummVM
+    Scummvm,
+    /// Sierra's own interpreter, in DOSBox-X
+    Sierra,
 }
 
 /// The stack for compiling. The compiler's passes recurse over the
@@ -54,6 +83,17 @@ const STACK_SIZE: usize = 32 * 1024 * 1024;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let runner = match (cli.runner, cli.interpreter) {
+        (RunnerName::Sierra, Some(interpreter)) => Runner::Sierra { interpreter },
+        (RunnerName::Scummvm, Some(_)) => Cli::command()
+            .error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "`--interpreter` is only for `--runner sierra`: ScummVM has its own interpreter",
+            )
+            .exit(),
+        // clap requires `--interpreter` for the others.
+        (_, None) => Runner::ScummVm,
+    };
     let name = cli.input.display().to_string();
     let cannot_read = |error: std::io::Error| {
         eprintln!("error: cannot read `{}`: {error}", escape(&name));
@@ -111,6 +151,7 @@ fn main() -> ExitCode {
     play(
         &files,
         &run::Options {
+            runner,
             windowed: cli.windowed,
             runner_path: cli.runner_path,
         },
@@ -124,13 +165,14 @@ fn play(files: &[OutputFile], options: &run::Options) -> ExitCode {
     let status = match ended.result {
         Ok(played) => {
             if let Some(failure) = played.failure {
+                eprint!("{}", played.log);
                 let program = shown(run::program(options));
                 eprintln!("error: `{program}` failed: {failure}");
             }
             ExitCode::from(played.status)
         }
         Err(error) => {
-            report_run_error(error);
+            report_run_error(error, options.runner.name());
             ExitCode::FAILURE
         }
     };
@@ -143,8 +185,8 @@ fn play(files: &[OutputFile], options: &run::Options) -> ExitCode {
     status
 }
 
-/// Explains why the game could not be played.
-fn report_run_error(error: RunError) {
+/// Explains why the game could not be played with the emulator `name`.
+fn report_run_error(error: RunError, name: &str) {
     let shown = |path: &Path| escape(&path.display().to_string());
     match error {
         RunError::Handler(error) => {
@@ -154,10 +196,23 @@ fn report_run_error(error: RunError) {
             eprintln!("error: cannot make a temporary directory for the game: {error}");
         }
         RunError::Output(error) => report_output_error(&std::env::temp_dir(), error),
+        RunError::Interpreter { path, error } => {
+            eprintln!("error: cannot read `{}`: {error}", shown(&path));
+        }
+        RunError::NotAnInterpreter { path, missing } => {
+            let missing: Vec<_> = missing.iter().map(|name| format!("`{name}`")).collect();
+            eprintln!(
+                "error: `{}` has no AGI 2 interpreter: {} not found\n  \
+                 = note: `--interpreter` is a directory with the files of Sierra's \
+                 interpreter, such as an AGI 2 game's",
+                shown(&path),
+                missing.join(", ")
+            );
+        }
         RunError::Runner { program, error } if error.kind() == ErrorKind::NotFound => {
             eprintln!(
                 "error: cannot find `{}` to play the game with\n  \
-                 = note: install ScummVM, or give the path of its program with \
+                 = note: install {name}, or give the path of its program with \
                  `--runner-path`",
                 shown(&program)
             );
