@@ -75,6 +75,37 @@ qvc --run --runner agi16 --interpreter ~/dos/agi16.exe hello.qv
 
 agi16 is still being written, and does not have every AGI command that Questive uses. If a game needs one that is missing, agi16 ends, and `qvc` shows its message, which names the command, and exits with its status. Closing the window ends the game without an error, as with the other emulators.
 
+#### Defaults for `--run`
+
+The `[run]` section of `qv.toml` gives defaults for these options. Only `--run` reads it. Your own `qv.toml` can say where things are on your computer:
+
+```toml
+[run]
+runner = "sierra"
+windowed = true
+
+[run.scummvm]
+runner_path = "/Applications/ScummVM.app/Contents/MacOS/scummvm"
+
+[run.sierra]
+interpreter = "~/games/sq2"
+
+[run.agi16]
+interpreter = "~/dos/agi16.exe"
+```
+
+| System | Your own `qv.toml` |
+|---|---|
+| Linux | `~/.config/questive/qv.toml`, or in `$XDG_CONFIG_HOME` instead of `~/.config` |
+| macOS | `~/Library/Application Support/questive/qv.toml` |
+| Windows | `%APPDATA%\questive\qv.toml` |
+
+- `runner` and `windowed` are the defaults for `--runner` and `--windowed`. Use `--fullscreen` to play full screen once despite `windowed = true`.
+- Each runner has a section for its paths: `runner_path`, as for `--runner-path`, and for `sierra` and `agi16`, `interpreter`. They must be full paths, or start with `~/` for your home directory.
+- A project can set `runner` and `windowed` too, in the nearest `qv.toml` to the game: in its directory, or else a parent directory. It cannot set paths. Otherwise, a game from someone else could choose which program `qvc --run` starts.
+- Options on the command line win over the project's `qv.toml`, which wins over yours.
+- An error in the `[run]` section of either file, or a file that is not valid TOML, is reported, and nothing is started.
+
 ## Building
 
 Questive uses Rust 2024 and Cargo:

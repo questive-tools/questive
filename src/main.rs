@@ -1,16 +1,17 @@
 //! `qvc`, the Questive compiler.
 
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 use questive::FsHost;
 use questive::agi::OutputFile;
+use questive::config::{self, Owner, RunSettings};
 use questive::diagnostic::escape;
 use questive::load::Main;
 use questive::output::{OutputError, write_files};
-use questive::run::{self, RunError, Runner};
+use questive::run::{self, RunError, Runner, RunnerName};
 
 /// The Questive compiler. Compiles a game to AGI 2 files.
 #[derive(Parser)]
@@ -38,22 +39,28 @@ struct Cli {
     #[arg(long, requires = "run", conflicts_with_all = ["check", "output", "force"])]
     windowed: bool,
 
-    /// With --run, what plays the game
+    /// With --run, play full screen, as is usual, whatever qv.toml says
+    #[arg(
+        long,
+        requires = "run",
+        conflicts_with_all = ["check", "output", "force", "windowed"]
+    )]
+    fullscreen: bool,
+
+    /// With --run, what plays the game: scummvm, unless qv.toml says otherwise
     #[arg(
         long,
         value_enum,
-        default_value_t = RunnerName::Scummvm,
         requires = "run",
         conflicts_with_all = ["check", "output", "force"]
     )]
-    runner: RunnerName,
+    runner: Option<RunnerName>,
 
     /// The interpreter: a directory for --runner sierra, or agi16.exe for agi16
     #[arg(
         long,
         value_name = "PATH",
         requires = "run",
-        required_if_eq_any([("runner", "sierra"), ("runner", "agi16")]),
         conflicts_with_all = ["check", "output", "force"]
     )]
     interpreter: Option<PathBuf>,
@@ -66,17 +73,6 @@ struct Cli {
     input: PathBuf,
 }
 
-/// The values of `--runner`.
-#[derive(Clone, Copy, clap::ValueEnum)]
-enum RunnerName {
-    /// ScummVM
-    Scummvm,
-    /// Sierra's own interpreter, in DOSBox-X
-    Sierra,
-    /// The agi16 interpreter, in DOSBox-X
-    Agi16,
-}
-
 /// The stack for compiling. The compiler's passes recurse over the
 /// program's tree, which the parser keeps shallow enough for this; running
 /// them on their own thread gives them the same stack on every platform,
@@ -85,19 +81,6 @@ const STACK_SIZE: usize = 32 * 1024 * 1024;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let runner = match (cli.runner, cli.interpreter) {
-        (RunnerName::Sierra, Some(interpreter)) => Runner::Sierra { interpreter },
-        (RunnerName::Agi16, Some(interpreter)) => Runner::Agi16 { interpreter },
-        (RunnerName::Scummvm, Some(_)) => Cli::command()
-            .error(
-                clap::error::ErrorKind::ArgumentConflict,
-                "`--interpreter` is only for `--runner sierra` and `--runner agi16`: \
-                 ScummVM has its own interpreter",
-            )
-            .exit(),
-        // clap requires `--interpreter` for the others.
-        (_, None) => Runner::ScummVm,
-    };
     let name = cli.input.display().to_string();
     let cannot_read = |error: std::io::Error| {
         eprintln!("error: cannot read `{}`: {error}", escape(&name));
@@ -110,6 +93,14 @@ fn main() -> ExitCode {
     let bytes = match std::fs::read(&identity) {
         Ok(bytes) => bytes,
         Err(error) => return cannot_read(error),
+    };
+    let options = if cli.run {
+        match run_options(&cli, &identity) {
+            Some(options) => Some(options),
+            None => return ExitCode::FAILURE,
+        }
+    } else {
+        None
     };
     // Resource files and frames are read up to just past the largest the
     // AGI target accepts.
@@ -136,13 +127,16 @@ fn main() -> ExitCode {
     if !report.diagnostics.is_empty() {
         eprint!("{}", report.render());
     }
-    let Some(files) = files.filter(|_| cli.run || cli.output.is_some()) else {
+    let Some(files) = files.filter(|_| !cli.check) else {
         return if report.has_errors() {
             ExitCode::FAILURE
         } else {
             ExitCode::SUCCESS
         };
     };
+    if let Some(options) = options {
+        return play(&files, &options);
+    }
     if let Some(dir) = cli.output {
         return match write_files(&dir, &files, cli.force) {
             Ok(()) => ExitCode::SUCCESS,
@@ -152,14 +146,116 @@ fn main() -> ExitCode {
             }
         };
     }
-    play(
-        &files,
-        &run::Options {
-            runner,
-            windowed: cli.windowed,
-            runner_path: cli.runner_path,
-        },
-    )
+    ExitCode::SUCCESS
+}
+
+/// How to play the game in the file `identity`: as the command line says, or
+/// else the project's `qv.toml`, or else the user's. `None` if one of those has
+/// errors, which have been reported.
+fn run_options(cli: &Cli, identity: &Path) -> Option<run::Options> {
+    let user_file = config::user_file();
+    let shown_user_file = match &user_file {
+        Some(path) => path.display().to_string(),
+        None => "questive/qv.toml in your settings directory".to_string(),
+    };
+    let home = config::home_dir();
+    let user = user_file.as_deref().map_or(Ok(None), |path| {
+        let owner = Owner::User {
+            home: home.as_deref(),
+        };
+        read_settings(path, owner)
+    });
+    let project = match config::find(identity.parent().unwrap_or(Path::new("/"))) {
+        // A game kept beside the user's settings.
+        Ok(Some(path)) if is_same_file(&path, user_file.as_deref()) => Ok(None),
+        Ok(Some(path)) => {
+            let owner = Owner::Project {
+                user_file: &shown_user_file,
+            };
+            read_settings(&path, owner).map(|settings| settings.map(|it| (path, it)))
+        }
+        Ok(None) => Ok(None),
+        Err((path, error)) => Err(report_unreadable(&path, &error)),
+    };
+    // Both are read first, to report the errors of both.
+    let (user, project) = (user.ok()?.unwrap_or_default(), project.ok()?);
+    let (project_file, project) = project.unzip();
+    let project = project.unwrap_or_default();
+
+    let (runner, from) = if let Some(runner) = cli.runner {
+        (runner, None)
+    } else if let Some(runner) = project.runner {
+        (runner, project_file)
+    } else if let Some(runner) = user.runner {
+        (runner, user_file)
+    } else {
+        (RunnerName::Scummvm, None)
+    };
+    let paths = user.paths(runner);
+    let interpreter = cli.interpreter.clone().or(paths.interpreter);
+    let from = from.map_or(String::new(), |path| {
+        format!(", set in `{}`,", escape(&config::shown_path(&path)))
+    });
+    let name = runner.name();
+    let wrong = |kind, message: String| Cli::command().error(kind, message).exit();
+    let runner = match (runner, interpreter) {
+        (RunnerName::Sierra, Some(interpreter)) => Runner::Sierra { interpreter },
+        (RunnerName::Agi16, Some(interpreter)) => Runner::Agi16 { interpreter },
+        (RunnerName::Scummvm, None) => Runner::ScummVm,
+        (RunnerName::Scummvm, Some(_)) => wrong(
+            ErrorKind::ArgumentConflict,
+            format!(
+                "`--interpreter` is only for `--runner sierra` and `--runner agi16`: \
+                 the runner `{name}`{from} has its own interpreter"
+            ),
+        ),
+        (_, None) => wrong(
+            ErrorKind::MissingRequiredArgument,
+            format!(
+                "the runner `{name}`{from} needs an interpreter: give `--interpreter <PATH>`, \
+                 or set `interpreter` in the section `[run.{name}]` of `{}`",
+                escape(&shown_user_file)
+            ),
+        ),
+    };
+    Some(run::Options {
+        runner,
+        windowed: !cli.fullscreen
+            && (cli.windowed || project.windowed.or(user.windowed).unwrap_or(false)),
+        runner_path: cli.runner_path.clone().or(paths.runner_path),
+    })
+}
+
+/// An error that has been reported.
+struct Reported;
+
+fn report_unreadable(path: &Path, error: &std::io::Error) -> Reported {
+    let shown = config::shown_path(path);
+    eprintln!("error: cannot read `{}`: {error}", escape(&shown));
+    Reported
+}
+
+/// The settings for `--run` in the `qv.toml` at `path`, if there is one.
+fn read_settings(path: &Path, owner: Owner) -> Result<Option<RunSettings>, Reported> {
+    match config::is_file(path) {
+        Ok(true) => {}
+        Ok(false) => return Ok(None),
+        Err(error) => return Err(report_unreadable(path, &error)),
+    }
+    let bytes = std::fs::read(path).map_err(|error| report_unreadable(path, &error))?;
+    match config::run_settings(&config::shown_path(path), &bytes, owner) {
+        Ok(settings) => Ok(Some(settings)),
+        Err(report) => {
+            eprint!("{}", report.render());
+            Err(Reported)
+        }
+    }
+}
+
+/// Whether both paths lead to one file.
+fn is_same_file(path: &Path, other: Option<&Path>) -> bool {
+    let whole = |path: &Path| std::fs::canonicalize(path).ok();
+    whole(path).is_some_and(|path| other.and_then(whole) == Some(path))
 }
 
 /// Plays the game for `--run`, and returns the status to exit with.
@@ -233,7 +329,7 @@ fn report_run_error(error: RunError, name: &str) {
                 missing.join(", ")
             );
         }
-        RunError::Runner { program, error } if error.kind() == ErrorKind::NotFound => {
+        RunError::Runner { program, error } if error.kind() == std::io::ErrorKind::NotFound => {
             eprintln!(
                 "error: cannot find `{}` to play the game with\n  \
                  = note: install {name}, or give the path of its program with \

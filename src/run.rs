@@ -64,6 +64,28 @@ const AGI16_RUNNING: &str = "running";
 /// The statuses that agi16 has for failures.
 const AGI16_FAILURES: std::ops::RangeInclusive<u8> = 1..=4;
 
+/// The runners, as `--runner` and `qv.toml` name them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum RunnerName {
+    /// ScummVM
+    Scummvm,
+    /// Sierra's own interpreter, in DOSBox-X
+    Sierra,
+    /// The agi16 interpreter, in DOSBox-X
+    Agi16,
+}
+
+impl RunnerName {
+    /// The name to give for it.
+    pub fn name(self) -> &'static str {
+        match self {
+            RunnerName::Scummvm => "scummvm",
+            RunnerName::Sierra => "sierra",
+            RunnerName::Agi16 => "agi16",
+        }
+    }
+}
+
 /// What plays the game.
 #[derive(Debug)]
 pub enum Runner {
