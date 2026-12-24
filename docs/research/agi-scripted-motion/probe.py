@@ -379,7 +379,10 @@ SCENARIOS = [
 
 # --- walks of another object ------------------------------------------------
 
-LAST_Y, STALLED = 26, 249
+# The target, the distance when last seen, the least so far, the setbacks since
+# then, and the way object 1 faces. LEFT and the others are ego's otherwise.
+TARGET_X, TARGET_Y, SEEN, NEAREST, SETBACKS, FACING = LEFT, STUCK, LAST, BEST, WAIT, 26
+STALLED, SHOWN = 254, 255
 
 
 def object_log():
@@ -399,25 +402,72 @@ def object_log():
     return code + o.lindirectv(PTR, CYCLE) + o.addn(PTR, 1)
 
 
-def walk_to(x, y, step=2):
-    """Starts a walk of object 1 with move.obj."""
-    return (o.get_posn(1, LAST, LAST_Y) + o.reset(STALLED) + o.assignn(RESULT, 0)
-            + o.set(WALKING) + o.move_obj(1, x, y, step, MOVE_FLAG))
+def distance(to):
+    """The greater of the distances to the target along x and along y, which
+    each step of a walk that nothing stops makes smaller. Uses A and B."""
+    code = o.get_posn(1, A, B)
+    for at_, target in ((A, TARGET_X), (B, TARGET_Y)):
+        code += IF([greaterv(at_, target)], o.subv(at_, target),
+                   o.assignv(to, target) + o.subv(to, at_) + o.assignv(at_, to))
+    return code + IF([greaterv(A, B)], o.assignv(to, A), o.assignv(to, B))
+
+
+def walk_to(x, y, step=2, native=False):
+    """Starts a walk of object 1 with move.obj. One that is not shown gets
+    none, and is found blocked in the next cycle, unless `native`."""
+    move = o.move_obj(1, x, y, step, MOVE_FLAG)
+    # Its direction is set at once, and is 0 if it is there already.
+    move += (o.get_dir(1, C) + IF([NOT(equaln(C, 0))],
+             IF([equaln(C, 1)], o.assignn(FACING, 1),
+                IF([equaln(C, 5)], o.assignn(FACING, 5),
+                   IF([lessn(C, 5)], o.assignn(FACING, 3), o.assignn(FACING, 7))))))
+    code = (o.assignn(TARGET_X, x) + o.assignn(TARGET_Y, y) + distance(SEEN)
+            + o.assignv(NEAREST, SEEN) + o.assignn(SETBACKS, 0)
+            + o.reset(STALLED) + o.assignn(RESULT, 0) + o.set(WALKING))
+    if native:
+        return code + move
+    return code + IF([isset(SHOWN)], move,
+                     o.reset(MOVE_FLAG) + o.assignn(SETBACKS, PATIENCE))
 
 
 def object_check(ended=b""):
-    """Ends a walk that has arrived, or has not moved for two cycles running,
-    which move.obj itself never notices. `ended` is what on walk_end does."""
+    """Ends a walk that has arrived, that has not got nearer for two cycles
+    running, or that has been moved back PATIENCE times without getting nearer
+    than ever before. `ended` is what on walk_end does."""
     end = o.reset(WALKING)
     return IF([isset(WALKING)],
               IF([isset(MOVE_FLAG)], o.assignn(RESULT, 1) + end + ended,
+                 distance(C)
+                 + IF([lessv(C, SEEN)],
+                      o.reset(STALLED)
+                      + IF([lessv(C, NEAREST)],
+                           o.assignv(NEAREST, C) + o.assignn(SETBACKS, 0)),
+                      IF([equalv(C, SEEN)],
+                         IF([isset(STALLED)], o.assignn(SETBACKS, PATIENCE),
+                            o.set(STALLED)),
+                         o.reset(STALLED) + o.addn(SETBACKS, 1)))
+                 + o.assignv(SEEN, C)
+                 + IF([NOT(lessn(SETBACKS, PATIENCE))],
+                      o.stop_motion(1) + o.assignn(RESULT, 2) + end + ended)))
+
+
+def unmoved_check():
+    """A simpler check, which only looks for two cycles without any movement."""
+    end = o.reset(WALKING)
+    return IF([isset(WALKING)],
+              IF([isset(MOVE_FLAG)], o.assignn(RESULT, 1) + end,
                  o.get_posn(1, A, B)
-                 + IF([equalv(A, LAST), equalv(B, LAST_Y)],
+                 + IF([equalv(A, TARGET_X), equalv(B, TARGET_Y)],
                       IF([isset(STALLED)],
-                         o.stop_motion(1) + o.assignn(RESULT, 2) + end + ended,
+                         o.stop_motion(1) + o.assignn(RESULT, 2) + end,
                          o.set(STALLED)),
                       o.reset(STALLED))
-                 + o.assignv(LAST, A) + o.assignv(LAST_Y, B)))
+                 + o.assignv(TARGET_X, A) + o.assignv(TARGET_Y, B)))
+
+
+def turn_back(left, right, y):
+    """The design's example: walks the other way from the one it faces."""
+    return IF([equaln(FACING, 3)], walk_to(left, y), walk_to(right, y))
 
 
 def patrol(left, right, y, step=2):
@@ -428,23 +478,29 @@ def patrol(left, right, y, step=2):
 
 
 def other(x, y, start, ended=b"", extra=b"", view=2, shown=True, turn=False,
-          ego_walks=False, ego=(20, 150), loop_reset=True, at_entry=b"", **rest):
-    code = object_check(ended) + at(2, start) + extra
+          ego_walks=False, ego=(20, 150), loop_reset=True, at_entry=b"",
+          check=None, placed=True, **rest):
+    code = (object_check(ended) if check is None else check) + at(2, start) + extra
     if turn:  # chooses the loop in logic 0, as for ego
         code += o.get_dir(1, FLAG) + select(FLAG).replace(
             o.current_loop(0, B), o.current_loop(1, B)).replace(
             bytes([0x2C, 0, C]), bytes([0x2C, 1, C]))
     entry = (o.animate_obj(1) + o.load_view(view) + o.set_view(1, view)
              + (o.set_loop(1, 0) if loop_reset else b"") + o.set_cel(1, 0)
-             + o.ignore_objs(1) + o.ignore_horizon(1) + o.position(1, x, y)
-             + (o.draw(1) if shown else b"")
+             + o.ignore_objs(1) + o.ignore_horizon(1)
+             + (o.position(1, x, y) if placed else b"")
+             + (o.draw(1) + o.set(SHOWN) if shown else o.reset(SHOWN))
+             + o.assignn(FACING, 3)
              + o.assignn(DIR, 3 if ego_walks else 0) + o.reset(WALKING))
     return dict(x=ego[0], y=ego[1], code=code, entry=entry, late=at_entry,
                 log=object_log, **rest)
 
 
 def show(x, y):
-    return o.erase(1) + o.position(1, x, y) + o.draw(1)
+    """Shows object 1, and starts measuring a walk under way afresh."""
+    return (o.erase(1) + o.position(1, x, y) + o.draw(1) + o.set(SHOWN)
+            + o.assignn(SEEN, 255) + o.assignn(NEAREST, 255)
+            + o.assignn(SETBACKS, 0) + o.reset(STALLED))
 
 
 OBJECTS = [
@@ -488,6 +544,29 @@ OBJECTS = [
     ("through ego at 50", other(40, 100, walk_to(66, 100), ego=(50, 100))),
     ("into the next room", other(40, 100, walk_to(150, 100, 1))),
     ("after leaving on the way", other(40, 100, b"")),
+    # A control line and cels of different widths, which move object 1.
+    ("uneven cels, line, unmoved check", other(
+        70, 100, walk_to(120, 100), check=unmoved_check(), view=3, picture=1)),
+    ("the same, 200 cycles later", other(
+        70, 100, walk_to(120, 100), check=unmoved_check(), view=3, picture=1,
+        skipped=200)),
+    ("uneven cels, line, and back", other(
+        70, 100, walk_to(120, 100), walk_to(70, 100), view=3, picture=1,
+        skipped=26)),
+    ("the same, step 1", other(82, 100, walk_to(120, 100, 1), walk_to(70, 100),
+                               view=3, picture=1, skipped=22)),
+    ("not shown, there already, native", other(
+        40, 100, walk_to(40, 100, native=True), shown=False)),
+    ("not shown, there already", other(40, 100, walk_to(40, 100), shown=False)),
+    ("not shown, 1 away, native", other(
+        40, 100, walk_to(41, 100, native=True), shown=False)),
+    ("not shown, 1 away", other(40, 100, walk_to(41, 100), shown=False)),
+    ("not placed, after the last room", other(0, 0, b"", shown=False, placed=False)),
+    ("placed at 0, 0, not shown", other(0, 0, b"", shown=False)),
+    ("facing east, blocked going west", other(
+        101, 100, walk_to(80, 100), turn_back(80, 115, 100), picture=1)),
+    ("facing east, there already", other(60, 100, walk_to(60, 100),
+                                         turn_back(50, 70, 100))),
 ]
 
 
@@ -513,8 +592,12 @@ def main_logic(speed, extra=b""):
 
 def scenario_logic(number, title, scenario, next_room=1):
     logic = Logic()
-    body = (o.addn(CYCLE, 1) + scenario.get("log", log)() + scenario["code"]
-            + at(ROWS, report(logic, number, title)))
+    skipped = scenario.get("skipped", 0)  # cycles before the first logged
+    row = scenario.get("log", log)()
+    if skipped:
+        row = IF([NOT(lessn(CYCLE, skipped + 1))], row)
+    body = (o.addn(CYCLE, 1) + row + scenario["code"]
+            + at(ROWS + skipped, report(logic, number, title)))
     advance = o.graphics() + o.new_room(next_room)
     return logic.resource(
         IF([isset(5)], entry_code(scenario),
@@ -585,7 +668,7 @@ def speed_logic(variant):
     code = (o.addn(turn, 1) + IF([equaln(turn, 16)], o.assignn(DIR, 7))
             + IF([equaln(turn, 32)], o.assignn(DIR, 3) + o.assignn(turn, 0)))
     if variant == "patrol4":
-        enter += o.release_loop(1) + o.reset(WALKING) + walk_to(60, 60)
+        enter += o.release_loop(1) + o.set(SHOWN) + walk_to(60, 60)
         code += pace()
     if variant == "steer6":
         # A walk that never ends, so that its checks run in every cycle.

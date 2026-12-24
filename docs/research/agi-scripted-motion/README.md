@@ -6,7 +6,7 @@
 python3 probe.py build motion            # 31 scenarios, one after another
 python3 probe.py build motion 13-23      # some of them
 python3 probe.py build motion 5-7 slow   # slowly, for run.py --hold
-python3 probe.py build objects 1-13      # walks of another object
+python3 probe.py build objects 1-7       # walks of another object
 python3 probe.py build restore program   # or player, fixed or object
 python3 probe.py build speed select6     # or native4, none6, check6, steer6 or patrol4
 ```
@@ -23,7 +23,7 @@ Each scenario plays itself for 22 cycles. In each cycle, logic 0 first logs what
 
 The line below counts the flags from 50 to 249 that are set, and gives the highest. F1 goes on to the next scenario, and Alt+Z quits.
 
-The `objects` scenarios log object 1 instead of `ego`. Column 5 is its direction, column 6 is `ego`'s x, and column 7 has 100 added once `move.obj` has set its flag. There are 26, so play them in halves, `1-13` and `14-26`, with `--reports=13 --timeout=80`. [`results-objects-2.936.txt`](results-objects-2.936.txt) holds the output for interpreter 2.936. If the scenario numbers `run.py` prints skip one, it missed a report: play fewer at once.
+The `objects` scenarios log object 1 instead of `ego`. Column 5 is its direction, column 6 is `ego`'s x, and column 7 has 100 added once `move.obj` has set its flag. There are 38, so play about 7 at a time, such as `1-7` with `--reports=7`. Some start their log later than cycle 1. [`results-objects-2.936.txt`](results-objects-2.936.txt) holds the output for interpreter 2.936. If the scenario numbers `run.py` prints skip one, it missed a report: play fewer at once.
 
 The restore builds save in cycle 3 and restore in cycle 8. `program` saves under program control and gives control to the player before restoring. `player` does the opposite. `object` saves in cycle 4, while object 1 walks to 60, sends it to 20 in cycle 6, and restores in cycle 9. `fixed` is `program` with logic 0 taking control and clearing `v6` in every cycle after the restore. The speed builds show how many cycles ran in 30 seconds, as 256 times the first number plus the second.
 
