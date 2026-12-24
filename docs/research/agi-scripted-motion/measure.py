@@ -3,8 +3,8 @@
 
     python3 measure.py INTERPRETERDIR
 
-Compiles one small game six times with target/debug/qvc, and prints the size
-of its logics. Then it plays all six off screen at once, at about the speed of
+Compiles one small game nine times with target/debug/qvc, and prints the size
+of its logics. Then it plays all nine off screen at once, at about the speed of
 an XT, and writes target/measure/NAME-dosbox.png for each: how many cycles ran
 in 20 seconds, as 256 times the first number plus the second, and then the
 interpreter's report of its memory. The games are:
@@ -15,12 +15,16 @@ interpreter's report of its memory. The games are:
     both       the same, with a loop played over and over
     patrol     `plain`, with the crab walking to and fro
     turned     the same, with a crab of six loops, which logic 0 turns
+    contact    `patrol`, with `on touch(crab)`, always far from `ego`
+    still      `patrol`, with `ego` standing still, 90 pixels wide, and the crab
+               always in front of it
+    touched    the same, with `on touch(crab)`
 
 The language cannot count cycles, so code that counts is put in front of the
 compiled logic 0. It counts once, from second 10 to second 29, and then keeps
 the result. It also removes the delay between cycles, and in the first two
-walks `ego` by setting its direction, as the arrow keys do, and in the two with
-patrols. The other two make the same tests of a variable that never passes
+walks `ego` by setting its direction, as the arrow keys do, and in `patrol`,
+`turned` and `contact`. The others make the same tests of a variable that never passes
 them, so that the code in front costs every game the same.
 """
 import os
@@ -51,6 +55,8 @@ PATROL = """
     on walk_end(crab) {
         if crab.is_facing(west) { crab.walk_to(100, 140); } else { crab.walk_to(20, 140); }
     }"""
+TOUCH = """
+    on touch(crab) { $east = false; }"""
 GAMES = {
     "plain": ("", ""),
     "idle": ("", GUST),
@@ -58,6 +64,9 @@ GAMES = {
     "both": ("ego.play(4, 2); ego.walk(east, 120);", GUST + WALKS + PLAYS),
     "patrol": ("crab.walk_to(20, 140);", PATROL),
     "turned": ("crab.walk_to(20, 140);", PATROL),
+    "contact": ("crab.walk_to(20, 140);", PATROL + TOUCH),
+    "still": ("crab.walk_to(20, 140);", PATROL),
+    "touched": ("crab.walk_to(20, 140);", PATROL + TOUCH),
 }
 SOURCE = """
 object ego { location = beach; view = six; x = 20; y = 100; }
@@ -147,19 +156,21 @@ def main():
         out = f"{OUT}/{name}"
         remove(f"{out}-dosbox.png")
         os.makedirs(out, exist_ok=True)
-        view(out, "six.agv", [[(8, 14, c)] + [(8, 10, c)] * 3 for c in range(1, 7)])
+        beside = name in ("still", "touched")
+        view(out, "six.agv", [[(90 if beside else 8, 14, c)] + [(8, 10, c)] * 3 for c in range(1, 7)])
         view(out, "gull.agv", [[(6, 4, c) for c in (9, 10, 12, 14)]])
         view(out, "crab.agv", [[(6, 4, c) for c in (9, 10, 12, 14)]]
              * (6 if name == "turned" else 1))
         with open(f"{out}/sand.agp", "wb") as file:
             file.write(b"\xff")
         with open(f"{out}/game.qv", "w") as file:
-            file.write(SOURCE % (enter, handlers))
+            source = SOURCE % (enter, handlers)
+            file.write(source.replace("140", "102") if beside else source)
         subprocess.run([f"{ROOT}/target/debug/qvc", "--force", f"{out}/game.qv",
                         "-o", f"{out}/game"], check=True)
         print(name, *(f"logic {n}: {len(data)}" for n in range(256)
                       if (data := logic(f"{out}/game", n))))
-        count(f"{out}/game", name not in ("walk", "both"))
+        count(f"{out}/game", name not in ("walk", "both", "still", "touched"))
     runs = [subprocess.Popen([sys.executable, __file__, "--play", name, sys.argv[1]])
             for name in GAMES]
     sys.exit(1 if any([run.wait() for run in runs]) else 0)

@@ -617,6 +617,61 @@ The room's logic runs the `on walk_end` handlers of objects in declaration order
 
 Both ask for the object's facing. That is about 6 to 7 milliseconds more in each cycle, of the 100 a cycle takes at normal speed. A game without `walk_to`, or anything else about walks of objects, compiles to the same bytes as before #197. Nothing here has been run on physical hardware.
 
+### Contact
+
+`on touch(OBJECT)` (see [the design](DESIGN.md#contact)) is worked out in the logic of each room that has a handler for the object, its own or an area's, and may show the object. Each object with such a handler anywhere in the game has a variable, `vWAIT`, and a flag, `fBEGUN`, taken from those for bindings after those of [objects that walk](#patrols) (see [Bindings](#bindings)). For `ego` 7 pixels wide and an object 16 wide, both in views whose cels are all as wide as the first, the room's logic has this after its entry code and exits, and before every handler:
+
+```text
+reset(fBEGUN);
+distance(o0, oN, vF);
+if (vF < 23) {                     // 255 if the object is not drawn
+    get.posn(o0, vA, vB);
+    get.posn(oN, vC, vD);
+    assignv(vE, vC); addn(vE, 16); // just past the object
+    assignv(vF, vA); addn(vF, 7);  // just past ego
+    if (vE > vA && vF > vC) {
+        assignv(vE, vD); addn(vE, 5);
+        assignv(vF, vB); addn(vF, 5);
+        if (vE > vB && vF > vD) {
+            if (vWAIT == 0) { set(fBEGUN); }
+            assignn(vWAIT, 11);
+        }
+    }
+}
+if (vWAIT > 0) { subn(vWAIT, 1); }
+```
+
+- `vA` to `vF` are temporary variables, which the handlers use again.
+- `vWAIT` is 10 after each cycle in which the two touch, and so 0 again after 10 in which they do not. The entry code sets it to 0 at its end, so whatever touches on entry begins to.
+- **The bound for `distance`** is one more than the most it can be when the two touch: less than the width of the one on the left, plus half the widest cel of the other, whichever of them is on the left, plus 4 rows.
+- **The widths** are those of the first cel of loop 0. If `ego` can have views of different widths, each `addn(vF, WIDTH)` is made only if `v206` holds that view (see [Changing ego's view](#changing-egos-view)).
+- **A body more than 96 pixels wide** could make the sum pass 255. Then `vE` or `vF` is set to 255 instead, which is past every column.
+
+The code for every object comes first, so all of them are settled before a handler can move one. The handlers follow those of `on walk_end(OBJECT)`, objects in declaration order, and come before the shortcuts. All the handlers of one object run if `fBEGUN` is set, outer areas first. Only `new.room` stops them.
+
+**Checked** on interpreter 2.936 in DOSBox-X and on ScummVM 2026.1.0, with [a test game](research/agi-scripted-motion/README.md#contact-in-questive). Every report was the expected one on both:
+
+- objects 16 wide beside `ego`, 7 wide, on the left and on the right, overlapping by one pixel and just not, in front and behind at 4 rows and at 5, and with cels 25 and 9 wide shown in turn;
+- the same while `ego` played a loop 10 wide, and with a view 20 wide given by `ego.set_view`, taken back and given again;
+- an object slower than, as fast as and faster than the knockback, which hit `ego` once each time it passed, and one whose left edge is left of `ego`'s and its middle right of it, which pushed `ego` left;
+- objects that were apart for 9 cycles, which did not touch again, and for 10, which did;
+- two objects touched in the moment in which `ego`'s walk ended, when the first handler had control again, and in the middle of a walk, when neither had;
+- an object overlapping `ego` by one pixel which `on enter` sends away at once, on a first and a second visit;
+- an object that is not shown; a game saved while touching and restored in a new process; and a restart.
+
+`cargo test` checks these and more in its model of the interpreter, such as bodies from 1 to 160 pixels wide at places all over the screen.
+
+**Cost.** [`measure.py`](research/agi-scripted-motion/measure.py) also measures the game with one patrol above with `on touch`, and with `ego` standing still, 90 pixels wide, beside the patrol, so that the two always touch. Drawing the wide `ego` makes these last two games slow. Each was run once:
+
+| Game | Room's logic | Memory in use | Cycles in 20 seconds | More in each cycle |
+|---|---|---|---|---|
+| One patrol | 536 bytes | 5,584 bytes | 410 | |
+| With `on touch`, far away | 634 | 5,682 | 400 | 1.2 ms |
+| A wide `ego` beside it | 536 | 7,184 | 136 | |
+| With `on touch`, always touching | 634 | 7,282 | 132 | about 4.5 ms |
+
+One cycle more or less in the last two is about 1 millisecond. A room without a handler for contact, and logic 0, have no code for it. A game without `on touch` compiles to the same bytes as before #202. Nothing here has been run on physical hardware.
+
 ## Objects
 
 An unmanaged object (see [Decorative animated objects](DESIGN.md#decorative-animated-objects)) is an animated object of its own, and so is a managed object with a `view` (see [Placed objects](#placed-objects)). They are numbered together from 1, after `ego`, in the order of their first declarations. The generated `OBJECT` file gives the interpreter 16 animated objects, so a 16th such object is an error. A managed object without a view takes no number, and a game without managed views numbers its unmanaged objects as before M8. Each view used by `ego` or another object is numbered from 0 in declaration order.
@@ -1029,7 +1084,7 @@ These produce compilation errors:
 - More than 256 pictures used, counting the black picture `qvc` adds for rooms that do not declare one (pictures 0 to 255). Picture assignments can use pictures no room declares, so there can be more pictures than rooms.
 - More than 255 distinct messages in one room, or in logic 0, which holds the built-in commands' responses and the messages of every object's `on take` and `on drop`.
 - A room whose logic exceeds 64 KiB, or a logic 0 that does, with the global bindings' initializers, the built-in commands and the objects' handlers.
-- A picture change in an object's `on take` or `on drop` (see [Object handlers](#object-handlers)), or in an `on key` handler (see [Keyboard shortcuts](#keyboard-shortcuts)) or an `on walk_end` or `on play_end` handler (see [Scripted walks](#scripted-walks)).
+- A picture change in an object's `on take` or `on drop` (see [Object handlers](#object-handlers)), or in an `on key` handler (see [Keyboard shortcuts](#keyboard-shortcuts)) or an `on walk_end`, `on play_end` or `on touch` handler (see [Scripted walks](#scripted-walks) and [Contact](#contact)).
 - An `on key` handler for F5, F7 or F9, the standard controls' keys (see [Keyboard shortcuts](#keyboard-shortcuts)).
 - A position given to `ego.move_to` that some cel `ego` can arrive with would not fit at, on the screen and below the horizon (see [Moving ego to a room](#moving-ego-to-a-room)).
 - Game data larger than one volume file (1 MiB). Splitting data across volumes is not supported yet.

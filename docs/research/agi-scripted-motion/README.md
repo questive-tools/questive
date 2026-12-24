@@ -97,9 +97,18 @@ python3 contact.py INTERPRETERDIR numbers slow1      # some of them
 python3 contact.py INTERPRETERDIR without far near   # speed, best by themselves
 ```
 
+## Contact in Questive
+
+[`touches/touches.qv`](touches/touches.qv) checks `on touch` (see [the AGI backend](../../agi-backend.md#contact)). F10 goes from room to room, and F2 reports what touched. [`touches/check.py`](touches/check.py) says what each report must be, and writes its sheets to `target/touches`:
+
+```sh
+python3 touches/check.py INTERPRETERDIR            # all eight scripts
+python3 touches/check.py INTERPRETERDIR ring gap   # some of them
+```
+
 ## Cost
 
-[`measure.py`](measure.py) measures the size, memory and speed of a game with and without scripted reactions and patrols, on a stock interpreter only, in about 45 seconds:
+[`measure.py`](measure.py) measures the size, memory and speed of a game with and without scripted reactions, patrols and contact, on a stock interpreter only, in about 45 seconds:
 
 ```sh
 python3 measure.py INTERPRETERDIR
@@ -107,4 +116,4 @@ python3 measure.py INTERPRETERDIR
 
 It prints the sizes, and `target/measure` gets a sheet for each game with the other numbers.
 
-**On physical hardware,** such as phaistos, copy the interpreter's files into `target/measure/NAME/game` for each of the six games and start it there with `SIERRA`. Wait 30 seconds or more, press F2 and note the numbers, then press Enter. The count stops at 30 seconds, so it does not matter how long you wait. The memory report appears by itself 40 seconds after the start, or once the first message is dismissed. The squall itself, compiled with `qvc`, shows whether a fall looks right at that machine's speed.
+**On physical hardware,** such as phaistos, copy the interpreter's files into `target/measure/NAME/game` for each of the nine games and start it there with `SIERRA`. Wait 30 seconds or more, press F2 and note the numbers, then press Enter. The count stops at 30 seconds, so it does not matter how long you wait. The memory report appears by itself 40 seconds after the start, or once the first message is dismissed. The squall itself, compiled with `qvc`, shows whether a fall looks right at that machine's speed.

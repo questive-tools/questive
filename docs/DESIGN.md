@@ -863,7 +863,7 @@ There is no `patrol` statement. A handler that starts the next walk gives the sa
 
 ### Contact
 
-Accepted for #171, Stage 3, as another single exception to the [feature freeze](#tutorial-driven-development-and-feature-freeze), as Stages 1 and 2 were, and not implemented yet. A game can react when `ego` and an unmanaged object touch. It adds one event, `on touch`, and nothing else: the reaction is made of what Stages 1 and 2 have. The measurements behind it are in [the research](research/agi-scripted-motion.md#contact).
+Accepted for #171, Stage 3, as another single exception to the [feature freeze](#tutorial-driven-development-and-feature-freeze), as Stages 1 and 2 were, and implemented by `qvc` for #202. A game can react when `ego` and an unmanaged object touch. It adds one event, `on touch`, and nothing else: the reaction is made of what Stages 1 and 2 have. The measurements behind it are in [the research](research/agi-scripted-motion.md#contact).
 
 ```text
 room school {
@@ -931,7 +931,7 @@ Saving and restoring keep who is touching and what is left of the 10 cycles.
 - **Where.** The code goes into the logic of each room that has such a handler, for its own objects, after the code that runs on entry, which is in the same cycle, and before the handlers. The interpreter moves objects only after the logic has run. Other rooms, and games without `on touch`, are the same bytes as before.
 - **Storage.** For each object, one variable for the cycles left and one flag for the event, for as long as `ego` is in the room, and some shared temporary variables.
 - **Widths** are known when the game is compiled. If `ego` can have views of different widths, the code tests which one it has.
-- **Cost.** A prototype took 95 bytes for one object, and made a small room with one patrol about 3% slower at XT speed in DOSBox-X while the object was far away, and 8% while it was touching. Nothing was measured on physical hardware.
+- **Cost.** One object takes 98 bytes in the room's logic, besides its handler. At XT speed in DOSBox-X, it takes about 1 millisecond of each cycle while the object is far away, and 4 to 5 while it is touching, of the 100 a cycle takes at normal speed (see [the backend](agi-backend.md#contact)). Nothing was measured on physical hardware.
 
 **Decisions.** The maintainer accepted Stage 3 with these choices:
 
