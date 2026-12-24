@@ -87,6 +87,16 @@ python3 patrols/check.py INTERPRETERDIR ends save  # some of them
 
 [`squall/check.py`](squall/check.py) plays [the example](../../examples/the-squall/README.md) in the same way, and writes its sheets to `target/squall`: `stand` for a gust while standing, facing each way; `walk` for one while walking, for F4 pressed again and an arrow key held, and against the rock; `cove` for the cove's edge and messages; `gull` for the gull's patrol, during a gust and in both rooms; and `save` for a game saved while it flies. A picture taken in the middle of a fall can show a different cel on each interpreter, as the keys are timed by the clock.
 
+## Contact
+
+[`contact.py`](contact.py) tries ways to notice that `ego` touches another object, for [the research](../agi-scripted-motion.md#contact). It also needs `measure.py`, and writes its sheets to `target/contact`:
+
+```sh
+python3 contact.py INTERPRETERDIR                    # all ten games
+python3 contact.py INTERPRETERDIR numbers slow1      # some of them
+python3 contact.py INTERPRETERDIR without far near   # speed, best by themselves
+```
+
 ## Cost
 
 [`measure.py`](measure.py) measures the size, memory and speed of a game with and without scripted reactions and patrols, on a stock interpreter only, in about 45 seconds:
