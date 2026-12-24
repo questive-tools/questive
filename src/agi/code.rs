@@ -63,6 +63,7 @@ use super::lower::{
     EGO_DIR_VAR, EGO_X_VAR, EGO_Y_VAR, FORMAT_STRINGS, LAST_X_VAR, LAST_Y_VAR, Messages,
     NEW_ROOM_FLAG, PLACE_EGO_FLAG, Piece, STILL_FLAG, check_text, encode, escape, item_room,
 };
+use super::patrol::{Patrol, Walker};
 use super::{play, walk};
 
 /// The variables Questive may use: all but v0 to v26, which the
@@ -138,8 +139,23 @@ pub fn direction(direction: Direction) -> u8 {
     }
 }
 
-/// What a game does with `ego` that needs bookkeeping, even in code that
-/// can never run.
+/// A set of unmanaged objects, by index into the game's objects. There are
+/// at most 15.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ObjectSet(u16);
+
+impl ObjectSet {
+    fn insert(&mut self, object: usize) {
+        self.0 |= 1 << object;
+    }
+
+    pub fn has(self, object: usize) -> bool {
+        self.0 & (1 << object) != 0
+    }
+}
+
+/// What a game does with `ego`, and with unmanaged objects that walk, that
+/// needs bookkeeping, even in code that can never run.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EgoUses {
     /// It suspends the player's control, or asks whether they have it.
@@ -155,6 +171,14 @@ pub struct EgoUses {
     /// It asks which way `ego` is facing, or plays loops, which end with the
     /// loop for that way.
     pub facing: bool,
+    /// The objects it walks with `walk_to`.
+    pub patrols: ObjectSet,
+    /// Those, and the ones it otherwise asks or is told about the walks of.
+    pub walkers: ObjectSet,
+    /// The objects it asks the facing of.
+    pub faces: ObjectSet,
+    /// The objects it asks the position of.
+    pub located: ObjectSet,
 }
 
 impl EgoUses {
@@ -171,6 +195,9 @@ impl EgoUses {
             uses.stmts(&area.on_enter);
             uses.stmts(&area.on_exit);
             uses.walks |= !area.on_walk_end.is_empty();
+            for &(object, _) in &area.on_object_walk_end {
+                uses.walkers.insert(object);
+            }
             uses.plays |= !area.on_play_end.is_empty();
             for stmts in area.repeated() {
                 uses.stmts(stmts);
@@ -180,6 +207,9 @@ impl EgoUses {
             uses.stmts(&room.on_draw);
             uses.stmts(&room.on_enter);
             uses.walks |= !room.on_walk_end.is_empty();
+            for &(object, _) in &room.on_object_walk_end {
+                uses.walkers.insert(object);
+            }
             uses.plays |= !room.on_play_end.is_empty();
             for stmts in room.repeated() {
                 uses.stmts(stmts);
@@ -218,6 +248,10 @@ impl EgoUses {
                     self.walks = true;
                     self.expr(distance);
                 }
+                Stmt::WalkTo { object, .. } => {
+                    self.patrols.insert(*object);
+                    self.walkers.insert(*object);
+                }
                 Stmt::Play { time, .. } => {
                     self.plays = true;
                     self.slow_plays |= !matches!(time, Expr::Int { digits, .. } if digits == "1");
@@ -234,6 +268,7 @@ impl EgoUses {
                 | Stmt::MoveEgo { .. }
                 | Stmt::ReleaseLoop { .. }
                 | Stmt::Stop { .. }
+                | Stmt::StopObject { .. }
                 | Stmt::EndHandler { .. }
                 | Stmt::SetView { .. } => {}
             }
@@ -247,6 +282,15 @@ impl EgoUses {
                 EgoQuery::IsFacing(_) => self.facing = true,
                 EgoQuery::WalkBlocked => self.walks = true,
                 EgoQuery::X | EgoQuery::Y => {}
+            },
+            Expr::Object { object, query, .. } => match query {
+                EgoQuery::HasControl => unreachable!("only the player has control"),
+                EgoQuery::IsFacing(_) => {
+                    self.walkers.insert(*object);
+                    self.faces.insert(*object);
+                }
+                EgoQuery::WalkBlocked => self.walkers.insert(*object),
+                EgoQuery::X | EgoQuery::Y => self.located.insert(*object),
             },
             Expr::Not { operand, .. } => self.expr(operand),
             Expr::Binary { lhs, rhs, .. } => {
@@ -451,6 +495,8 @@ pub fn ego_moves(stmts: &[Stmt], found: &mut impl FnMut(usize, bool)) {
             | Stmt::Move { .. }
             | Stmt::Walk { .. }
             | Stmt::Stop { .. }
+            | Stmt::WalkTo { .. }
+            | Stmt::StopObject { .. }
             | Stmt::Play { .. }
             | Stmt::ReleaseLoop { .. }
             | Stmt::EndHandler { .. }
@@ -578,6 +624,9 @@ pub struct Animated {
     /// The number of each unmanaged object, by index into the game's
     /// objects.
     pub unmanaged: Vec<u8>,
+    /// Whether each has a view of five or more loops, which logic 0 turns as
+    /// it walks.
+    pub turned: Vec<bool>,
     /// For each managed object, by index into the game's managed objects,
     /// how it is drawn, if it has a view.
     pub placed: Vec<Option<Placed>>,
@@ -601,6 +650,7 @@ pub struct Placed {
 /// No animated objects, for code that shows and places none.
 static NO_ANIMATED: Animated = Animated {
     unmanaged: Vec::new(),
+    turned: Vec::new(),
     placed: Vec::new(),
 };
 
@@ -611,6 +661,9 @@ pub struct Storage {
     /// view, by index into the game's managed objects. They come before
     /// every binding.
     pub positions: Vec<Option<(u8, u8)>>,
+    /// What each unmanaged object that walks needs, by index into the game's
+    /// objects. It comes next.
+    walkers: Vec<Option<Walker>>,
     /// For each global binding; `None` for a `let` with a known value.
     globals: Vec<Option<Slot>>,
     /// What is free after the global bindings, for temporaries in the main
@@ -638,6 +691,18 @@ pub struct Storage {
     uses: EgoUses,
 }
 
+impl Storage {
+    /// Unmanaged object `object`, if the game has anything to do with its
+    /// walks.
+    pub fn patrol(&self, animated: &Animated, object: usize) -> Option<Patrol> {
+        Some(Patrol {
+            walker: self.walkers[object]?,
+            number: animated.unmanaged[object],
+            turned: animated.turned[object],
+        })
+    }
+}
+
 /// Allocates storage for the bindings in `folded`, which is `game` folded.
 pub fn allocate(game: &Game, folded: &Folded) -> Result<Storage, Vec<Diagnostic>> {
     let mut diagnostics = Vec::new();
@@ -649,6 +714,18 @@ pub fn allocate(game: &Game, folded: &Folded) -> Result<Storage, Vec<Diagnostic>
             object.view.map(|_| {
                 let mut take = || pools.vars.take().expect("15 objects' positions fit");
                 (take(), take())
+            })
+        })
+        .collect();
+    let uses = EgoUses::new(game);
+    let Pools { vars, flags } = &mut pools;
+    let walkers = (0..game.objects.len())
+        .map(|object| {
+            uses.walkers.has(object).then(|| {
+                // At most 7 variables and 6 flags for each of 15 objects.
+                let var = || vars.take().expect("15 walking objects fit");
+                let flag = || flags.take().expect("15 walking objects fit");
+                Walker::new(uses, object, var, flag)
             })
         })
         .collect();
@@ -691,6 +768,7 @@ pub fn allocate(game: &Game, folded: &Folded) -> Result<Storage, Vec<Diagnostic>
     if diagnostics.is_empty() {
         Ok(Storage {
             positions,
+            walkers,
             globals,
             after_globals,
             areas,
@@ -706,7 +784,7 @@ pub fn allocate(game: &Game, folded: &Folded) -> Result<Storage, Vec<Diagnostic>
                 .map(|room| room.locals.clone())
                 .collect(),
             after_rooms,
-            uses: EgoUses::new(game),
+            uses,
             object_locals: folded
                 .managed
                 .iter()
@@ -1226,6 +1304,56 @@ impl<'a> Code<'a> {
         out.push(Instr::If(pending(), body));
     }
 
+    /// As [`Storage::patrol`].
+    fn patrol(&self, object: usize) -> Option<Patrol> {
+        self.storage.patrol(self.animated, object)
+    }
+
+    /// Generates what a room's logic runs when a walk of unmanaged object
+    /// `object` has ended, as [`Code::walk_end`] does for `ego`, which comes
+    /// first. The player's control has nothing to do with it.
+    pub fn object_walk_end(
+        &mut self,
+        object: usize,
+        handlers: &[(Option<usize>, &[Stmt])],
+        out: &mut Vec<Instr>,
+    ) {
+        let ended = self.patrol(object).expect("a walking object").walker.ended;
+        let mut body = Vec::new();
+        for &(area, stmts) in handlers {
+            let mut code = Vec::new();
+            self.key_handler(area, stmts, &mut code);
+            if body.is_empty() {
+                body = code;
+            } else if !code.is_empty() {
+                body.push(Instr::If(Cond::IsSet(ended), code));
+            }
+        }
+        if !body.is_empty() {
+            body.push(Instr::Reset(ended));
+            out.push(Instr::If(Cond::IsSet(ended), body));
+        }
+    }
+
+    /// Evaluates an unmanaged object's column if `column`, or its row. The
+    /// room sets it up, at 0, 0, until it is shown.
+    fn object_position(
+        &mut self,
+        object: usize,
+        column: bool,
+        span: Span,
+        out: &mut Vec<Instr>,
+    ) -> Option<Operand> {
+        self.shown.insert(object);
+        let at = self.temp_var(span)?;
+        let pools = self.pools;
+        let other = self.temp_var(span)?;
+        self.pools = pools;
+        let (x, y) = if column { (at, other) } else { (other, at) };
+        out.push(Instr::GetPosn(self.animated.unmanaged[object], x, y));
+        Some(Operand::Temp(at))
+    }
+
     /// Evaluates `ego.x()` or `ego.y()`: `ego`'s column if `column`, or its
     /// row. Before `ego` is set up for a room, it is where it will be put:
     /// `new.room` has already moved it to the edge it enters at, but a
@@ -1622,6 +1750,23 @@ impl<'a> Code<'a> {
                     Instr::Position(number, coordinate(x), coordinate(y)),
                     Instr::Draw(number),
                 ]);
+                if let Some(patrol) = self.patrol(*object) {
+                    out.extend(patrol.shown(self.scratch().0));
+                }
+            }
+            Stmt::WalkTo {
+                object, x, y, step, ..
+            } => {
+                self.shown.insert(*object);
+                let patrol = self.patrol(*object).expect("a walking object");
+                let (x, y) = (coordinate(x), coordinate(y));
+                out.extend(patrol.start(x, y, known(step), self.scratch().0));
+            }
+            // An object that never walks has nothing to stop.
+            Stmt::StopObject { object, .. } => {
+                if let Some(patrol) = self.patrol(*object) {
+                    out.extend(patrol.stop());
+                }
             }
         }
     }
@@ -1942,7 +2087,8 @@ impl<'a> Code<'a> {
                     | Expr::Binary { .. }
                     | Expr::IsIn { .. }
                     | Expr::HasLoop { .. }
-                    | Expr::Ego { .. } => {
+                    | Expr::Ego { .. }
+                    | Expr::Object { .. } => {
                         unreachable!("an interpolation is a binding")
                     }
                 },
@@ -1983,6 +2129,8 @@ impl<'a> Code<'a> {
                 | Stmt::MoveEgo { .. }
                 | Stmt::Walk { .. }
                 | Stmt::Stop { .. }
+                | Stmt::WalkTo { .. }
+                | Stmt::StopObject { .. }
                 | Stmt::Play { .. }
                 | Stmt::ReleaseLoop { .. }
                 | Stmt::EndHandler { .. }
@@ -2073,6 +2221,18 @@ impl<'a> Code<'a> {
                 EgoQuery::IsFacing(way) => Some(Cond::EqualN(FACING_VAR, direction(*way))),
                 EgoQuery::X | EgoQuery::Y => None,
             },
+            Expr::Object { object, query, .. } => {
+                let walker = || self.storage.walkers[*object].expect("a walking object");
+                match query {
+                    EgoQuery::HasControl => unreachable!("only the player has control"),
+                    EgoQuery::WalkBlocked => Some(Cond::IsSet(walker().blocked)),
+                    EgoQuery::IsFacing(way) => {
+                        let facing = walker().facing.expect("its facing is kept");
+                        Some(Cond::EqualN(facing, direction(*way)))
+                    }
+                    EgoQuery::X | EgoQuery::Y => None,
+                }
+            }
             _ => None,
         }
     }
@@ -2163,7 +2323,7 @@ impl<'a> Code<'a> {
                 self.has_loop(known(number), flag, out);
             }
             // Those that are booleans are tested directly.
-            Expr::Var { .. } | Expr::Int { .. } | Expr::Ego { .. } => {
+            Expr::Var { .. } | Expr::Int { .. } | Expr::Ego { .. } | Expr::Object { .. } => {
                 unreachable!("not a boolean expression")
             }
         }
@@ -2175,7 +2335,7 @@ impl<'a> Code<'a> {
         match expr {
             Expr::Int { .. } => false,
             Expr::Bool { .. } | Expr::Not { .. } | Expr::IsIn { .. } | Expr::HasLoop { .. } => true,
-            Expr::Ego { query, .. } => query.ty() == Type::Bool,
+            Expr::Ego { query, .. } | Expr::Object { query, .. } => query.ty() == Type::Bool,
             Expr::Var { var, .. } => matches!(self.slot(*var), Slot::Flag(_)),
             Expr::Binary { op, .. } => !matches!(
                 op,
@@ -2218,11 +2378,17 @@ impl<'a> Code<'a> {
                 query: query @ (EgoQuery::X | EgoQuery::Y),
                 span,
             } => self.position(*query == EgoQuery::X, *span, out),
+            Expr::Object {
+                object,
+                query: query @ (EgoQuery::X | EgoQuery::Y),
+                span,
+            } => self.object_position(*object, *query == EgoQuery::X, *span, out),
             Expr::Bool { .. }
             | Expr::Not { .. }
             | Expr::IsIn { .. }
             | Expr::HasLoop { .. }
-            | Expr::Ego { .. } => {
+            | Expr::Ego { .. }
+            | Expr::Object { .. } => {
                 unreachable!("not an integer")
             }
         }

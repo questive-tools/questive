@@ -131,7 +131,7 @@ use super::code::{
     EGO_VIEW_VAR, PICTURE_VAR, RESTART_WALK_FLAG, STANDING_CEL,
 };
 use super::logic::{self, Cond, Instr};
-use super::{play, v2, view, walk};
+use super::{patrol, play, v2, view, walk};
 
 /// Set by the interpreter during the first cycle after `new.room`.
 pub(super) const NEW_ROOM_FLAG: u8 = 5;
@@ -797,7 +797,15 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     let walk_ends = areas
         .iter()
         .flat_map(|area| &area.on_walk_end)
-        .chain(rooms.iter().flat_map(|room| &room.on_walk_end));
+        .chain(rooms.iter().flat_map(|room| &room.on_walk_end))
+        .chain(
+            areas
+                .iter()
+                .map(|area| &area.on_object_walk_end)
+                .chain(rooms.iter().map(|room| &room.on_object_walk_end))
+                .flatten()
+                .map(|(_, body)| body),
+        );
     let play_ends = areas
         .iter()
         .flat_map(|area| &area.on_play_end)
@@ -844,21 +852,22 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         }
     };
 
+    let uses = code::EgoUses::new(game);
     for area in &folded.areas {
-        check_shows(&area.on_enter, game, views, &mut diagnostics);
-        check_shows(&area.on_exit, game, views, &mut diagnostics);
+        check_shows(&area.on_enter, game, views, uses, &mut diagnostics);
+        check_shows(&area.on_exit, game, views, uses, &mut diagnostics);
         for stmts in area.repeated() {
-            check_shows(stmts, game, views, &mut diagnostics);
+            check_shows(stmts, game, views, uses, &mut diagnostics);
         }
     }
     for room in &folded.rooms {
-        check_shows(&room.on_enter, game, views, &mut diagnostics);
+        check_shows(&room.on_enter, game, views, uses, &mut diagnostics);
         for stmts in room.repeated() {
-            check_shows(stmts, game, views, &mut diagnostics);
+            check_shows(stmts, game, views, uses, &mut diagnostics);
         }
     }
     for stmts in live_handlers(game, &folded) {
-        check_shows(stmts, game, views, &mut diagnostics);
+        check_shows(stmts, game, views, uses, &mut diagnostics);
     }
 
     // The views used, by `ego` or another object, numbered in declaration
@@ -875,7 +884,6 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         })
         .collect();
 
-    let uses = code::EgoUses::new(game);
     let turning = turning(game, views, uses);
     let walks = Walks::new(game, views, &view_numbers);
     let walks_by_view = walks.by_view(&view_numbers);
@@ -908,7 +916,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     let start = room_numbers[game.start_room];
     let items = items(game, &room_numbers, &mut diagnostics);
     let words = vocabulary(game, &mut diagnostics);
-    let animated = animated(game, &folded, &drawn, &storage);
+    let animated = animated(game, &folded, views, &drawn, &storage);
     check_placed_positions(game, views, &mut diagnostics);
     let mut new_game = vec![
         Instr::Set(STARTED_FLAG),
@@ -991,6 +999,11 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     // do commands' handlers that release `ego`'s loop.
     let remembers_last = !walks.views.is_empty() || !turning.is_empty() || uses.plays;
     main.extend(uses.each_cycle(walks.restarts));
+    // The objects that walk, in declaration order.
+    let patrols: Vec<(usize, patrol::Patrol)> = (0..game.objects.len())
+        .filter_map(|object| Some((object, storage.patrol(&animated, object)?)))
+        .collect();
+    main.extend(patrol::each_cycle(&patrols));
     main.push(Instr::CallV(ROOM_VAR));
     if ego.is_some() {
         main.extend(standing(uses));
@@ -1255,6 +1268,19 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                 &area.on_play_end
             });
             code.play_end(&plays, &mut ends);
+            for &(object, _) in &patrols {
+                let of_areas = chain.iter().flat_map(|&area| {
+                    let handlers = folded.areas[area].on_object_walk_end.iter();
+                    handlers.map(move |handler| (Some(area), handler))
+                });
+                let of_room = folded_room.on_object_walk_end.iter();
+                let handlers: Vec<(Option<usize>, &[Stmt])> = of_areas
+                    .chain(of_room.map(|handler| (None, handler)))
+                    .filter(|(_, (of, _))| *of == object)
+                    .map(|(area, (_, body))| (area, body.as_slice()))
+                    .collect();
+                code.object_walk_end(object, &handlers, &mut ends);
+            }
             // Each key the room or its areas handle, in ascending order:
             // the areas' handlers, outermost first, then the room's.
             let keys_here: BTreeSet<Key> = chain
@@ -1366,7 +1392,13 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             let view_index = game.managed[object]
                 .view
                 .expect("a placed object has a view");
-            on_enter.extend(set_up(placed.number, view_index, &view_numbers, views));
+            on_enter.extend(set_up(
+                placed.number,
+                view_index,
+                false,
+                &view_numbers,
+                views,
+            ));
             on_enter.push(Instr::If(
                 Cond::ObjInRoom(code::item(object), 0),
                 code::draw_placed(placed).to_vec(),
@@ -1387,9 +1419,14 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             on_enter.extend(set_up(
                 number,
                 game.objects[object].view,
+                uses.walkers.has(object),
                 &view_numbers,
                 views,
             ));
+            // The interpreter keeps its position from the last room.
+            if uses.located.has(object) {
+                on_enter.push(Instr::Position(number, 0, 0));
+            }
         }
         on_enter.extend(handler);
 
@@ -1695,6 +1732,7 @@ enum Drawn {
 fn animated(
     game: &Game,
     folded: &fold::Folded,
+    views: &[Option<view::Checked>],
     drawn: &[(Span, Drawn)],
     storage: &code::Storage,
 ) -> code::Animated {
@@ -1729,6 +1767,12 @@ fn animated(
     }
     let mut animated = code::Animated {
         unmanaged: vec![0; game.objects.len()],
+        // An invalid view has been reported.
+        turned: game
+            .objects
+            .iter()
+            .map(|object| views[object.view].is_some_and(|view| view.loops > 4))
+            .collect(),
         placed: game.managed.iter().map(|_| None).collect(),
     };
     for (number, &(_, object)) in (1..).zip(drawn) {
@@ -1799,6 +1843,8 @@ fn moves(stmts: &[Stmt], found: &mut impl FnMut(usize, usize)) {
             | Stmt::MoveEgo { .. }
             | Stmt::Walk { .. }
             | Stmt::Stop { .. }
+            | Stmt::WalkTo { .. }
+            | Stmt::StopObject { .. }
             | Stmt::Play { .. }
             | Stmt::ReleaseLoop { .. }
             | Stmt::EndHandler { .. }
@@ -1813,19 +1859,27 @@ fn moves(stmts: &[Stmt], found: &mut impl FnMut(usize, usize)) {
 fn set_up(
     number: u8,
     view_index: usize,
+    walks: bool,
     view_numbers: &[Option<u8>],
     views: &[Option<view::Checked>],
-) -> [Instr; 6] {
+) -> Vec<Instr> {
     let view = view_numbers[view_index].expect("an object's view is used");
     let cels = views[view_index].map_or(1, |view| view.loop_0_cels);
-    [
+    let mut out = vec![
         Instr::AnimateObj(number),
         Instr::LoadView(view),
         Instr::SetView(number, view),
+    ];
+    if walks {
+        // The interpreter keeps the loop it had in the last room.
+        out.push(Instr::SetLoop(number, 0));
+    }
+    out.extend([
         Instr::SetCel(number, number % cels),
         Instr::IgnoreObjs(number),
         Instr::IgnoreHorizon(number),
-    ]
+    ]);
+    out
 }
 
 /// Checks the declared position of every managed object with a view
@@ -1850,6 +1904,7 @@ fn check_placed_positions(
                 "`y`",
                 &literal(&position.x),
                 &literal(&position.y),
+                1,
                 view.loop_0_size,
             ));
         }
@@ -2291,6 +2346,8 @@ fn set_view_calls(stmts: &[Stmt], found: &mut Vec<(usize, Span)>) {
             | Stmt::MoveEgo { .. }
             | Stmt::Walk { .. }
             | Stmt::Stop { .. }
+            | Stmt::WalkTo { .. }
+            | Stmt::StopObject { .. }
             | Stmt::Play { .. }
             | Stmt::ReleaseLoop { .. }
             | Stmt::EndHandler { .. }
@@ -2307,20 +2364,33 @@ fn check_shows(
     stmts: &[Stmt],
     game: &Game,
     views: &[Option<view::Checked>],
+    uses: code::EgoUses,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
     for stmt in stmts {
         match stmt {
-            Stmt::Show { object, x, y, .. } => {
+            // An object that walks may show any of its walking loops, wherever
+            // it is shown and wherever it walks to.
+            Stmt::Show { object, x, y, .. } | Stmt::WalkTo { object, x, y, .. } => {
+                let walks = uses.patrols.has(*object);
                 let object = &game.objects[*object];
+                let method = match stmt {
+                    Stmt::Show { .. } => "show",
+                    _ => "walk_to",
+                };
                 if let Some(view) = views[object.view] {
+                    let (loops, size) = match view::walking_loops(view.loops) {
+                        loops if walks && loops > 1 => (loops, view.walking_size),
+                        _ => (1, view.loop_0_size),
+                    };
                     diagnostics.extend(object_position(
                         &object.name,
-                        "the column given to `show`",
-                        "the row given to `show`",
+                        &format!("the column given to `{method}`"),
+                        &format!("the row given to `{method}`"),
                         x,
                         y,
-                        view.loop_0_size,
+                        loops,
+                        size,
                     ));
                 }
             }
@@ -2337,6 +2407,7 @@ fn check_shows(
                         "the row given to `move_to`",
                         x,
                         y,
+                        1,
                         view.loop_0_size,
                     ));
                 }
@@ -2346,12 +2417,12 @@ fn check_shows(
                 otherwise,
             } => {
                 for branch in branches {
-                    check_shows(&branch.body, game, views, diagnostics);
+                    check_shows(&branch.body, game, views, uses, diagnostics);
                 }
-                check_shows(otherwise, game, views, diagnostics);
+                check_shows(otherwise, game, views, uses, diagnostics);
             }
             Stmt::Block { body } | Stmt::SuspendControl { body, .. } => {
-                check_shows(body, game, views, diagnostics)
+                check_shows(body, game, views, uses, diagnostics)
             }
             Stmt::MoveEgo {
                 position: Some((x, y)),
@@ -2367,6 +2438,7 @@ fn check_shows(
             | Stmt::MoveEgo { .. }
             | Stmt::Walk { .. }
             | Stmt::Stop { .. }
+            | Stmt::StopObject { .. }
             | Stmt::Play { .. }
             | Stmt::ReleaseLoop { .. }
             | Stmt::EndHandler { .. }
@@ -2491,6 +2563,8 @@ fn picture_changes(stmts: &[Stmt]) -> usize {
             | Stmt::MoveEgo { .. }
             | Stmt::Walk { .. }
             | Stmt::Stop { .. }
+            | Stmt::WalkTo { .. }
+            | Stmt::StopObject { .. }
             | Stmt::Play { .. }
             | Stmt::ReleaseLoop { .. }
             | Stmt::EndHandler { .. }
@@ -2524,6 +2598,8 @@ fn picture_spans(stmts: &[Stmt], found: &mut Vec<Span>) {
             | Stmt::MoveEgo { .. }
             | Stmt::Walk { .. }
             | Stmt::Stop { .. }
+            | Stmt::WalkTo { .. }
+            | Stmt::StopObject { .. }
             | Stmt::Play { .. }
             | Stmt::ReleaseLoop { .. }
             | Stmt::EndHandler { .. }
@@ -2551,6 +2627,8 @@ fn has_show(stmts: &[Stmt]) -> bool {
         | Stmt::MoveEgo { .. }
         | Stmt::Walk { .. }
         | Stmt::Stop { .. }
+        | Stmt::WalkTo { .. }
+        | Stmt::StopObject { .. }
         | Stmt::Play { .. }
         | Stmt::ReleaseLoop { .. }
         | Stmt::EndHandler { .. }
@@ -2567,6 +2645,7 @@ fn object_position(
     row: &str,
     x: &Expr,
     y: &Expr,
+    loops: usize,
     size: (u8, u8),
 ) -> Vec<Diagnostic> {
     let (width, height) = (u64::from(size.0), u64::from(size.1));
@@ -2575,8 +2654,13 @@ fn object_position(
         _ => None,
     };
     let size_note = format!(
-        "`{name}` cycles through the cels of loop 0 of its view, which are up to {width} \
-         pixels wide and {height} pixels high"
+        "`{name}` cycles through the cels of {} of its view, which are up to {width} \
+         pixels wide and {height} pixels high",
+        match loops {
+            1 => "loop 0".to_string(),
+            2 => "loops 0 and 1".to_string(),
+            _ => format!("loops 0 to {}", loops - 1),
+        }
     );
     let max_x = SCREEN.0 - width;
     let (min_y, max_y) = (height - 1, SCREEN.1 - 1);
@@ -2851,6 +2935,7 @@ mod tests {
             on_key: Vec::new(),
             on_walk_end: Vec::new(),
             on_play_end: Vec::new(),
+            on_object_walk_end: Vec::new(),
             locals: Vec::new(),
         }
     }
@@ -10010,5 +10095,479 @@ mod tests {
         let errors = compile(text, &files).unwrap_err();
         let messages: Vec<_> = errors.iter().map(|e| e.message.as_str()).collect();
         assert_eq!(messages, ["`on play_end` cannot change the picture on AGI"]);
+    }
+
+    /// A game in which a crab, animated object 1, walks. `rooms` has the
+    /// rooms, starting with `r`, and `loops` the cels of its view's loops.
+    fn crab_game(rooms: &str, loops: &[u8]) -> Machine {
+        let text = format!(
+            "object ego {{ location = r; view = v; x = 80; y = 140; }}\n\
+             view v {{ file = \"v.agv\"; }} view c {{ file = \"c.agv\"; }}\n\
+             unmanaged object crab {{ view = c; }}\n{rooms}"
+        );
+        walking(&text, &[("v.agv", &[1]), ("c.agv", loops)])
+    }
+
+    /// Prints how the crab's walk ended, and which way it faces.
+    const CRAB: &str = "if crab.walk_blocked() { print(\"blocked\"); } \
+         else { print(\"reached\"); } \
+         if crab.is_facing(east) { print(\"east\"); } if crab.is_facing(west) { print(\"west\"); } \
+         if crab.is_facing(north) { print(\"north\"); } \
+         if crab.is_facing(south) { print(\"south\"); }";
+
+    fn crab(game: &Machine) -> (u8, u8) {
+        (game.objects[1].x, game.objects[1].y)
+    }
+
+    #[test]
+    fn a_patrol_goes_to_and_fro() {
+        let room = "room r { on enter { crab.show(20, 100); crab.walk_to(30, 100, 2); }\n\
+             on walk_end(crab) { if crab.is_facing(east) { crab.walk_to(20, 100, 2); } \
+             else { crab.walk_to(30, 100, 2); } } }";
+        for loops in 1..=6 {
+            let mut game = crab_game(room, &vec![1; loops]);
+            for turns_all in [false, true] {
+                game.turns_all = turns_all;
+                let mut turns = Vec::new();
+                let mut last = crab(&game).0;
+                let mut right = true;
+                for _ in 0..60 {
+                    game.cycle();
+                    let (x, y) = crab(&game);
+                    assert_eq!(y, 100);
+                    if x != last && (x > last) != right {
+                        right = !right;
+                        turns.push(last);
+                    }
+                    if x != last && loops > 1 {
+                        assert_eq!(game.objects[1].lp, u8::from(!right), "{loops} loops");
+                    }
+                    last = x;
+                }
+                assert!(turns.len() > 5);
+                assert!(turns.iter().all(|x| [20, 30].contains(x)), "{turns:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_objects_walk_ends_less_than_a_step_from_its_target() {
+        for (to, step, at, facing) in [
+            ((50, 100), 1, (50, 100), "east"),
+            ((45, 100), 2, (44, 100), "east"),
+            ((0, 100), 3, (1, 100), "west"),
+            ((40, 0), 1, (40, 0), "north"),
+            ((40, 167), 5, (40, 165), "south"),
+            ((159, 100), 7, (159, 100), "east"),
+            // A diagonal, and then straight.
+            ((50, 104), 1, (50, 104), "east"),
+            ((30, 60), 1, (30, 60), "north"),
+            // No way to go keeps the facing it had.
+            ((40, 100), 1, (40, 100), "east"),
+            ((38, 99), 3, (40, 100), "east"),
+            ((255 - 96, 167), 200, (40, 100), "east"),
+        ] {
+            let mut game = crab_game(
+                &format!(
+                    "room r {{ on enter {{ crab.show(40, 100); crab.walk_to({}, {}, {step}); \
+                     print(\"starts\"); }} on walk_end(crab) {{ {CRAB} }} }}",
+                    to.0, to.1
+                ),
+                &[1; 4],
+            );
+            // It never ends within the statement that starts it.
+            assert_eq!(game.printed(), ["starts"]);
+            assert_eq!(until_told(&mut game).0, ["reached", facing], "{to:?}");
+            assert_eq!(crab(&game), at, "{to:?} by {step}");
+        }
+    }
+
+    #[test]
+    fn an_object_that_gets_no_nearer_is_blocked() {
+        let room = format!(
+            "room r {{ on enter {{ crab.show(40, 100); }} \
+             on key(F2) {{ crab.walk_to(20, 100, 2); }} on walk_end(crab) {{ {CRAB} }} }}"
+        );
+        // From the start, facing the other way, and on the way.
+        for free in [0, 4] {
+            let mut game = crab_game(&room, &[1; 2]);
+            game.objects[1].barred = free == 0;
+            press(&mut game, F2_KEY);
+            for _ in 0..free {
+                game.cycle();
+            }
+            game.objects[1].barred = true;
+            let (told, cycles) = until_told(&mut game);
+            assert_eq!(told, ["blocked", "west"]);
+            assert!(cycles <= 4, "{cycles}");
+            assert_eq!(game.objects[1].going, None);
+            let at = crab(&game);
+            game.objects[1].barred = false;
+            for _ in 0..5 {
+                game.cycle();
+            }
+            assert_eq!(crab(&game), at);
+        }
+        // Moved back again and again, as by cels of different widths, along
+        // its way or aside, and never still for two cycles.
+        for (back, aside) in [(4, 0), (4, 3), (6, 60)] {
+            let mut game = crab_game(&room, &[1; 2]);
+            press(&mut game, F2_KEY);
+            let mut ended = false;
+            for cycle in 0..200 {
+                let it = &mut game.objects[1];
+                if it.x < 28 {
+                    it.x += back;
+                    it.y = if it.y == 100 { 100 + aside } else { 100 };
+                }
+                game.cycle();
+                if game.printed() == ["blocked", "west"] {
+                    assert!(cycle < 60, "{cycle}");
+                    ended = true;
+                    break;
+                }
+            }
+            assert!(ended, "{back} back and {aside} aside");
+        }
+    }
+
+    #[test]
+    fn an_object_that_is_not_shown_is_blocked() {
+        for to in ["90, 100", "0, 0", "1, 0, 2"] {
+            for show in ["", "crab.show(0, 0);", "crab.show(60, 100);"] {
+                let mut game = crab_game(
+                    &format!(
+                        "room r {{ on enter {{ crab.walk_to({to}); {show} }} \
+                         on walk_end(crab) {{ {CRAB} }} }}"
+                    ),
+                    &[1; 2],
+                );
+                assert_eq!(game.printed(), [""; 0]);
+                let (told, cycles) = until_told(&mut game);
+                assert_eq!(told, ["blocked", "east"], "{to} {show}");
+                assert_eq!(cycles, 1);
+                assert_eq!(game.objects[1].going, None);
+            }
+        }
+    }
+
+    #[test]
+    fn showing_an_object_on_its_way_measures_afresh() {
+        let game = |x: u8, first: &str| {
+            crab_game(
+                &format!(
+                    "room r {{ on enter {{ crab.show(40, 100); }} \
+                     on key(F2) {{ {first} }} on key(F3) {{ crab.show({x}, 100); }} \
+                     on walk_end(crab) {{ {CRAB} }} }}"
+                ),
+                &[1; 2],
+            )
+        };
+        for (x, facing) in [(100, "west"), (30, "east"), (59, "east"), (60, "east")] {
+            let mut game = game(x, "crab.walk_to(60, 100);");
+            press(&mut game, F2_KEY);
+            for _ in 0..10 {
+                game.cycle();
+            }
+            press(&mut game, F3_KEY);
+            assert_eq!(until_told(&mut game).0, ["reached", facing], "{x}");
+            assert_eq!(crab(&game), (60, 100));
+        }
+        // However often it is put back.
+        let mut again = game(100, "crab.walk_to(60, 100);");
+        press(&mut again, F2_KEY);
+        for _ in 0..20 {
+            again.cycle();
+            press(&mut again, F3_KEY);
+        }
+        assert_eq!(until_told(&mut again).0, ["reached", "west"]);
+        // `move.obj` has found it to have arrived already, but it is moved
+        // before that is noticed.
+        let mut game = game(0, "crab.walk_to(40, 100); crab.show(80, 100);");
+        press(&mut game, F2_KEY);
+        assert_eq!(until_told(&mut game).0, ["reached", "west"]);
+        assert_eq!(crab(&game), (40, 100));
+    }
+
+    #[test]
+    fn stopping_and_replacing_an_objects_walk() {
+        let mut game = crab_game(
+            &format!(
+                "area a {{ on walk_end(crab) {{ print(\"area\"); if ego.is_facing(west) \
+                 {{ crab.stop(); }} }} room r {{ on enter {{ crab.show(40, 100); }} \
+                 on key(F2) {{ crab.walk_to(60, 100, 2); }} on key(F3) {{ crab.stop(); {CRAB} }} \
+                 on key(F4) {{ crab.walk_to(40, 100); }} \
+                 on walk_end(crab) {{ print(\"room\"); }} }} }}"
+            ),
+            &[1; 2],
+        );
+        let run = |game: &mut Machine, cycles: usize| {
+            for _ in 0..cycles {
+                game.cycle();
+            }
+            game.printed()
+        };
+        press(&mut game, F2_KEY);
+        press(&mut game, F3_KEY);
+        assert_eq!(game.printed(), ["reached", "east"]);
+        let at = crab(&game);
+        assert_eq!(run(&mut game, 40), [""; 0]);
+        assert_eq!(crab(&game), at);
+        // Another walk, at another step, ends once.
+        press(&mut game, F2_KEY);
+        press(&mut game, F4_KEY);
+        assert_eq!(run(&mut game, 60), ["area", "room"]);
+        assert_eq!(crab(&game), (40, 100));
+        // A stop in the area's handler discards the room's event.
+        game.steer(7);
+        press(&mut game, F2_KEY);
+        assert_eq!(run(&mut game, 60), ["area"]);
+        // So does another walk, which has an event of its own.
+        let mut again = crab_game(
+            "var $n = 0; area a { on walk_end(crab) { $n += 1; print(\"area $n\"); \
+             if $n == 1 { crab.walk_to(50, 100); } } \
+             room r { on enter { crab.show(40, 100); crab.walk_to(45, 100); } \
+             on walk_end(crab) { print(\"room\"); } } }",
+            &[1; 2],
+        );
+        assert_eq!(run(&mut again, 60), ["area 1", "area 2", "room"]);
+        // Stopping an object that never walks does nothing.
+        let mut game = crab_game("room r { on enter { crab.stop(); } }", &[1]);
+        game.cycle();
+    }
+
+    #[test]
+    fn walks_that_end_together_have_all_ended_before_any_handler() {
+        let mut game = walking(
+            "object ego { location = r; view = v; x = 80; y = 140; } view v { file = \"v.agv\"; }\n\
+             unmanaged object crab { view = v; } unmanaged object gull { view = v; }\n\
+             room r { on enter { gull.show(10, 50); crab.show(10, 60); }\n\
+             on key(F2) { with ego.suspend_control { ego.walk(west, 4); } \
+             gull.walk_to(14, 50); crab.walk_to(14, 60); }\n\
+             on walk_end(gull) { print(\"gull\"); crab.stop(); \
+             if ego.has_control() { print(\"free\"); } }\n\
+             on walk_end(crab) { print(\"crab\"); if ego.has_control() { print(\"free\"); } \
+             gull.stop(); }\n\
+             on walk_end(ego) { print(\"ego\"); if ego.has_control() { print(\"free\"); } } }",
+            &[("v.agv", &[1])],
+        );
+        press(&mut game, F2_KEY);
+        assert!(!game.control);
+        // `ego` first, then in declaration order, whatever the order of the
+        // handlers. The crab's handler discards the gull's event.
+        assert_eq!(until_told(&mut game).0, ["ego", "crab", "free"]);
+        assert!(game.control);
+    }
+
+    #[test]
+    fn a_patrol_neither_takes_control_nor_keeps_it() {
+        let game = |distance: u8| {
+            crab_game(
+                &format!(
+                    "room r {{ on enter {{ crab.show(10, 60); }}\n\
+                     on key(F2) {{ with ego.suspend_control {{ ego.walk(west, {distance}); }} \
+                     crab.walk_to(20, 60); }}\n on key(F3) {{ crab.walk_to(20, 60); \
+                     if ego.has_control() {{ print(\"free\"); }} }}\n\
+                     on walk_end(crab) {{ print(\"crab\"); if ego.has_control() \
+                     {{ print(\"free\"); }} }} }}"
+                ),
+                &[1; 2],
+            )
+        };
+        let mut alone = game(1);
+        press(&mut alone, F3_KEY);
+        assert_eq!(alone.printed(), ["free"]);
+        assert!(alone.control);
+        assert_eq!(until_told(&mut alone).0, ["crab", "free"]);
+        // `ego`'s walk ends before the crab's, with it, and after it.
+        for (distance, held) in [(5, false), (10, false), (20, true)] {
+            let mut game = game(distance);
+            press(&mut game, F2_KEY);
+            let mut freed = 0;
+            let told = loop {
+                game.cycle();
+                freed += usize::from(game.control);
+                let told = game.printed();
+                if !told.is_empty() {
+                    break told;
+                }
+            };
+            let wanted: &[&str] = if held { &["crab"] } else { &["crab", "free"] };
+            assert_eq!(told, wanted, "{distance}");
+            assert_eq!(freed > 1, distance == 5, "{distance}");
+            assert_eq!(game.control, !held);
+        }
+    }
+
+    #[test]
+    fn a_room_change_forgets_an_objects_walk() {
+        let rooms = format!(
+            "room r {{ east = s; on enter {{ crab.show(40, 100); crab.walk_to(20, 100); }} \
+             on key(F2) {{ {CRAB} }} on walk_end(crab) {{ print(\"r\"); }} }}\n\
+             room s {{ west = r; on enter {{ var $x = crab.x(); var $y = crab.y(); \
+             print(\"$x $y\"); {CRAB} }} on walk_end(crab) {{ print(\"s\"); {CRAB} }} \
+             on key(F2) {{ crab.walk_to(0, 0); }} }}"
+        );
+        let mut game = crab_game(&rooms, &[1; 4]);
+        for _ in 0..5 {
+            game.cycle();
+        }
+        assert_eq!(game.objects[1].lp, 1);
+        press(&mut game, F2_KEY);
+        assert_eq!(game.printed(), ["reached", "west"]);
+        game.walk(2);
+        assert_eq!(game.printed(), ["0 0", "reached", "east"]);
+        assert_eq!(game.objects[1].lp, 0);
+        for _ in 0..40 {
+            game.cycle();
+        }
+        assert_eq!(game.printed(), [""; 0]);
+        // It is not shown in this room, so it cannot arrive.
+        press(&mut game, F2_KEY);
+        assert_eq!(until_told(&mut game).0, ["s", "blocked", "east"]);
+        // Back again, it starts from the beginning.
+        game.walk(4);
+        assert_eq!(game.objects[1].lp, 1);
+        assert_eq!(until_told(&mut game).0, ["r"]);
+        assert_eq!(crab(&game), (20, 100));
+    }
+
+    #[test]
+    fn an_objects_walk_is_saved_and_a_restart_forgets_it() {
+        let room = format!(
+            "room r {{ on enter {{ crab.show(40, 100); }} \
+             on key(F2) {{ crab.walk_to(20, 100, 2); }} on walk_end(crab) {{ {CRAB} }} }}"
+        );
+        let mut game = crab_game(&room, &[1; 2]);
+        press(&mut game, F2_KEY);
+        game.cycle();
+        let saved = game.save();
+        assert_eq!(until_told(&mut game).0, ["reached", "west"]);
+        game.restore(&saved);
+        assert_eq!(until_told(&mut game).0, ["reached", "west"]);
+        assert_eq!(crab(&game), (20, 100));
+        press(&mut game, F2_KEY);
+        game.restart();
+        assert_eq!(crab(&game), (40, 100));
+        for _ in 0..30 {
+            game.cycle();
+        }
+        assert_eq!(game.printed(), [""; 0]);
+    }
+
+    #[test]
+    fn an_object_can_walk_from_a_command() {
+        let text = "object ego { location = r; view = v; x = 80; y = 140; }\n\
+             view v { file = \"v.agv\"; } unmanaged object crab { view = v; }\n\
+             object shell { name = \"a shell\"; words = \"shell\"; location = ego; \
+             on drop { crab.show(40, 100); crab.walk_to(30, 100); default(); } }\n\
+             room r { on walk_end(crab) { print(\"ended\"); } }";
+        let mut game = walking(text, &[("v.agv", &[1])]);
+        assert!(!game.type_line("drop shell"));
+        assert_eq!(game.printed(), ["Dropped."]);
+        assert_eq!(until_told(&mut game).0, ["ended"]);
+        assert_eq!(crab(&game), (30, 100));
+    }
+
+    #[test]
+    fn walk_targets_are_checked_against_every_walking_loop() {
+        // Two loops: 4 by 5 pixels, and 9 by 12.
+        let mut data = vec![1, 1, 2, 0, 0, 9, 0, 20, 0];
+        for (width, height) in [(4, 5), (9, 12)] {
+            data.extend([1, 3, 0, width, height, 0]);
+            data.extend(vec![0; usize::from(height)]);
+            if data.len() < 20 {
+                data.resize(20, 0);
+            }
+        }
+        assert_eq!(view::validate(&data), Ok(()));
+        let errors = |body: &str| -> Vec<(String, String, String)> {
+            let text = format!(
+                "object ego {{ location = r; }} view v {{ file = \"v.agv\"; }}\n\
+                 unmanaged object crab {{ view = v; }} room r {{ on enter {{ {body} }} }}"
+            );
+            match compile(&text, &[("v.agv", data.clone())]) {
+                Ok(_) => Vec::new(),
+                Err(errors) => errors
+                    .into_iter()
+                    .map(|e| {
+                        let note = e.notes.last().unwrap().message.clone();
+                        (e.message, e.label.unwrap(), note)
+                    })
+                    .collect(),
+            }
+        };
+        assert_eq!(errors("crab.show(156, 4);"), []);
+        assert_eq!(errors("crab.show(151, 11); crab.walk_to(0, 167);"), []);
+        let note = "`crab` cycles through the cels of loops 0 and 1 of its view, which are up to \
+                    9 pixels wide and 12 pixels high";
+        for method in ["show", "walk_to"] {
+            let other = "crab.walk_to(0, 11);";
+            assert_eq!(
+                errors(&format!("crab.{method}(152, 10); {other}")),
+                [
+                    (
+                        format!("the column given to `{method}` is out of range for AGI"),
+                        "must be from 0 to 151".to_string(),
+                        note.to_string()
+                    ),
+                    (
+                        format!("the row given to `{method}` is out of range for AGI"),
+                        "must be from 11 to 167".to_string(),
+                        note.to_string()
+                    )
+                ]
+            );
+        }
+        // The step and the position are known.
+        for (body, message) in [
+            (
+                "crab.walk_to(1, 20, 0);",
+                "the step given to `walk_to` must be at least 1",
+            ),
+            (
+                "var $x = 1; crab.walk_to($x, 20);",
+                "the position given to `walk_to` must be known when the game is compiled",
+            ),
+        ] {
+            let text = format!(
+                "object ego {{ location = r; }} view v {{ file = \"v.agv\"; }}\n\
+                 unmanaged object crab {{ view = v; }} room r {{ on enter {{ {body} }} }}"
+            );
+            let found = compile(&text, &[("v.agv", data.clone())]).unwrap_err();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].message, message);
+        }
+    }
+
+    #[test]
+    fn fifteen_objects_can_walk() {
+        let mut text = String::from(
+            "object ego { location = r; view = v; x = 80; y = 140; } view v { file = \"v.agv\"; }\n",
+        );
+        let mut start = String::new();
+        let mut ends = String::new();
+        for n in 0..15 {
+            text += &format!("unmanaged object crab{n} {{ view = v; }}\n");
+            start += &format!("crab{n}.show(10, {0}); crab{n}.walk_to(20, {0});", 50 + n);
+            ends += &format!(
+                "on walk_end(crab{n}) {{ if crab{n}.is_facing(east) {{ print(\"{n}\"); }} }}\n"
+            );
+        }
+        text += &format!("room r {{ on enter {{ {start} }} {ends} }}");
+        let mut game = walking(&text, &[("v.agv", &[1])]);
+        let wanted: Vec<String> = (0..15).map(|n| n.to_string()).collect();
+        assert_eq!(until_told(&mut game).0, wanted);
+    }
+
+    #[test]
+    fn on_walk_end_of_an_object_cannot_change_the_picture() {
+        let text = "object ego { location = r; } picture p { file = \"p.agp\"; }\n\
+             view v { file = \"v.agv\"; } unmanaged object crab { view = v; }\n\
+             room r { on walk_end(crab) { picture = p; } }";
+        let files = [("p.agp", vec![0xFF]), ("v.agv", DOT.to_vec())];
+        let errors = compile(text, &files).unwrap_err();
+        let messages: Vec<_> = errors.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(messages, ["`on walk_end` cannot change the picture on AGI"]);
     }
 }

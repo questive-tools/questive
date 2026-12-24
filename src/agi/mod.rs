@@ -10,6 +10,7 @@
 mod code;
 pub mod logic;
 pub mod lower;
+mod patrol;
 pub mod picture;
 mod play;
 #[cfg(test)]

@@ -221,6 +221,12 @@ impl<'a> Scope<'a> {
         self.objects = objects;
     }
 
+    /// Says where the code checked next is, if it runs before a room has set
+    /// up its objects (see [`Objects::unready`]).
+    pub(super) fn set_unready(&mut self, place: Option<&'static str>) {
+        self.objects.unready = place;
+    }
+
     pub(super) fn objects(&self) -> &Objects<'a> {
         &self.objects
     }
@@ -632,7 +638,7 @@ impl<'a> Scope<'a> {
             ast::Expr::Method(call) => {
                 let expr = super::query(call, &self.objects, diagnostics)?;
                 let ty = match expr {
-                    Expr::Ego { query, .. } => query.ty(),
+                    Expr::Ego { query, .. } | Expr::Object { query, .. } => query.ty(),
                     _ => Type::Bool,
                 };
                 Some((expr, ty))

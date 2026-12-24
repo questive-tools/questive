@@ -189,6 +189,9 @@ pub struct Area {
     pub on_walk_end: Vec<Vec<Stmt>>,
     /// The bodies of its `on play_end(ego)` handlers, likewise.
     pub on_play_end: Vec<Vec<Stmt>>,
+    /// Its `on walk_end(OBJECT)` handlers for unmanaged objects, in the same
+    /// order: each object, an index into [`Game::objects`], and the body.
+    pub on_object_walk_end: Vec<(usize, Vec<Stmt>)>,
     /// The bindings declared in the area's handlers and their blocks, in
     /// declaration order.
     pub locals: Vec<Local>,
@@ -223,6 +226,8 @@ pub struct Room {
     pub on_walk_end: Vec<Vec<Stmt>>,
     /// The bodies of its `on play_end(ego)` handlers, likewise.
     pub on_play_end: Vec<Vec<Stmt>>,
+    /// As [`Area::on_object_walk_end`].
+    pub on_object_walk_end: Vec<(usize, Vec<Stmt>)>,
     /// The bindings declared in the room's handlers and their blocks, in
     /// declaration order. Each is initialized by a [`Stmt::Declare`].
     pub locals: Vec<Local>,
@@ -233,14 +238,24 @@ impl Area {
     /// the player stays in a room: those of keys and of the ends of walks
     /// and plays.
     pub fn repeated(&self) -> impl Iterator<Item = &[Stmt]> {
-        repeated(&self.on_key, &self.on_walk_end, &self.on_play_end)
+        repeated(
+            &self.on_key,
+            &self.on_walk_end,
+            &self.on_play_end,
+            &self.on_object_walk_end,
+        )
     }
 }
 
 impl Room {
     /// As [`Area::repeated`].
     pub fn repeated(&self) -> impl Iterator<Item = &[Stmt]> {
-        repeated(&self.on_key, &self.on_walk_end, &self.on_play_end)
+        repeated(
+            &self.on_key,
+            &self.on_walk_end,
+            &self.on_play_end,
+            &self.on_object_walk_end,
+        )
     }
 }
 
@@ -248,11 +263,13 @@ fn repeated<'a>(
     on_key: &'a [KeyHandler],
     on_walk_end: &'a [Vec<Stmt>],
     on_play_end: &'a [Vec<Stmt>],
+    on_object_walk_end: &'a [(usize, Vec<Stmt>)],
 ) -> impl Iterator<Item = &'a [Stmt]> {
     on_key
         .iter()
         .map(|handler| handler.body.as_slice())
         .chain(on_walk_end.iter().chain(on_play_end).map(Vec::as_slice))
+        .chain(on_object_walk_end.iter().map(|(_, body)| body.as_slice()))
 }
 
 /// A `var` or `let` binding declared in a handler or a block. It lives
@@ -551,6 +568,26 @@ pub enum Stmt {
         /// The whole call.
         span: Span,
     },
+    /// `OBJECT.walk_to(X, Y, STEP)`: starts a walk of an unmanaged object, an
+    /// index into [`Game::objects`], to a position as for [`Stmt::Show`],
+    /// replacing any under way. The position and `step`, at least 1, are
+    /// known when the game is compiled. Never in `on draw`.
+    WalkTo {
+        object: usize,
+        x: Expr,
+        y: Expr,
+        step: Expr,
+        /// The whole call.
+        span: Span,
+    },
+    /// `OBJECT.stop()`: ends an unmanaged object's walk at once, without its
+    /// event, and discards that of one that has just ended. Never in `on
+    /// draw`.
+    StopObject {
+        object: usize,
+        /// The whole call.
+        span: Span,
+    },
     /// `ego.play(LOOP, TIME)`: plays a loop once, replacing any play under
     /// way, and keeps showing it. `number`, which some view of `ego`'s has,
     /// and `time`, at least 1, are known when the game is compiled. Never in
@@ -696,9 +733,19 @@ pub enum Expr {
         /// The whole call.
         span: Span,
     },
+    /// The same about an unmanaged object, an index into [`Game::objects`],
+    /// such as `gull.x()`. Never [`EgoQuery::HasControl`], and only where the
+    /// room has set up its objects. Until an object is shown in a room, its
+    /// position is 0, 0.
+    Object {
+        object: usize,
+        query: EgoQuery,
+        /// The whole call.
+        span: Span,
+    },
 }
 
-/// What an [`Expr::Ego`] asks.
+/// What an [`Expr::Ego`] asks, or an [`Expr::Object`] of another object.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EgoQuery {
     /// `ego.x()`: the column of its left edge, an integer. Before `ego` is
@@ -738,7 +785,8 @@ impl Expr {
             | Expr::Binary { span, .. }
             | Expr::IsIn { span, .. }
             | Expr::HasLoop { span, .. }
-            | Expr::Ego { span, .. } => *span,
+            | Expr::Ego { span, .. }
+            | Expr::Object { span, .. } => *span,
         }
     }
 }
