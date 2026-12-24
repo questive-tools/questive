@@ -2,9 +2,12 @@
 """Writes the hand-assembled AGI 2 probe games of agi-scripted-motion.md.
 
     python3 probe.py OUTDIR motion [A-B [slow]]  # motion scenarios, or A to B
-    python3 probe.py OUTDIR restore CASE     # CASE: program, player or fixed
+    python3 probe.py OUTDIR objects [A-B]    # walks of another object
+    python3 probe.py OUTDIR restore CASE     # CASE: program, player, fixed
+                                             # or object
     python3 probe.py OUTDIR speed VARIANT    # VARIANT: native4, none6,
-                                             # select6, check6 or steer6
+                                             # select6, check6, steer6
+                                             # or patrol4
 
 OUTDIR receives game data only. Add an AGI 2 interpreter's files to play it,
 or open it in ScummVM. See README.md.
@@ -29,12 +32,15 @@ OPS = {
     "subn": 0x07, "subv": 0x08, "lindirectv": 0x09, "set": 0x0C, "reset": 0x0D,
     "new_room": 0x12, "call_v": 0x17, "load_pic": 0x18, "draw_pic": 0x19,
     "show_pic": 0x1A, "load_view": 0x1E, "animate_obj": 0x21, "draw": 0x23,
+    "erase": 0x24,
     "position": 0x25, "get_posn": 0x27, "set_view": 0x29, "set_loop": 0x2B,
     "fix_loop": 0x2D, "release_loop": 0x2E, "set_cel": 0x2F,
-    "current_cel": 0x32, "current_loop": 0x33, "ignore_objs": 0x43,
+    "current_cel": 0x32, "current_loop": 0x33, "ignore_horizon": 0x3D,
+    "ignore_objs": 0x43,
     "stop_cycling": 0x46, "start_cycling": 0x47, "end_of_loop": 0x49,
     "cycle_time": 0x4C, "stop_motion": 0x4D, "step_size": 0x4F,
-    "move_obj": 0x51, "text_screen": 0x6A, "graphics": 0x6B,
+    "move_obj": 0x51, "get_dir": 0x57,
+    "text_screen": 0x6A, "graphics": 0x6B,
     "set_string": 0x72, "set_key": 0x79, "save_game": 0x7D,
     "restore_game": 0x7E, "program_control": 0x83, "player_control": 0x84,
     "quit": 0x86, "set_simple": 0xAA,
@@ -371,6 +377,120 @@ SCENARIOS = [
 ]
 
 
+# --- walks of another object ------------------------------------------------
+
+LAST_Y, STALLED = 26, 249
+
+
+def object_log():
+    """Logs one row for object 1: x, y, loop, cel, its direction, ego's x, the
+    state as for ego, with 100 once move.obj has set its flag, and the cycle."""
+    code = o.get_posn(1, A, B)
+    for source in (A, B):
+        code += o.lindirectv(PTR, source) + o.addn(PTR, 1)
+    for query in (o.current_loop, o.current_cel, o.get_dir):
+        code += query(1, C) + o.lindirectv(PTR, C) + o.addn(PTR, 1)
+    code += o.get_posn(0, A, B) + o.lindirectv(PTR, A) + o.addn(PTR, 1)
+    code += o.assignv(C, RESULT)
+    code += IF([isset(WALKING)], o.addn(C, 10))
+    code += IF([isset(RESTORED)], o.addn(C, 20))
+    code += IF([isset(MOVE_FLAG)], o.addn(C, 100))
+    code += o.lindirectv(PTR, C) + o.addn(PTR, 1)
+    return code + o.lindirectv(PTR, CYCLE) + o.addn(PTR, 1)
+
+
+def walk_to(x, y, step=2):
+    """Starts a walk of object 1 with move.obj."""
+    return (o.get_posn(1, LAST, LAST_Y) + o.reset(STALLED) + o.assignn(RESULT, 0)
+            + o.set(WALKING) + o.move_obj(1, x, y, step, MOVE_FLAG))
+
+
+def object_check(ended=b""):
+    """Ends a walk that has arrived, or has not moved for two cycles running,
+    which move.obj itself never notices. `ended` is what on walk_end does."""
+    end = o.reset(WALKING)
+    return IF([isset(WALKING)],
+              IF([isset(MOVE_FLAG)], o.assignn(RESULT, 1) + end + ended,
+                 o.get_posn(1, A, B)
+                 + IF([equalv(A, LAST), equalv(B, LAST_Y)],
+                      IF([isset(STALLED)],
+                         o.stop_motion(1) + o.assignn(RESULT, 2) + end + ended,
+                         o.set(STALLED)),
+                      o.reset(STALLED))
+                 + o.assignv(LAST, A) + o.assignv(LAST_Y, B)))
+
+
+def patrol(left, right, y, step=2):
+    """Walks to the other end, by where object 1 is."""
+    return (o.get_posn(1, A, B)
+            + IF([lessn(A, (left + right) // 2)], walk_to(right, y, step),
+                 walk_to(left, y, step)))
+
+
+def other(x, y, start, ended=b"", extra=b"", view=2, shown=True, turn=False,
+          ego_walks=False, ego=(20, 150), loop_reset=True, at_entry=b"", **rest):
+    code = object_check(ended) + at(2, start) + extra
+    if turn:  # chooses the loop in logic 0, as for ego
+        code += o.get_dir(1, FLAG) + select(FLAG).replace(
+            o.current_loop(0, B), o.current_loop(1, B)).replace(
+            bytes([0x2C, 0, C]), bytes([0x2C, 1, C]))
+    entry = (o.animate_obj(1) + o.load_view(view) + o.set_view(1, view)
+             + (o.set_loop(1, 0) if loop_reset else b"") + o.set_cel(1, 0)
+             + o.ignore_objs(1) + o.ignore_horizon(1) + o.position(1, x, y)
+             + (o.draw(1) if shown else b"")
+             + o.assignn(DIR, 3 if ego_walks else 0) + o.reset(WALKING))
+    return dict(x=ego[0], y=ego[1], code=code, entry=entry, late=at_entry,
+                log=object_log, **rest)
+
+
+def show(x, y):
+    return o.erase(1) + o.position(1, x, y) + o.draw(1)
+
+
+OBJECTS = [
+    ("patrol, ego walking", other(40, 100, walk_to(54, 100),
+                                  patrol(40, 54, 100), ego_walks=True)),
+    ("to the left", other(60, 100, walk_to(40, 100))),
+    ("the next room keeps loop 1", other(40, 100, b"", loop_reset=False)),
+    ("patrol, one loop", other(40, 100, walk_to(54, 100), patrol(40, 54, 100),
+                               view=3)),
+    ("patrol, four loops", other(40, 100, walk_to(54, 100),
+                                 patrol(40, 54, 100), view=1)),
+    ("patrol, six loops, native", other(40, 100, walk_to(54, 100),
+                                        patrol(40, 54, 100), view=0)),
+    ("patrol, six loops, selected", other(40, 100, walk_to(54, 100),
+                                          patrol(40, 54, 100), view=0, turn=True)),
+    ("to 50, step 3", other(40, 100, walk_to(50, 100, 3))),
+    ("diagonal to 60, 108", other(40, 100, walk_to(60, 108))),
+    ("up, two loops, facing left", other(60, 100, walk_to(54, 100),
+                                         walk_to(54, 84))),
+    ("up, four loops", other(60, 100, walk_to(54, 100), walk_to(54, 84), view=1)),
+    ("control line, and back", other(82, 100, walk_to(120, 100),
+                                     walk_to(82, 100), picture=1)),
+    ("control line, not checked", other(
+        82, 100, o.move_obj(1, 120, 100, 2, MOVE_FLAG), picture=1)),
+    ("against the line", other(92, 100, walk_to(120, 100), picture=1)),
+    ("to the right edge, 152", other(143, 100, walk_to(152, 100))),
+    ("uneven cels, to 148", other(138, 100, walk_to(148, 100), view=3)),
+    ("to where it stands", other(40, 100, walk_to(40, 100))),
+    ("not shown", other(40, 100, walk_to(60, 100), shown=False)),
+    ("shown elsewhere on the way", other(40, 100, walk_to(60, 100),
+                                         extra=at(6, show(30, 60)))),
+    ("started as the room is entered", other(40, 100, b"",
+                                             at_entry=walk_to(60, 100))),
+    ("stopped, then step 1", other(
+        40, 100, walk_to(100, 100, 4),
+        extra=at(6, o.stop_motion(1) + o.reset(WALKING))
+        + at(9, walk_to(64, 100, 1)))),
+    ("replaced on the way", other(40, 100, walk_to(100, 100, 4),
+                                  extra=at(6, walk_to(46, 100, 2)))),
+    ("above the horizon", other(40, 30, walk_to(60, 24))),
+    ("through ego at 50", other(40, 100, walk_to(66, 100), ego=(50, 100))),
+    ("into the next room", other(40, 100, walk_to(150, 100, 1))),
+    ("after leaving on the way", other(40, 100, b"")),
+]
+
+
 def entry_code(scenario):
     which = scenario.get("view", 0)
     return (o.assignn(C, scenario.get("picture", 0)) + o.load_pic(C)
@@ -379,7 +499,8 @@ def entry_code(scenario):
             + o.set_cel(0, 0) + o.position(0, scenario["x"], scenario["y"])
             + o.draw(0) + o.assignn(CYCLE, 0) + o.assignn(PTR, LOG)
             + o.assignn(RESULT, 0) + o.reset(DONE) + scenario.get("entry", b"")
-            + b"".join(o.reset(flag) for flag in range(50, 250)))
+            + b"".join(o.reset(flag) for flag in range(50, 250))
+            + scenario.get("late", b""))
 
 
 def main_logic(speed, extra=b""):
@@ -392,7 +513,7 @@ def main_logic(speed, extra=b""):
 
 def scenario_logic(number, title, scenario, next_room=1):
     logic = Logic()
-    body = (o.addn(CYCLE, 1) + log() + scenario["code"]
+    body = (o.addn(CYCLE, 1) + scenario.get("log", log)() + scenario["code"]
             + at(ROWS, report(logic, number, title)))
     advance = o.graphics() + o.new_room(next_room)
     return logic.resource(
@@ -406,9 +527,9 @@ def scenario_logic(number, title, scenario, next_room=1):
 def restoring(case):
     """Saves in cycle 3 under program control (`program` and `fixed`) or the
     player's (`player`), changes to the other, and restores in cycle 8."""
-    saved, other = o.program_control(), o.player_control()
+    saved, changed = o.program_control(), o.player_control()
     if case == "player":
-        saved, other = other, saved
+        saved, changed = changed, saved
     code = IF([isset(12)], o.set(RESTORED))  # f12: a game was just restored
     if case == "fixed":
         code += IF([isset(RESTORED)], o.program_control() + o.assignn(DIR, 0))
@@ -417,7 +538,13 @@ def restoring(case):
     # the restore would not find. The second save gives it the name.
     code += at(3, o.save_game() + o.save_game())
     code += IF([NOT(isset(RESTORED))],
-               at(5, other) + at(8, o.restore_game()))
+               at(5, changed) + at(8, o.restore_game()))
+    if case == "object":
+        # Saved on the way to 60, and restored on the way back.
+        code = (IF([isset(12)], o.set(RESTORED)) + at(4, o.save_game() + o.save_game())
+                + IF([NOT(isset(RESTORED))],
+                     at(6, walk_to(20, 100)) + at(9, o.restore_game())))
+        return other(40, 100, walk_to(60, 100), extra=code)
     return dict(x=20, y=100, code=code)
 
 
@@ -437,12 +564,17 @@ def standing():
             + o.assignv(203, 201) + o.assignv(204, 202))
 
 
+def pace():
+    """The checks of object 1 as it walks to and fro (patrol4)."""
+    return object_check(patrol(20, 60, 60))
+
+
 def speed_logic(variant):
     """Counts the cycles in SECONDS seconds, as fast as they can go, while
     ego walks to and fro among three animated objects."""
     logic = Logic()
     second, seconds, low, high, turn = 220, 221, 222, 223, 224
-    enter = entry_code(dict(x=40, y=100, view=1 if variant == "native4" else 0))
+    enter = entry_code(dict(x=40, y=100, view=1 if variant in ("native4", "patrol4") else 0))
     for number, x in ((1, 20), (2, 80), (3, 130)):
         enter += (o.animate_obj(number) + o.load_view(2) + o.set_view(number, 2)
                   + o.ignore_objs(number) + o.fix_loop(number)
@@ -452,6 +584,9 @@ def speed_logic(variant):
               + o.assignn(low, 0) + o.assignn(high, 0) + o.assignn(205, 0))
     code = (o.addn(turn, 1) + IF([equaln(turn, 16)], o.assignn(DIR, 7))
             + IF([equaln(turn, 32)], o.assignn(DIR, 3) + o.assignn(turn, 0)))
+    if variant == "patrol4":
+        enter += o.release_loop(1) + o.reset(WALKING) + walk_to(60, 60)
+        code += pace()
     if variant == "steer6":
         # A walk that never ends, so that its checks run in every cycle.
         walk = Walk(3, 200, 1)
@@ -476,7 +611,9 @@ def speed_logic(variant):
         IF([isset(5)], enter, IF([NOT(isset(DONE))], code)) + o.ret())
 
 
-if mode == "motion":
+if mode in ("motion", "objects"):
+    if mode == "objects":
+        SCENARIOS = OBJECTS
     # Slowly, a held key starts repeating before the walks are over.
     logics = [main_logic(6 if "slow" in sys.argv else 1)]
     first, last = map(int, (arg or f"1-{len(SCENARIOS)}").split("-"))
