@@ -130,6 +130,7 @@ use super::code::{
     self, ARRIVAL_FLAG, ARRIVAL_X_VAR, ARRIVAL_Y_VAR, Code, DESTINATION_VAR, EGO, EGO_EDGE_VAR,
     EGO_VIEW_VAR, PICTURE_VAR, RESTART_WALK_FLAG, STANDING_CEL,
 };
+use super::contact::Body;
 use super::logic::{self, Cond, Instr};
 use super::{patrol, play, v2, view, walk};
 
@@ -671,6 +672,29 @@ const LIMITS: fold::Limits = fold::Limits {
     ego_loops: None,
 };
 
+/// A handler for an unmanaged object: its index, and the body.
+type ObjectHandler = (usize, Vec<Stmt>);
+
+/// The handlers of an event of unmanaged object `object`, as [`endings`].
+fn object_handlers<'a>(
+    object: usize,
+    chain: &[usize],
+    folded: &'a fold::Folded,
+    of_room: &'a [ObjectHandler],
+    of_area: fn(&fold::FoldedArea) -> &[ObjectHandler],
+) -> Vec<(Option<usize>, &'a [Stmt])> {
+    chain
+        .iter()
+        .flat_map(|&area| {
+            let handlers = of_area(&folded.areas[area]).iter();
+            handlers.map(move |handler| (Some(area), handler))
+        })
+        .chain(of_room.iter().map(|handler| (None, handler)))
+        .filter(|(_, (of, _))| *of == object)
+        .map(|(area, (_, body))| (area, body.as_slice()))
+        .collect()
+}
+
 /// The handlers of an event that the areas in `chain`, outermost first, and
 /// then a room run: each with its area, or `None` for the room.
 fn endings<'a>(
@@ -813,16 +837,28 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     let ends = walk_ends
         .map(|body| ("walk", body))
         .chain(play_ends.map(|body| ("play", body)));
-    for (what, body) in ends {
+    let touches = areas
+        .iter()
+        .flat_map(|area| &area.on_touch)
+        .chain(rooms.iter().flat_map(|room| &room.on_touch));
+    let ends = ends
+        .map(|(what, body)| {
+            let any = format!("any number of {what}s can end in one visit");
+            (format!("{what}_end"), any, body)
+        })
+        .chain(touches.map(|(_, body)| {
+            let any = "`ego` can touch an object any number of times in one visit";
+            ("touch".to_string(), any.to_string(), body)
+        }));
+    for (event, any, body) in ends {
         let mut pictures = Vec::new();
         picture_spans(body, &mut pictures);
         diagnostics.extend(pictures.into_iter().map(|span| {
-            Diagnostic::error(format!("`on {what}_end` cannot change the picture on AGI"))
+            Diagnostic::error(format!("`on {event}` cannot change the picture on AGI"))
                 .with_span(span)
                 .with_note(format!(
                     "the interpreter records every picture change in a buffer of 50 entries \
-                     until the player leaves the room, and stops the game when it is full; any \
-                     number of {what}s can end in one visit"
+                     until the player leaves the room, and stops the game when it is full; {any}"
                 ))
                 .with_note(
                     "a game that steps through backgrounds can give each one a room of its own",
@@ -891,6 +927,18 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         .iter()
         // An invalid view has been reported.
         .filter_map(|&view| Some((view_numbers[view]?, views[view]?.loops)))
+        .collect();
+
+    // How wide `ego` is in each view it can have.
+    let body = |view: Option<view::Checked>| {
+        view.map(|view| Body {
+            width: view.first_cel.0,
+            widest: view.widest.pixels,
+        })
+    };
+    let bodies: Vec<(u8, Body)> = ego_views(game)
+        .iter()
+        .filter_map(|&view| Some((view_numbers[view]?, body(views[view])?)))
         .collect();
 
     // `ego`'s view number and starting position, if it is drawn. A starting
@@ -1186,6 +1234,8 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         let mut handler = Vec::new();
         let mut exits = Vec::new();
         let mut ends = Vec::new();
+        let mut touches = Vec::new();
+        let mut contact = Vec::new();
         let mut keys = Vec::new();
         let mut commanded_moves = Vec::new();
         let shown = {
@@ -1269,17 +1319,21 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             });
             code.play_end(&plays, &mut ends);
             for &(object, _) in &patrols {
-                let of_areas = chain.iter().flat_map(|&area| {
-                    let handlers = folded.areas[area].on_object_walk_end.iter();
-                    handlers.map(move |handler| (Some(area), handler))
+                let of_room = &folded_room.on_object_walk_end;
+                let handlers = object_handlers(object, &chain, &folded, of_room, |area| {
+                    &area.on_object_walk_end
                 });
-                let of_room = folded_room.on_object_walk_end.iter();
-                let handlers: Vec<(Option<usize>, &[Stmt])> = of_areas
-                    .chain(of_room.map(|handler| (None, handler)))
-                    .filter(|(_, (of, _))| *of == object)
-                    .map(|(area, (_, body))| (area, body.as_slice()))
-                    .collect();
                 code.object_walk_end(object, &handlers, &mut ends);
+            }
+            for object in 0..game.objects.len() {
+                let of_room = &folded_room.on_touch;
+                let handlers =
+                    object_handlers(object, &chain, &folded, of_room, |area| &area.on_touch);
+                let mut body = Vec::new();
+                code.touch(&handlers, &mut body);
+                if !body.is_empty() {
+                    touches.push((object, body));
+                }
             }
             // Each key the room or its areas handle, in ascending order:
             // the areas' handlers, outermost first, then the room's.
@@ -1307,6 +1361,24 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             }
             let mut shown = code.shown().clone();
             shown.extend(&commands_shown);
+            // Which objects have begun to touch `ego` is settled before any
+            // handler of the cycle can move one. One that is never shown here
+            // touches nothing.
+            for (object, handlers) in touches {
+                // An invalid view has been reported.
+                let view = game.objects[object].view;
+                let (Some(body), true) = (body(views[view]), shown.contains(&object)) else {
+                    continue;
+                };
+                if bodies.is_empty() {
+                    continue;
+                }
+                if let Some((toucher, found)) = code.contact(object, body, &bodies, room.span) {
+                    handler.push(toucher.enter());
+                    contact.extend(found);
+                    ends.push(Instr::If(Cond::IsSet(toucher.begun), handlers));
+                }
+            }
             shown
         };
 
@@ -1567,6 +1639,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         let mut code = commanded_moves;
         code.push(Instr::If(Cond::IsSet(NEW_ROOM_FLAG), on_enter));
         code.extend(exits);
+        code.extend(contact);
         code.extend(ends);
         code.extend(keys);
         code.push(Instr::Return);
@@ -2936,6 +3009,7 @@ mod tests {
             on_walk_end: Vec::new(),
             on_play_end: Vec::new(),
             on_object_walk_end: Vec::new(),
+            on_touch: Vec::new(),
             locals: Vec::new(),
         }
     }
@@ -10569,5 +10643,387 @@ mod tests {
         let errors = compile(text, &files).unwrap_err();
         let messages: Vec<_> = errors.iter().map(|e| e.message.as_str()).collect();
         assert_eq!(messages, ["`on walk_end` cannot change the picture on AGI"]);
+    }
+
+    /// A valid view whose loops have cels of these widths, 1 pixel high.
+    fn wide_view(loops: &[&[u8]]) -> Vec<u8> {
+        let mut data = vec![1, 1, u8::try_from(loops.len()).unwrap(), 0, 0];
+        let mut at = data.len() + 2 * loops.len();
+        for cels in loops {
+            data.extend(u16::try_from(at).unwrap().to_le_bytes());
+            at += 1 + 6 * cels.len();
+        }
+        for cels in loops {
+            let count = u8::try_from(cels.len()).unwrap();
+            data.push(count);
+            for cel in 0..count {
+                data.extend((1 + 2 * u16::from(count) + 4 * u16::from(cel)).to_le_bytes());
+            }
+            for &width in *cels {
+                data.extend([width, 1, 0, 0]);
+            }
+        }
+        assert_eq!(view::validate(&data), Ok(()));
+        data
+    }
+
+    /// Starts a game whose views, `v`, `c` and so on, have cels of these
+    /// widths. `ego` starts at 80, 140 with `v`, and a crab has `c`.
+    fn touching(rooms: &str, views: &[&[&[u8]]]) -> Machine {
+        let names = ["v", "c", "d", "e"];
+        let mut text = "object ego { location = r; view = v; x = 0; y = 140; }\n\
+             unmanaged object crab { view = c; }\n"
+            .to_string();
+        let mut files = Vec::new();
+        for (name, view) in names.iter().zip(views) {
+            text += &format!("view {name} {{ file = \"{name}.agv\"; }}\n");
+            files.push((format!("{name}.agv"), wide_view(view)));
+        }
+        text += rooms;
+        let files: Vec<(&str, Vec<u8>)> = files
+            .iter()
+            .map(|(name, data)| (name.as_str(), data.clone()))
+            .collect();
+        let resources = compile(&text, &files).unwrap();
+        let cels: Vec<Vec<u8>> = views
+            .iter()
+            .map(|view| view.iter().map(|cels| cels.len() as u8).collect())
+            .collect();
+        let cels: Vec<&[u8]> = cels.iter().map(Vec::as_slice).collect();
+        let mut game = Machine::with_items(resources.logics, &resources.items)
+            .with_words(&resources.words)
+            .with_views(&cels)
+            .with_widths(views);
+        game.settle();
+        game
+    }
+
+    /// Puts `ego` and the crab somewhere, as moving would, and runs a cycle.
+    fn put(game: &mut Machine, ego: (u8, u8), crab: (u8, u8)) -> Vec<String> {
+        (game.objects[0].x, game.objects[0].y) = ego;
+        (game.objects[1].x, game.objects[1].y) = crab;
+        assert!(!game.cycle(), "changed rooms");
+        game.printed()
+    }
+
+    const TOUCHES: &str =
+        "room r { on enter { crab.show(0, 20); } on touch(crab) { print(\"touch\"); } }";
+
+    #[test]
+    fn bodies_touch_when_they_share_a_column() {
+        // The first cel is the body, and the others are only shown.
+        for (ego, crab) in [
+            ([7, 7], [16, 16]),
+            ([7, 16], [16, 9]),
+            ([8, 3], [11, 25]),
+            ([1, 1], [1, 1]),
+            ([1, 40], [2, 1]),
+            ([97, 97], [96, 96]),
+            ([120, 1], [100, 160]),
+            ([160, 160], [160, 1]),
+            ([1, 1], [160, 2]),
+        ] {
+            let views: [&[&[u8]]; 2] = [&[&ego], &[&crab]];
+            let mut game = touching(TOUCHES, &views);
+            for (ego_cel, crab_cel) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                let [e, c] = [ego[usize::from(ego_cel)], crab[usize::from(crab_cel)]];
+                // The whole cel shown is on the screen.
+                for a in (0..=160 - e).step_by(3).chain([160 - e]) {
+                    for b in 0..=160 - c {
+                        (game.objects[0].cel, game.objects[1].cel) = (ego_cel, crab_cel);
+                        // Long apart, whatever was before.
+                        game.vars[usize::from(wait(&game))] = 0;
+                        let told = !put(&mut game, (a, 100), (b, 100)).is_empty();
+                        let (a, b) = (u16::from(a), u16::from(b));
+                        let shares = a < b + u16::from(crab[0]) && b < a + u16::from(ego[0]);
+                        assert_eq!(told, shares, "{ego:?} at {a}, {crab:?} at {b}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The variable that counts down until the crab can touch `ego` again,
+    /// which is the first for bindings, as it does not walk.
+    fn wait(_: &Machine) -> u8 {
+        32
+    }
+
+    #[test]
+    fn bodies_touch_when_their_rows_are_near() {
+        let mut game = touching(TOUCHES, &[&[&[7]], &[&[16]]]);
+        for ego in [0, 3, 80, 163, 167] {
+            for crab in 0..=167 {
+                game.vars[usize::from(wait(&game))] = 0;
+                let told = !put(&mut game, (50, ego), (50, crab)).is_empty();
+                assert_eq!(told, crab.abs_diff(ego) <= 4, "{ego} {crab}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_touch_begins_once() {
+        let mut game = touching(TOUCHES, &[&[&[7]], &[&[16]]]);
+        let (at, here, away) = ((50, 100), (50, 100), (90, 100));
+        assert_eq!(put(&mut game, at, here), ["touch"]);
+        for _ in 0..300 {
+            assert_eq!(put(&mut game, at, here), [""; 0]);
+        }
+        for apart in [1, 9, 10, 11, 300] {
+            for _ in 0..apart {
+                assert_eq!(put(&mut game, at, away), [""; 0]);
+            }
+            let told = put(&mut game, at, here);
+            assert_eq!(!told.is_empty(), apart >= 10, "{apart}");
+            assert_eq!(put(&mut game, at, here), [""; 0]);
+        }
+        // Only being apart counts, and it starts again with every touch.
+        for _ in 0..4 {
+            for _ in 0..9 {
+                assert_eq!(put(&mut game, at, away), [""; 0]);
+            }
+            assert_eq!(put(&mut game, at, here), [""; 0]);
+        }
+        // It is saved.
+        let saved = game.save();
+        game.restore(&saved);
+        assert_eq!(put(&mut game, at, here), [""; 0]);
+        for _ in 0..5 {
+            put(&mut game, at, away);
+        }
+        let saved = game.save();
+        for _ in 0..5 {
+            put(&mut game, at, away);
+        }
+        assert_eq!(put(&mut game, at, here), ["touch"]);
+        game.restore(&saved);
+        assert_eq!(put(&mut game, at, here), [""; 0]);
+    }
+
+    #[test]
+    fn a_touch_on_entry_follows_on_enter() {
+        // It is shown overlapping `ego` by a pixel, and sent away at once.
+        let rooms = "area a { on enter { print(\"in a\"); } on touch(crab) { print(\"a\"); }\n\
+             room r { on enter { crab.show(6, 140); crab.walk_to(100, 140, 9); print(\"in\"); }\n\
+             on touch(crab) { print(\"r\"); } on key(F2) { ego.move_to(s); } } }\n\
+             room s { on key(F2) { ego.move_to(r, 0, 140); } }";
+        let mut game = touching(rooms, &[&[&[7]], &[&[16]]]);
+        for _ in 0..2 {
+            assert_eq!(game.printed(), ["in a", "in", "a", "r"]);
+            assert!(game.press(F2_KEY.0, F2_KEY.1));
+            game.settle();
+            assert!(game.press(F2_KEY.0, F2_KEY.1));
+            game.settle();
+        }
+        // One pixel farther, it is not.
+        let mut game = touching(&rooms.replace("show(6", "show(7"), &[&[&[7]], &[&[16]]]);
+        assert_eq!(game.printed(), ["in a", "in"]);
+    }
+
+    #[test]
+    fn touches_are_settled_before_any_handler() {
+        // The end of the crab's walk, which comes first, sends it away, and
+        // the area's handler stops it and `ego`. The room's still runs.
+        let rooms = "unmanaged object gull { view = c; }\n\
+             area a { on touch(crab) { print(\"area\"); crab.show(100, 20); crab.stop(); \
+             ego.stop(); }\n\
+             room r { on enter { gull.show(0, 20); crab.show(0, 20); }\n\
+             on key(F2) { print(\"key\"); }\n\
+             on key(F3) { crab.walk_to(20, 20); }\n\
+             on touch(gull) { print(\"gull\"); } on touch(crab) { print(\"room\"); }\n\
+             on walk_end(crab) { print(\"end\"); crab.show(100, 20); } } }";
+        let mut game = touching(rooms, &[&[&[7]], &[&[16]]]);
+        game.objects[1].x = 19;
+        press(&mut game, F3_KEY);
+        assert_eq!(game.printed(), [""; 0]);
+        let near = (20, 20);
+        (game.objects[0].x, game.objects[0].y) = near;
+        (game.objects[2].x, game.objects[2].y) = near;
+        press(&mut game, F2_KEY);
+        // In declaration order, whatever the order of the handlers.
+        assert_eq!(game.printed(), ["end", "area", "room", "gull", "key"]);
+    }
+
+    #[test]
+    fn a_room_change_discards_a_touch() {
+        for first in [
+            "on touch(crab) { ego.move_to(s); } on touch(gull) { print(\"no\"); }",
+            "on touch(gull) { print(\"no\"); } on walk_end(crab) { ego.move_to(s); }",
+        ] {
+            let rooms = format!(
+                "unmanaged object gull {{ view = c; }}\n\
+                 room r {{ on enter {{ gull.show(0, 140); crab.show(0, 140); \
+                 crab.walk_to(0, 140); }} {first} }}\n\
+                 room s {{ on touch(gull) {{ print(\"no\"); }} on enter {{ print(\"s\"); \
+                 gull.show(90, 20); }} }}"
+            );
+            // The touch is in the cycle of entry, and the walk's end after.
+            let mut game = touching(&rooms, &[&[&[7]], &[&[16]]]);
+            if first.contains("walk_end") {
+                assert_eq!(game.printed(), ["no"]);
+                assert!(game.cycle());
+                game.settle();
+            }
+            assert_eq!(game.printed(), ["s"]);
+            for _ in 0..12 {
+                game.cycle();
+            }
+            assert_eq!(game.printed(), [""; 0]);
+        }
+    }
+
+    #[test]
+    fn a_body_follows_the_view_of_ego() {
+        let rooms = "room r { on enter { crab.show(0, 20); } on touch(crab) { print(\"touch\"); }\n\
+             on key(F2) { ego.set_view(d); } on key(F3) { ego.set_view(e); }\n\
+             on key(F4) { ego.set_view(v); } }";
+        let views: [&[&[u8]]; 4] = [&[&[7, 30]], &[&[16]], &[&[20, 2]], &[&[130]]];
+        let mut game = touching(rooms, &views);
+        for (key, width) in [(F2_KEY, 20), (F3_KEY, 130), (F4_KEY, 7), (F2_KEY, 20)] {
+            put(&mut game, (0, 100), (0, 20));
+            press(&mut game, key);
+            for x in 0..=144 {
+                game.vars[usize::from(wait(&game))] = 0;
+                let told = !put(&mut game, (0, 100), (x, 100)).is_empty();
+                assert_eq!(told, x < width, "{x} {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_shown_objects_touch() {
+        // Never shown, or not yet, or by a command.
+        let mut game = touching(
+            "object shell { name = \"a shell\"; words = \"shell\"; location = ego; \
+             on drop { crab.show(0, 140); default(); } }\n\
+             unmanaged object gull { view = c; }\n\
+             room r { on touch(gull) { print(\"gull\"); } on touch(crab) { print(\"crab\"); }\n\
+             on key(F2) { gull.show(0, 140); } }",
+            &[&[&[7]], &[&[16]]],
+        );
+        for _ in 0..3 {
+            game.cycle();
+        }
+        assert_eq!(game.printed(), [""; 0]);
+        press(&mut game, F2_KEY);
+        game.cycle();
+        assert_eq!(game.printed(), ["gull"]);
+        game.type_line("drop shell");
+        game.cycle();
+        assert_eq!(game.printed(), ["Dropped.", "crab"]);
+    }
+
+    #[test]
+    fn a_touch_during_and_after_a_hold() {
+        let rooms = "room r { on enter { crab.show(0, 20); }\n\
+             on key(F2) { with ego.suspend_control { ego.walk(east, 3); } }\n\
+             on walk_end(ego) { print(\"end\"); }\n\
+             on touch(crab) { if ego.has_control() { print(\"free\"); \
+             with ego.suspend_control { ego.walk(west, 3); } } else { print(\"held\"); } } }";
+        let held = |touch_after: usize| {
+            let mut game = touching(rooms, &[&[&[7]], &[&[16]]]);
+            press(&mut game, F2_KEY);
+            assert!(!game.control);
+            let mut told = Vec::new();
+            for cycle in 0..20 {
+                if cycle == touch_after {
+                    let ego = game.objects[0];
+                    (game.objects[1].x, game.objects[1].y) = (ego.x, ego.y);
+                }
+                game.cycle();
+                told.extend(game.printed());
+                if told.len() == 2 {
+                    break;
+                }
+            }
+            (told, game.control)
+        };
+        let (told, _) = held(0);
+        assert_eq!(told, ["held", "end"]);
+        // In the moment in which the walk ends, `ego` has control again, and
+        // the touch takes it away.
+        let (told, control) = held(2);
+        assert_eq!(told, ["end", "free"]);
+        assert!(!control);
+    }
+
+    #[test]
+    fn only_rooms_that_need_it_look_for_contact() {
+        let logics = |handler: &str, other: &str| {
+            let text = format!(
+                "object ego {{ location = r; view = v; x = 0; y = 140; }}\n\
+                 view v {{ file = \"v.agv\"; }} unmanaged object crab {{ view = v; }}\n\
+                 area a {{ {handler} room r {{ on enter {{ crab.show(9, 9); }} {other} }} \
+                 room s {{ on key(F2) {{ quit(); }} }} }}"
+            );
+            compile(&text, &[("v.agv", DOT.to_vec())]).unwrap().logics
+        };
+        let without = logics("", "");
+        let with = logics("on touch(crab) { quit(); }", "");
+        assert_eq!(with[0], without[0]);
+        assert_ne!(with[1], without[1]);
+        // The crab is never shown in `s`.
+        assert_eq!(with[2], without[2]);
+        // A handler that does nothing.
+        assert_eq!(logics("on touch(crab) {}", ""), without);
+        assert_eq!(
+            logics("", "on touch(crab) { if false { quit(); } }"),
+            without
+        );
+    }
+
+    #[test]
+    fn fifteen_objects_can_walk_and_touch() {
+        let mut objects = String::new();
+        let (mut start, mut handlers) = (String::new(), String::new());
+        for n in 1..15 {
+            objects += &format!("unmanaged object crab{n} {{ view = c; }}\n");
+            start += &format!("crab{n}.show(0, 140); crab{n}.walk_to(20, 140);");
+            handlers += &format!("on touch(crab{n}) {{ print(\"{n}\"); }}\n");
+        }
+        let mut game = touching(
+            &format!("{objects} room r {{ on enter {{ {start} }} {handlers} }}"),
+            &[&[&[7]], &[&[16]]],
+        );
+        let wanted: Vec<String> = (1..15).map(|n| n.to_string()).collect();
+        assert_eq!(game.printed(), wanted);
+    }
+
+    #[test]
+    fn contact_needs_free_variables() {
+        let compiled = |count: usize| {
+            let vars: String = (0..count).map(|i| format!("var $v{i} = 1;")).collect();
+            let text = format!(
+                "object ego {{ location = r; view = v; x = 0; y = 140; }}\n\
+                 view v {{ file = \"v.agv\"; }} unmanaged object crab {{ view = v; }} {vars}\n\
+                 room r {{ on enter {{ crab.show(9, 9); }} on touch(crab) {{ quit(); }} }}"
+            );
+            compile(&text, &[("v.agv", DOT.to_vec())])
+        };
+        // One for the crab, and six for a moment.
+        assert!(compiled(218 - 7).is_ok());
+        let errors = compiled(218 - 6).unwrap_err();
+        let messages: Vec<_> = errors.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            ["not enough AGI variables for `on touch` in this room"]
+        );
+    }
+
+    #[test]
+    fn on_touch_cannot_change_the_picture() {
+        let text = "object ego { location = r; view = v; x = 0; y = 140; }\n\
+             picture p { file = \"p.agp\"; }\n\
+             view v { file = \"v.agv\"; } unmanaged object crab { view = v; }\n\
+             room r { on touch(crab) { picture = p; } }";
+        let files = [("p.agp", vec![0xFF]), ("v.agv", DOT.to_vec())];
+        let errors = compile(text, &files).unwrap_err();
+        let messages: Vec<_> = errors.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(messages, ["`on touch` cannot change the picture on AGI"]);
+        assert!(
+            errors[0].notes[0]
+                .message
+                .contains("`ego` can touch an object any number")
+        );
     }
 }

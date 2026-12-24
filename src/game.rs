@@ -192,6 +192,8 @@ pub struct Area {
     /// Its `on walk_end(OBJECT)` handlers for unmanaged objects, in the same
     /// order: each object, an index into [`Game::objects`], and the body.
     pub on_object_walk_end: Vec<(usize, Vec<Stmt>)>,
+    /// Its `on touch(OBJECT)` handlers, likewise. They all run.
+    pub on_touch: Vec<(usize, Vec<Stmt>)>,
     /// The bindings declared in the area's handlers and their blocks, in
     /// declaration order.
     pub locals: Vec<Local>,
@@ -228,6 +230,8 @@ pub struct Room {
     pub on_play_end: Vec<Vec<Stmt>>,
     /// As [`Area::on_object_walk_end`].
     pub on_object_walk_end: Vec<(usize, Vec<Stmt>)>,
+    /// As [`Area::on_touch`].
+    pub on_touch: Vec<(usize, Vec<Stmt>)>,
     /// The bindings declared in the room's handlers and their blocks, in
     /// declaration order. Each is initialized by a [`Stmt::Declare`].
     pub locals: Vec<Local>,
@@ -235,14 +239,15 @@ pub struct Room {
 
 impl Area {
     /// The bodies of the handlers that can run any number of times while
-    /// the player stays in a room: those of keys and of the ends of walks
-    /// and plays.
+    /// the player stays in a room: those of keys, of the ends of walks and
+    /// plays, and of contact.
     pub fn repeated(&self) -> impl Iterator<Item = &[Stmt]> {
         repeated(
             &self.on_key,
             &self.on_walk_end,
             &self.on_play_end,
             &self.on_object_walk_end,
+            &self.on_touch,
         )
     }
 }
@@ -255,6 +260,7 @@ impl Room {
             &self.on_walk_end,
             &self.on_play_end,
             &self.on_object_walk_end,
+            &self.on_touch,
         )
     }
 }
@@ -264,12 +270,18 @@ fn repeated<'a>(
     on_walk_end: &'a [Vec<Stmt>],
     on_play_end: &'a [Vec<Stmt>],
     on_object_walk_end: &'a [(usize, Vec<Stmt>)],
+    on_touch: &'a [(usize, Vec<Stmt>)],
 ) -> impl Iterator<Item = &'a [Stmt]> {
     on_key
         .iter()
         .map(|handler| handler.body.as_slice())
         .chain(on_walk_end.iter().chain(on_play_end).map(Vec::as_slice))
-        .chain(on_object_walk_end.iter().map(|(_, body)| body.as_slice()))
+        .chain(
+            on_object_walk_end
+                .iter()
+                .chain(on_touch)
+                .map(|(_, body)| body.as_slice()),
+        )
 }
 
 /// A `var` or `let` binding declared in a handler or a block. It lives
