@@ -1,0 +1,334 @@
+// Walks of objects other than `ego`, for check.py, which draws the art and
+// plays this.
+//
+// F1 starts the next of sixteen walks, and F10 skips six. The ends' handlers
+// print nothing, so that nothing holds the game up. F2 reports: s, the walk; n,
+// how many have ended; b, whether the last was blocked; f, the way its object
+// faces, and where that is; and the last three handlers to run. F3 moves the
+// crab on its way, and F4 stops it. F8 goes to a track where objects patrol.
+
+object ego {
+    location = lab;
+    view = v1;
+    x = 120;
+    y = 100;
+}
+picture sand {
+    file = "sand.agp";
+}
+view v1 {
+    file = "v1.agv";
+}
+view v2 {
+    file = "v2.agv";
+}
+view v3 {
+    file = "v3.agv";
+}
+view v4 {
+    file = "v4.agv";
+}
+view v6 {
+    file = "v6.agv";
+}
+// Its cels are 5, 12 and 8 pixels wide.
+view wide_view {
+    file = "wide.agv";
+}
+
+unmanaged object wide {
+    view = wide_view;
+}
+unmanaged object crab {
+    view = v6;
+}
+unmanaged object ghost {
+    view = v1;
+}
+unmanaged object one {
+    view = v1;
+}
+unmanaged object two {
+    view = v2;
+}
+unmanaged object three {
+    view = v3;
+}
+unmanaged object four {
+    view = v4;
+}
+
+var $s = 0;
+var $n = 0;
+var $b = 0;
+var $f = 0;
+var $x = 0;
+var $y = 0;
+var $i = 0;
+var $j = 0;
+var $k = 0;
+
+area yard {
+    // The area's handlers note the order, and the room's what happened.
+    on walk_end(ego) {
+        $i = $j;
+        $j = $k;
+        $k = 1;
+        if ego.has_control() {
+            $k += 10;
+        }
+    }
+    on walk_end(wide) {
+        $i = $j;
+        $j = $k;
+        $k = 2;
+        if ego.has_control() {
+            $k += 10;
+        }
+    }
+    on walk_end(crab) {
+        $i = $j;
+        $j = $k;
+        $k = 3;
+        if ego.has_control() {
+            $k += 10;
+        }
+    }
+
+    room lab {
+        picture = sand;
+
+        on key(F1) {
+            $s += 1;
+            if $s == 1 {
+                crab.show(20, 60);
+                crab.walk_to(60, 60, 2);
+            } else if $s == 2 {
+                crab.walk_to(45, 90, 2);
+            } else if $s == 3 {
+                crab.walk_to(0, 90, 3);
+            } else if $s == 4 {
+                crab.walk_to(1, 20, 2);
+            } else if $s == 5 {
+                crab.walk_to(150, 110, 5);
+            } else if $s == 6 {
+                crab.walk_to(147, 110, 3);
+            } else if $s == 7 {
+                crab.show(60, 140);
+                crab.walk_to(130, 140, 2);
+            } else if $s == 8 {
+                // It faces right, from the last walk.
+                crab.show(101, 140);
+                crab.walk_to(60, 140, 2);
+            } else if $s == 9 {
+                wide.show(70, 150);
+                wide.walk_to(130, 150, 2);
+            } else if $s == 10 {
+                ghost.walk_to(1, 9, 10);
+            } else if $s == 11 {
+                crab.show(20, 60);
+                crab.walk_to(80, 60, 2);
+            } else if $s == 12 {
+                crab.show(20, 60);
+                crab.walk_to(140, 60);
+            } else if $s == 13 {
+                wide.show(20, 50);
+                crab.show(20, 70);
+                with ego.suspend_control {
+                    ego.walk(west, 20);
+                }
+                crab.walk_to(40, 70);
+                wide.walk_to(40, 50);
+            } else if $s == 14 {
+                wide.show(20, 50);
+                crab.show(20, 70);
+                with ego.suspend_control {
+                    ego.walk(east, 40);
+                }
+                crab.walk_to(40, 70);
+                wide.walk_to(40, 50);
+            } else if $s == 15 {
+                wide.show(20, 50);
+                crab.show(20, 70);
+                with ego.suspend_control {
+                    ego.walk(west, 10);
+                }
+                crab.walk_to(40, 70);
+                wide.walk_to(40, 50);
+            } else if $s == 16 {
+                wide.show(100, 50);
+                wide.walk_to(148, 50, 3);
+            }
+        }
+        on key(F10) {
+            $s += 6;
+        }
+        on walk_end(crab) {
+            $n += 1;
+            $b = 0;
+            if crab.walk_blocked() {
+                $b = 1;
+            }
+            if crab.is_facing(north) {
+                $f = 1;
+            }
+            if crab.is_facing(east) {
+                $f = 2;
+            }
+            if crab.is_facing(south) {
+                $f = 3;
+            }
+            if crab.is_facing(west) {
+                $f = 4;
+            }
+            $x = crab.x();
+            $y = crab.y();
+        }
+        on walk_end(wide) {
+            $n += 1;
+            $b = 0;
+            if wide.walk_blocked() {
+                $b = 1;
+            }
+            if wide.is_facing(north) {
+                $f = 1;
+            }
+            if wide.is_facing(east) {
+                $f = 2;
+            }
+            if wide.is_facing(south) {
+                $f = 3;
+            }
+            if wide.is_facing(west) {
+                $f = 4;
+            }
+            $x = wide.x();
+            $y = wide.y();
+            if $b == 1 {
+                wide.walk_to(20, 150, 2);
+            }
+        }
+        on walk_end(ghost) {
+            $n += 1;
+            $b = 0;
+            if ghost.walk_blocked() {
+                $b = 1;
+            }
+            if ghost.is_facing(north) {
+                $f = 1;
+            }
+            if ghost.is_facing(east) {
+                $f = 2;
+            }
+            if ghost.is_facing(south) {
+                $f = 3;
+            }
+            if ghost.is_facing(west) {
+                $f = 4;
+            }
+            $x = ghost.x();
+            $y = ghost.y();
+        }
+        on key(F3) {
+            crab.show(140, 60);
+        }
+        on key(F4) {
+            crab.stop();
+        }
+        on key(F2) {
+            print("$s n$n b$b f$f at $x $y, $i $j $k");
+        }
+        on key(F6) {
+            ego.move_to(cave);
+        }
+        on key(F8) {
+            ego.move_to(track);
+        }
+    }
+
+    room cave {
+        picture = sand;
+
+        on enter {
+            $x = crab.x();
+            $y = crab.y();
+            if crab.is_facing(east) {
+                print("$x $y, facing right");
+            }
+        }
+        on key(F6) {
+            ego.move_to(lab);
+        }
+    }
+}
+
+room track {
+    picture = sand;
+
+    on enter {
+        one.show(20, 30);
+        one.walk_to(60, 30, 2);
+        two.show(20, 50);
+        two.walk_to(60, 50, 2);
+        three.show(20, 70);
+        three.walk_to(60, 70, 2);
+        four.show(20, 90);
+        four.walk_to(60, 90, 2);
+        crab.show(20, 110);
+        crab.walk_to(60, 110, 2);
+    }
+    on walk_end(one) {
+        if one.is_facing(east) {
+            one.walk_to(20, 30, 2);
+        } else if one.is_facing(west) {
+            one.walk_to(60, 30, 2);
+        }
+    }
+    on walk_end(two) {
+        if two.is_facing(east) {
+            two.walk_to(20, 50, 2);
+        } else if two.is_facing(west) {
+            two.walk_to(60, 50, 2);
+        }
+    }
+    on walk_end(three) {
+        if three.is_facing(east) {
+            three.walk_to(20, 70, 2);
+        } else if three.is_facing(west) {
+            three.walk_to(60, 70, 2);
+        }
+    }
+    on walk_end(four) {
+        if four.is_facing(east) {
+            four.walk_to(20, 90, 2);
+        } else if four.is_facing(west) {
+            four.walk_to(60, 90, 2);
+        }
+    }
+    on walk_end(crab) {
+        if crab.is_facing(east) {
+            crab.walk_to(20, 110, 2);
+        } else if crab.is_facing(west) {
+            crab.walk_to(60, 110, 2);
+        }
+    }
+    on key(F3) {
+        one.show(20, 20);
+        one.walk_to(20, 100);
+        two.show(45, 20);
+        two.walk_to(45, 100);
+        three.show(70, 20);
+        three.walk_to(70, 100);
+        four.show(95, 20);
+        four.walk_to(95, 100);
+        crab.show(120, 20);
+        crab.walk_to(120, 100);
+    }
+    on key(F4) {
+        one.walk_to(20, 20);
+        two.walk_to(45, 20);
+        three.walk_to(70, 20);
+        four.walk_to(95, 20);
+        crab.walk_to(120, 20);
+    }
+}

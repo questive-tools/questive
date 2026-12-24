@@ -74,13 +74,22 @@ python3 reactions/check.py INTERPRETERDIR save restart typed leave
 
 `RELAUNCH` in a script stops the interpreter and starts it again, with the same saved games.
 
+## Patrols
+
+[`patrols/patrols.qv`](patrols/patrols.qv) checks walks of other objects (see [the AGI backend](../../agi-backend.md#patrols)). F1 starts the next of sixteen walks, and F2 reports how the last ended. [`patrols/check.py`](patrols/check.py) says what each report must be, and writes its sheets to `target/patrols`:
+
+```sh
+python3 patrols/check.py INTERPRETERDIR            # all seven scripts
+python3 patrols/check.py INTERPRETERDIR ends save  # some of them
+```
+
 ## The squall
 
 [`squall/check.py`](squall/check.py) plays [the example](../../examples/the-squall/README.md) in the same way, and writes its sheets to `target/squall`: `stand` for a gust while standing, facing each way; `walk` for one while walking, for F4 pressed again and an arrow key held, and against the rock; and `cove` for the cove's edge and messages. A picture taken in the middle of a fall can show a different cel on each interpreter, as the keys are timed by the clock.
 
 ## Cost
 
-[`measure.py`](measure.py) measures the size, memory and speed of a game with and without scripted reactions, on a stock interpreter only, in about 45 seconds:
+[`measure.py`](measure.py) measures the size, memory and speed of a game with and without scripted reactions and patrols, on a stock interpreter only, in about 45 seconds:
 
 ```sh
 python3 measure.py INTERPRETERDIR
@@ -88,4 +97,4 @@ python3 measure.py INTERPRETERDIR
 
 It prints the sizes, and `target/measure` gets a sheet for each game with the other numbers.
 
-**On physical hardware,** such as phaistos, copy the interpreter's files into `target/measure/NAME/game` for each of the four games and start it there with `SIERRA`. Wait 30 seconds or more, press F2 and note the numbers, then press Enter. The count stops at 30 seconds, so it does not matter how long you wait. The memory report appears by itself 40 seconds after the start, or once the first message is dismissed. The squall itself, compiled with `qvc`, shows whether a fall looks right at that machine's speed.
+**On physical hardware,** such as phaistos, copy the interpreter's files into `target/measure/NAME/game` for each of the six games and start it there with `SIERRA`. Wait 30 seconds or more, press F2 and note the numbers, then press Enter. The count stops at 30 seconds, so it does not matter how long you wait. The memory report appears by itself 40 seconds after the start, or once the first message is dismissed. The squall itself, compiled with `qvc`, shows whether a fall looks right at that machine's speed.

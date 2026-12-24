@@ -559,6 +559,62 @@ Another object went on cycling in all of these.
 - A game without scripted reactions pays nothing. Every example and tutorial game without them compiles to the same bytes as before #177.
 - An emulator's cycle count is not a measurement of a real XT. Nothing here has been run on physical hardware.
 
+### Patrols
+
+`OBJECT.walk_to(X, Y, STEP)` (see [the design](DESIGN.md#patrols)) uses `move.obj.v`, which moves the object and tells when it has arrived. Each object that walks has six variables and six flags of its own, taken from those for bindings (see [Bindings](#bindings)): the target `vX` and `vY`, `vSTEP`, the distance `vLEFT`, the least it has been, `vNEAREST`, and `vBACK`, how often it has been moved back; and `fWALK`, `fARRIVED`, `fENDED`, `fBLOCKED`, `fSTALLED` and `fSHOWN`. It has one more variable, `vFACING`, if the game asks for its facing. A statement generates:
+
+```text
+assignn(vX, 120); assignn(vY, 140); assignn(vSTEP, 2);
+reset(fARRIVED); reset(fENDED); reset(fBLOCKED);
+set(fWALK);
+assignn(vLEFT, 255); assignn(vNEAREST, 255); assignn(vBACK, 0);
+reset(fSTALLED);
+if (isset(fSHOWN)) {
+    move.obj.v(oN, vX, vY, vSTEP, fARRIVED);
+    get.dir(oN, v201);             // only if the game asks for its facing,
+    ...                            // or its view has five or more loops
+}
+if (!isset(fSHOWN)) {              // found blocked in the next cycle
+    assignn(vBACK, 8);
+    assignn(vNEAREST, 0);
+}
+```
+
+- `get.dir` gives the way of the first step at once, even if a control line then prevents it, and 0 if there is nowhere to go. For each of the four ways, `vFACING` is set, and `set.loop` turns a view of five or more loops, which not every interpreter does.
+- `show` sets `fSHOWN` after its `draw`. If `fWALK` is set and `vBACK` is less than 8, it also forgets how near the object has come and runs `move.obj.v` again.
+- `stop` resets `fENDED`, and if `fWALK` is set, resets it and runs `stop.motion`.
+
+In each cycle, before the room's logic and after `ego`'s [scripted walks](#scripted-walks), logic 0 does this for each object whose `fWALK` is set:
+
+1. If `fARRIVED` is set, the walk has ended.
+2. Otherwise it works out the greater of the distances to the target along x and along y. If that is the same as `vLEFT`, it sets `vBACK` to 8 if `fSTALLED` is set, and sets `fSTALLED`. If it is greater, it adds 1 to `vBACK`. If it is less than `vNEAREST`, `vBACK` is 0 again. If `vBACK` is then 8 or more, the walk is blocked: it sets `fBLOCKED` and runs `stop.motion`.
+3. If the walk has ended, it sets `fENDED` and resets `fWALK`. If not, it reads `get.dir` again.
+
+In the first cycle in a room, it first resets `fWALK`, `fENDED` and `fSHOWN` of every object that walks, and sets `vFACING` to 3, right. The room's set-up runs `set.loop(oN, 0)` for each, before `set.cel`. If the game asks for an object's `x()` or `y()`, it also runs `position(oN, 0, 0)`, even if the object never walks.
+
+The room's logic runs the `on walk_end` handlers of objects in declaration order, after both of `ego`'s events and the end of a hold, and before the shortcuts. Every handler of an object after its first tests `fENDED` again.
+
+**Checked** on interpreter 2.936 in DOSBox-X and on ScummVM 2026.1.0, with [a test game](research/agi-scripted-motion/README.md#patrols). Every report was the expected one on both:
+
+- walks with steps of 1, 2, 3 and 5, some with targets that are not a multiple of the step away, along both axes at once, to the left and right edges, above the horizon, and to where the object already was;
+- walks that a block line stopped on the way, and at the start with the object facing the other way; one with cels 5, 12 and 8 pixels wide, which the line moved about until it was found blocked, and which then walked back; and one with those cels to the right edge;
+- an object that is not shown, with a target less than a step away, one shown elsewhere on its way, and one stopped;
+- walks of two objects that end before, with and after a held walk of `ego`: the handlers ran in the order above, and only those after the hold had control;
+- views of one, two, three, four and six loops, going right, left, down and up;
+- leaving the room on the way and coming back, a walk saved and restored in a new session of the interpreter, and a restart.
+
+`cargo test` checks these and more in its model of the interpreter, such as fifteen objects walking at once.
+
+**Cost.** [`measure.py`](research/agi-scripted-motion/measure.py) also measures the first game of [Scripted reactions together](#scripted-reactions-together) with one of its three other objects walking to and fro, in the same way. Each was run once:
+
+| Game | Logic 0 | Room's logic | Memory in use | Cycles in 20 seconds | Per second | Slower by |
+|---|---|---|---|---|---|---|
+| No patrol | 239 bytes | 136 bytes | 4,962 bytes | 470 | 23.5 | |
+| One, in a view of one loop | 461 | 536 | 5,584 | 410 | 20.5 | 12.8% |
+| One, in a view of six loops | 473 | 584 | 5,919 | 404 | 20.2 | 14.0% |
+
+Both ask for the object's facing. That is about 6 to 7 milliseconds more in each cycle, of the 100 a cycle takes at normal speed. A game without `walk_to`, or anything else about walks of objects, compiles to the same bytes as before #197. Nothing here has been run on physical hardware.
+
 ## Objects
 
 An unmanaged object (see [Decorative animated objects](DESIGN.md#decorative-animated-objects)) is an animated object of its own, and so is a managed object with a `view` (see [Placed objects](#placed-objects)). They are numbered together from 1, after `ego`, in the order of their first declarations. The generated `OBJECT` file gives the interpreter 16 animated objects, so a 16th such object is an error. A managed object without a view takes no number, and a game without managed views numbers its unmanaged objects as before M8. Each view used by `ego` or another object is numbered from 0 in declaration order.
