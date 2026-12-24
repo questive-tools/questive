@@ -85,7 +85,7 @@ python3 patrols/check.py INTERPRETERDIR ends save  # some of them
 
 ## The squall
 
-[`squall/check.py`](squall/check.py) plays [the example](../../examples/the-squall/README.md) in the same way, and writes its sheets to `target/squall`: `stand` for a gust while standing, facing each way; `walk` for one while walking, for F4 pressed again and an arrow key held, and against the rock; and `cove` for the cove's edge and messages. A picture taken in the middle of a fall can show a different cel on each interpreter, as the keys are timed by the clock.
+[`squall/check.py`](squall/check.py) plays [the example](../../examples/the-squall/README.md) in the same way, and writes its sheets to `target/squall`: `stand` for a gust while standing, facing each way; `walk` for one while walking, for F4 pressed again and an arrow key held, and against the rock; `cove` for the cove's edge and messages; `gull` for the gull's patrol, during a gust and in both rooms; and `save` for a game saved while it flies. A picture taken in the middle of a fall can show a different cel on each interpreter, as the keys are timed by the clock.
 
 ## Cost
 
