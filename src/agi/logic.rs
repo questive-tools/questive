@@ -127,6 +127,15 @@ pub enum Instr {
     /// `end.of.loop(oN, fM)`: shows object N's cels from the current one to
     /// its loop's last, then sets flag M and stops them.
     EndOfLoop(u8, u8),
+    /// `move.obj.v(oN, vX, vY, vS, fD)`: moves object N, S pixels at a time,
+    /// until it is less than that from column X and row Y on both axes, then
+    /// sets flag D, which is reset first. That can be at once.
+    MoveObjV(u8, u8, u8, u8, u8),
+    /// `stop.motion(oN)`: stops object N, and what `move.obj` does.
+    StopMotion(u8),
+    /// `get.dir(oN, vM)`: object N's direction, into a variable: 0 if it is
+    /// not moving, then clockwise from 1, up.
+    GetDir(u8, u8),
     /// `set.loop.v(oN, vM)`: gives object N the loop whose number is in
     /// variable M.
     SetLoopV(u8, u8),
@@ -261,6 +270,11 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
             Instr::CycleTime(object, var) => out.extend([0x4C, *object, *var]),
             Instr::NormalCycle(object) => out.extend([0x48, *object]),
             Instr::EndOfLoop(object, flag) => out.extend([0x49, *object, *flag]),
+            Instr::MoveObjV(object, x, y, step, done) => {
+                out.extend([0x52, *object, *x, *y, *step, *done]);
+            }
+            Instr::StopMotion(object) => out.extend([0x4D, *object]),
+            Instr::GetDir(object, var) => out.extend([0x57, *object, *var]),
             Instr::SetLoopV(object, var) => out.extend([0x2C, *object, *var]),
             Instr::FixLoop(object) => out.extend([0x2D, *object]),
             Instr::ReleaseLoop(object) => out.extend([0x2E, *object]),
