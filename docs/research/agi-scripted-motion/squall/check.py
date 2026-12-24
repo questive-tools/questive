@@ -23,6 +23,12 @@ SCRIPTS = {
     # Into the cove, blown against the edge it was entered by, three times.
     "cove": "Return .5 Down .9 Down .2 Right 8.6 Right .3 shot F4 1.3 shot F4 1.3 shot "
             "F4 1.3 shot Return .3 shot Return 1 shot Return .5 F4 1.3 shot Return 1 shot",
+    # The gull turns at each end, also during a gust. It starts again from the
+    # left in the cove, and on the beach. Messages stop it and everything else.
+    "gull": "Return 1 shot 2 shot 2 shot 2 shot F4 .3 shot .3 shot 1 shot 3 shot 3 shot "
+            "Down .9 Down .2 Right 8.6 Right .3 shot 2 shot 3 shot +Left .5 -Left 1.5 shot",
+    # Saved while it flies, and restored by a new process.
+    "save": "Return 1 SAVE 2 shot RELAUNCH Return .3 shot RESTORE 1 shot 6 shot",
 }
 
 

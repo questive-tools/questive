@@ -603,6 +603,8 @@ The room's logic runs the `on walk_end` handlers of objects in declaration order
 - views of one, two, three, four and six loops, going right, left, down and up;
 - leaving the room on the way and coming back, a walk saved and restored in a new session of the interpreter, and a restart.
 
+[The squall](examples/the-squall/README.md)'s gull is a runnable example. On both interpreters it turned at each end of its patrol, flew on while a gust had `ego`, started again in each room, and went on after a game saved during its flight was restored.
+
 `cargo test` checks these and more in its model of the interpreter, such as fifteen objects walking at once.
 
 **Cost.** [`measure.py`](research/agi-scripted-motion/measure.py) also measures the first game of [Scripted reactions together](#scripted-reactions-together) with one of its three other objects walking to and fro, in the same way. Each was run once:

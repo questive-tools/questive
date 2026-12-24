@@ -3,11 +3,11 @@
 
 The frames are original drawings made for Questive and are MIT licensed,
 like the rest of the repository. Loops 0 to 3 are the stowaway's sailor,
-from that example's script. Loops 4 and 5, a gust blowing him over, are
-drawn here in the same way.
+from that example's script. Loops 4 and 5, a gust blowing him over, and the
+gull, are drawn here in the same way.
 
-    python3 frames.py               # writes sailor/ next to this file
-    python3 frames.py --out DIR     # writes it in DIR instead
+    python3 frames.py               # writes sailor/ and gull/ next to this file
+    python3 frames.py --out DIR     # writes them in DIR instead
 
 A frame that is already there with different contents is never replaced:
 the script stops, changing nothing.
@@ -85,18 +85,55 @@ BLOWN = [
 SAILOR = stowaway.SAILOR + [BLOWN, [[row[::-1] for row in cel] for cel in BLOWN]]
 
 
+# A gull seen from the side, flying right, and its mirror image, flying left.
+# It beats its wings up, level, down and level. Every cel is the same size, so
+# that nothing the gull meets can push it about.
+FLYING = [
+    [
+        "..kw......",
+        "..lww.....",
+        "...www.ww.",
+        "w.wwwwwwky",
+        ".wwwwwww..",
+        "..........",
+    ],
+    [
+        "..........",
+        "..........",
+        "kll....ww.",
+        "wwllwwwwky",
+        ".wwwwwww..",
+        "..........",
+    ],
+    [
+        "..........",
+        "..........",
+        ".......ww.",
+        "w.wwwwwwky",
+        ".wwllwww..",
+        "..kll.....",
+    ],
+]
+FLYING.append(FLYING[1])
+GULL = [FLYING, [[row[::-1] for row in cel] for cel in FLYING]]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--out", type=Path, default=HERE)
-    out = parser.parse_args().out / "sailor"
-    files = {out / name: data for name, data in stowaway.keeper.frames(SAILOR).items()}
+    out = parser.parse_args().out
+    files = {
+        out / view / name: data
+        for view, loops in (("sailor", SAILOR), ("gull", GULL))
+        for name, data in stowaway.keeper.frames(loops).items()
+    }
     changed = [p for p, data in files.items() if p.exists() and p.read_bytes() != data]
     if changed:
         for path in changed:
             print(f"{path}: differs from the drawing", file=sys.stderr)
         sys.exit("nothing was written")
-    out.mkdir(parents=True, exist_ok=True)
     for path, data in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
 
 
