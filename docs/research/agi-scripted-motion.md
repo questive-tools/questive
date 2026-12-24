@@ -141,6 +141,58 @@ For [patrols](../DESIGN.md#patrols), the probe has 38 more scenarios in which ob
 
 **Speed.** As in the table above, on interpreter 2.936 in DOSBox-X at `cycles=300`, for 30 seconds: with one of the three other objects walking to and fro, and logic 0 checking it in every cycle, there were 457 cycles, against 491 without, which is 6.9% slower. Two runs of each gave the same counts. The simpler check, for an object that has not moved, gave 471, but does not end every walk.
 
+## Contact
+
+For Stage 3 of #171, the question was how a game can notice that `ego` touches another object. [`contact.py`](agi-scripted-motion/contact.py) compiles small games with `qvc` and puts hand-assembled code into their logics. All of this was run on interpreter 2.936 in DOSBox-X and on ScummVM, except the speed.
+
+**What the interpreter offers.** Objects that do not ignore each other stop each other (see [above](#moving-an-object-to-a-point)), but no variable or flag tells the game so. The tests `posn` and `obj.in.box` compare with places fixed in the logic, not with another object. `distance(oA, oB, vN)` does compare two objects.
+
+**`distance`** gives |x1 − x2| + |y1 − y2|, where y is the bottom row and x the left column plus half the width of the current cel, rounded down. It gives 255 if either object is not drawn, and at most 254 otherwise. ScummVM's source says so (`cmdDistance` in `engines/agi/op_cmd.cpp`), and both interpreters gave the numbers worked out from that:
+
+| From `ego`, 7 wide at (16, 167), to an object | Expected | Both gave |
+|---|---|---|
+| 16 wide at (0, 167), just to the left of it | 19 − 8 | 11 |
+| 16 wide at (23, 167), just to the right of it | 31 − 19 | 12 |
+| 16 wide at (10, 160) | 1 + 7 | 8 |
+| 5 wide at (40, 100) | 23 + 67 | 90 |
+| that was never shown | 255 | 255 |
+| 10 wide at (145, 9) | 131 + 158, over 254 | 254 |
+
+The first two show why it cannot decide whether two objects overlap. Both stand side by side with `ego`, without a gap, and the exact distance is 11.5. The width of the cel being shown matters too, so the result would change as an object is animated.
+
+**Exact overlap.** The code therefore takes a body as the columns from the object's x on, as many as the first cel is wide, and compares x and width of the two. `distance` is only a quick test that they are far apart. Twelve objects stood around `ego`, 7 wide at (70, 120), and the code noted for each whether it ever touched and whether it ever did not:
+
+| Object | Beside `ego` | Overlapping by one pixel |
+|---|---|---|
+| 16 wide, to the right | at x 77: never | at x 76: always |
+| 16 wide, to the left | at x 54: never | at x 55: always |
+| cels 16 and 25 wide in turn | at x 77 and x 54: never | |
+| cels 16 and 9 wide in turn | | at x 76 and x 55: always |
+| 4 rows above and below | | always |
+| 5 rows above and below | never | |
+
+All were as expected, and stayed so while `ego` showed a loop 10 wide.
+
+**On entry.** `on enter` showed an object overlapping `ego` by one pixel and sent it away at once, 4 pixels in each cycle. `ego` came into the room twice. With the check after the entry code, in the same cycle, they touched on both visits. With the check before it, and so first made in the next cycle, they touched on the first visit only. A trace showed that the object had already moved by then on the second visit. On the first, both interpreters moved it a cycle later. Why was not looked into.
+
+**Hit again and again.** In the prototype, an object goes to and fro through `ego`, who stands in its way, and each beginning of a touch knocks `ego` 8 pixels away from it, 2 in each cycle. The two could touch anew as soon as they had been apart for 1 cycle, or only after 10. This is how often `ego` was hit in the object's first pass, on both interpreters:
+
+| The object's step | Apart for 1 cycle | Apart for 10 cycles |
+|---|---|---|
+| 1 | 10, from x 70 to 142 | 1 |
+| 2 | 1 | 1 |
+| 4 | 1 | 1 |
+
+With a step of 1, the knockback is faster than the object. It opens a gap, and the object closes it a few cycles later and hits again, until `ego` is at the edge of the screen. With 10 cycles, `ego` is hit once, and the object passes through it. In both cases, `ego` was hit again when the object came back on its next pass, if it was still in the way.
+
+**Cost.** In [`measure.py`](agi-scripted-motion/measure.py)'s game with one patrol, at about the speed of an XT, in two runs of each, which gave the same numbers:
+
+| Code for contact | Cycles in 20 seconds | Slower by |
+|---|---|---|
+| None | 410 | |
+| 95 bytes, the object always too far away | 397 | 3.2% |
+| 95 bytes, the object always touching | 379 | 7.6% |
+
 ## To verify
 
 - On 2.936 and ScummVM, nothing is left. The implementation was checked for walks with #179, for one-shot loops with #180, and for both together and a restore in a new session with #181 (see [the AGI backend](../agi-backend.md#scripted-reactions-together)). A walk against another object cannot happen in a Questive game, whose objects never block `ego`.
