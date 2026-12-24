@@ -60,6 +60,13 @@ pub fn find(dir: &Path) -> Result<Option<PathBuf>, (PathBuf, io::Error)> {
     Ok(None)
 }
 
+/// The user's home directory, or `None` if the environment does not tell. One
+/// that is not absolute does not count, as it would depend on the current
+/// directory.
+pub fn home_dir() -> Option<PathBuf> {
+    std::env::home_dir().filter(|home| home.is_absolute())
+}
+
 /// Where the user's own `qv.toml` would be, or `None` if the environment does
 /// not tell. It has what belongs to one person or computer, not to a project.
 pub fn user_file() -> Option<PathBuf> {
@@ -69,13 +76,12 @@ pub fn user_file() -> Option<PathBuf> {
         let path = PathBuf::from(std::env::var_os(name)?);
         path.is_absolute().then_some(path)
     };
-    let home = || std::env::home_dir().filter(|home| home.is_absolute());
     let settings = if cfg!(windows) {
         variable("APPDATA")
     } else if cfg!(target_os = "macos") {
-        home().map(|home| home.join("Library/Application Support"))
+        home_dir().map(|home| home.join("Library/Application Support"))
     } else {
-        variable("XDG_CONFIG_HOME").or_else(|| home().map(|home| home.join(".config")))
+        variable("XDG_CONFIG_HOME").or_else(|| home_dir().map(|home| home.join(".config")))
     };
     Some(settings?.join("questive").join(FILE_NAME))
 }
@@ -344,7 +350,15 @@ fn full_path(
     let mut parts = Path::new(text.as_ref()).components();
     if parts.next() == Some(Component::Normal("~".as_ref())) {
         let home = home.ok_or_else(|| Diagnostic::error("your home directory is not known"))?;
-        return Ok(home.join(parts.as_path()));
+        let path = home.join(parts.as_path());
+        // On Windows, what follows can name a drive, which replaces the home
+        // directory, and need not be a full path.
+        if path.is_absolute() && path.starts_with(home) {
+            return Ok(path);
+        }
+        return Err(Diagnostic::error(format!(
+            "`{setting}` is not a full path in your home directory"
+        )));
     }
     let path = PathBuf::from(text.as_ref());
     if path.is_absolute() {
@@ -500,6 +514,35 @@ mod tests {
         let scummvm = settings.paths(RunnerName::Scummvm);
         assert_eq!(scummvm.runner_path, Some(home.join("scummvm")));
         assert_eq!(settings.paths(RunnerName::Agi16), RunnerPaths::default());
+    }
+
+    /// Whatever a path starts with, it must not depend on the current
+    /// directory.
+    #[test]
+    fn paths_in_a_home_directory_are_full() {
+        let text = |path: &str| format!("[run.scummvm]\nrunner_path = '{path}'");
+        let read = |home: Option<&Path>, path: &str| {
+            run_settings("qv.toml", text(path).as_bytes(), Owner::User { home })
+                .map(|settings| settings.paths(RunnerName::Scummvm).runner_path.unwrap())
+                .map_err(|report| report.render())
+        };
+        let message = "`runner_path` is not a full path in your home directory";
+        let relative = read(Some(Path::new("home")), "~/scummvm").unwrap_err();
+        assert!(relative.contains(message), "{relative}");
+        let unknown = read(None, "~/scummvm").unwrap_err();
+        assert!(unknown.contains("home directory is not known"), "{unknown}");
+        let home = std::env::temp_dir();
+        assert_eq!(read(Some(&home), "~//bin/x"), Ok(home.join("bin/x")));
+        if cfg!(windows) {
+            for path in ["~/Z:x", "~/Z:/x", "~\\Z:x"] {
+                let drive = read(Some(&home), path).unwrap_err();
+                assert!(drive.contains(message), "{path}: {drive}");
+            }
+            for path in ["Z:x", "/x"] {
+                let drive = read(Some(&home), path).unwrap_err();
+                assert!(drive.contains("must be a full path"), "{path}: {drive}");
+            }
+        }
     }
 
     #[test]

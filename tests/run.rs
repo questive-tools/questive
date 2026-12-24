@@ -133,9 +133,15 @@ impl Test {
     /// `qvc --run` on the game, with temporary files in this test's
     /// directory.
     fn command(&self, args: &[&str]) -> Command {
+        let mut command = self.qvc(&["--run"]);
+        command.args(args);
+        command
+    }
+
+    /// `qvc` on the game with `args`, using only this test's directories.
+    fn qvc(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_qvc"));
         command
-            .arg("--run")
             .args(args)
             .arg(&self.game)
             .env("MOCK_LOG", self.dir.join("log"))
@@ -336,12 +342,7 @@ fn other_modes_are_rejected() {
         &["--interpreter", "sq2"],
     ] {
         for mode in [&["--check"][..], &["--output", "out"], &[]] {
-            let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
-                .args(mode)
-                .args(option)
-                .arg(&test.game)
-                .output()
-                .unwrap();
+            let out = test.qvc(mode).args(option).output().unwrap();
             assert_eq!(out.status.code(), Some(2), "{mode:?} {option:?}");
             assert!(stderr(&out).contains(option[0]) || mode.is_empty());
         }
@@ -976,11 +977,6 @@ fn settings_with_errors_are_reported() {
     assert!(shown.contains("`windowed` must be"), "{shown}");
     assert!(shown.contains("`runner` must be"), "{shown}");
     assert!(test.log().is_none());
-    // Compiling does not read them.
-    let mut command = Command::new(env!("CARGO_BIN_EXE_qvc"));
-    command.env("XDG_CONFIG_HOME", test.home().join("settings"));
-    let out = command.arg("--check").arg(&test.game).output().unwrap();
-    assert!(out.status.success(), "{}", stderr(&out));
 
     // Where a runner without an interpreter was set.
     test.user_settings("");
@@ -990,6 +986,51 @@ fn settings_with_errors_are_reported() {
     let shown = stderr(&out);
     assert!(shown.contains("the runner `sierra`, set in `"), "{shown}");
     assert!(shown.contains("--interpreter <PATH>"), "{shown}");
+    assert!(test.log().is_none());
+}
+
+/// Compiling reads neither file, whichever has errors.
+#[test]
+fn settings_are_only_for_run() {
+    let test = Test::new("settings unused", HELLO);
+    let output = test.dir.join("output");
+    let output = output.to_str().unwrap();
+    let (valid, invalid) = ("[run]\nwindowed = true", "[run]\nwindowed = 1");
+    for (user, project) in [(invalid, valid), (valid, invalid)] {
+        test.user_settings(user);
+        test.project_settings(project);
+        for mode in [&["--check"][..], &["--force", "--output", output]] {
+            let out = test.qvc(mode).output().unwrap();
+            assert!(out.status.success(), "{mode:?}: {}", stderr(&out));
+            assert!(out.stderr.is_empty(), "{mode:?}: {}", stderr(&out));
+        }
+        // They are where `--run` finds them.
+        let out = test.mocked(&[]).output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(stderr(&out).contains("`windowed` must be"));
+    }
+    assert!(test.log().is_none());
+}
+
+/// On macOS, a home directory that is not absolute has no settings to read.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_relative_home_directory_is_not_used() {
+    let test = Test::new("settings relative", HELLO);
+    test.user_settings("[run.scummvm]\nrunner_path = '~/scummvm'");
+    // What would be found from the current directory.
+    let program = test.home().join("scummvm");
+    std::fs::copy(mock(), program).unwrap();
+    let mut command = test.command(&[]);
+    command.current_dir(&test.dir);
+    let out = command
+        .env("HOME", "home")
+        .env("USERPROFILE", "home")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let shown = stderr(&out);
+    assert!(shown.contains("home directory is not known"), "{shown}");
     assert!(test.log().is_none());
 }
 

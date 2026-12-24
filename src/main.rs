@@ -158,7 +158,7 @@ fn run_options(cli: &Cli, identity: &Path) -> Option<run::Options> {
         Some(path) => path.display().to_string(),
         None => "questive/qv.toml in your settings directory".to_string(),
     };
-    let home = std::env::home_dir();
+    let home = config::home_dir();
     let user = user_file.as_deref().map_or(Ok(None), |path| {
         let owner = Owner::User {
             home: home.as_deref(),
