@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Measures what scripted reactions cost, on a stock interpreter in DOSBox-X.
+"""Measures what scripted reactions and patrols cost, on a stock interpreter in DOSBox-X.
 
     python3 measure.py INTERPRETERDIR
 
-Compiles one small game four times with target/debug/qvc, and prints the size
-of its logics. Then it plays all four off screen at once, at about the speed of
+Compiles one small game six times with target/debug/qvc, and prints the size
+of its logics. Then it plays all six off screen at once, at about the speed of
 an XT, and writes target/measure/NAME-dosbox.png for each: how many cycles ran
 in 20 seconds, as 256 times the first number plus the second, and then the
 interpreter's report of its memory. The games are:
@@ -13,13 +13,15 @@ interpreter's report of its memory. The games are:
     idle       the same, with a reaction on F4 that is never used
     walk       scripted walks all the time, instead of the player's
     both       the same, with a loop played over and over
+    patrol     `plain`, with the crab walking to and fro
+    turned     the same, with a crab of six loops, which logic 0 turns
 
 The language cannot count cycles, so code that counts is put in front of the
 compiled logic 0. It counts once, from second 10 to second 29, and then keeps
 the result. It also removes the delay between cycles, and in the first two
-walks `ego` by setting its direction, as the arrow keys do. The other two make
-the same tests of a variable that never passes them, so that the code in front
-costs every game the same.
+walks `ego` by setting its direction, as the arrow keys do, and in the two with
+patrols. The other two make the same tests of a variable that never passes
+them, so that the code in front costs every game the same.
 """
 import os
 import subprocess
@@ -45,11 +47,17 @@ WALKS = """
     }"""
 PLAYS = """
     on play_end(ego) { ego.play(4, 2); }"""
+PATROL = """
+    on walk_end(crab) {
+        if crab.is_facing(west) { crab.walk_to(100, 140); } else { crab.walk_to(20, 140); }
+    }"""
 GAMES = {
     "plain": ("", ""),
     "idle": ("", GUST),
     "walk": ("ego.walk(east, 120);", GUST + WALKS),
     "both": ("ego.play(4, 2); ego.walk(east, 120);", GUST + WALKS + PLAYS),
+    "patrol": ("crab.walk_to(20, 140);", PATROL),
+    "turned": ("crab.walk_to(20, 140);", PATROL),
 }
 SOURCE = """
 object ego { location = beach; view = six; x = 20; y = 100; }
@@ -57,7 +65,8 @@ view six { file = "six.agv"; walk_from = 1; }
 view gull_view { file = "gull.agv"; }
 unmanaged object gull { view = gull_view; }
 unmanaged object tern { view = gull_view; }
-unmanaged object crab { view = gull_view; }
+unmanaged object crab { view = crab_view; }
+view crab_view { file = "crab.agv"; }
 picture sand { file = "sand.agp"; }
 var $high = 101;
 var $low = 102;
@@ -140,6 +149,8 @@ def main():
         os.makedirs(out, exist_ok=True)
         view(out, "six.agv", [[(8, 14, c)] + [(8, 10, c)] * 3 for c in range(1, 7)])
         view(out, "gull.agv", [[(6, 4, c) for c in (9, 10, 12, 14)]])
+        view(out, "crab.agv", [[(6, 4, c) for c in (9, 10, 12, 14)]]
+             * (6 if name == "turned" else 1))
         with open(f"{out}/sand.agp", "wb") as file:
             file.write(b"\xff")
         with open(f"{out}/game.qv", "w") as file:
@@ -148,7 +159,7 @@ def main():
                         "-o", f"{out}/game"], check=True)
         print(name, *(f"logic {n}: {len(data)}" for n in range(256)
                       if (data := logic(f"{out}/game", n))))
-        count(f"{out}/game", name in ("plain", "idle"))
+        count(f"{out}/game", name not in ("walk", "both"))
     runs = [subprocess.Popen([sys.executable, __file__, "--play", name, sys.argv[1]])
             for name in GAMES]
     sys.exit(1 if any([run.wait() for run in runs]) else 0)

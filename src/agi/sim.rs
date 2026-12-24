@@ -91,6 +91,25 @@ pub struct Object {
     /// and how many of them are left before the next advance.
     pub extra_time: u8,
     pub clock: u8,
+    /// The direction it is moving in, for objects other than `ego`, whose
+    /// is `v6`.
+    pub dir: u8,
+    /// What `move.obj` is doing with it.
+    pub going: Option<Going>,
+    /// Whether something keeps it from moving, for objects other than `ego`
+    /// (see [`Machine::blocked`]).
+    pub barred: bool,
+}
+
+/// A `move.obj` under way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Going {
+    x: u8,
+    y: u8,
+    /// The step to go back to at the end.
+    extra_step: u8,
+    /// The flag set at the end.
+    done: u8,
 }
 
 impl Object {
@@ -317,6 +336,68 @@ impl Machine {
         }
     }
 
+    /// Turns `object` toward where `move.obj` is taking it, or ends that if
+    /// it is less than a step away on both axes (`MoveTo` and `MoveDir` in
+    /// Sierra's `MOTION.C`).
+    fn move_to(&mut self, object: usize) {
+        let it = &mut self.objects[object];
+        let Some(going) = it.going else { return };
+        let step = 1 + i16::from(it.extra_step);
+        let way = |from: u8, to: u8| match i16::from(to) - i16::from(from) {
+            left if left <= -step => 0,
+            left if left >= step => 2,
+            _ => 1,
+        };
+        it.dir = [[8, 1, 2], [7, 0, 3], [6, 5, 4]][way(it.y, going.y)][way(it.x, going.x)];
+        if it.dir == 0 {
+            it.extra_step = going.extra_step;
+            it.going = None;
+            self.flags[usize::from(going.done)] = true;
+        }
+    }
+
+    /// Turns and moves the objects other than `ego` at the end of a cycle, as
+    /// [`Machine::animate`] does. Their cels are not modelled.
+    fn animate_others(&mut self) {
+        for object in &mut self.objects[1..] {
+            if !object.drawn || object.dir == 0 {
+                continue;
+            }
+            let loops = object
+                .view
+                .and_then(|view| self.views.get(usize::from(view)));
+            if let Some(loops) = loops {
+                let lp = match (loops.len(), object.dir) {
+                    (2 | 3, 1 | 5) | (0 | 1, _) => object.lp,
+                    (5.., _) if !self.turns_all => object.lp,
+                    (_, 2..=4) => 0,
+                    (_, 6..) => 1,
+                    (_, 5) => 2,
+                    _ => 3,
+                };
+                object.show(loops, lp);
+            }
+            if object.barred {
+                continue;
+            }
+            let step = 1 + object.extra_step;
+            match object.dir {
+                2..=4 => object.x += step,
+                6..=8 => object.x -= step,
+                _ => {}
+            }
+            match object.dir {
+                1 | 2 | 8 => object.y -= step,
+                4..=6 => object.y += step,
+                _ => {}
+            }
+            assert!(
+                object.x < 160 && object.y < 168,
+                "an object left the screen"
+            );
+        }
+    }
+
     /// Runs cycles until the game is waiting for the player in a room: the
     /// cycle after entering it, which runs its `on enter`.
     pub fn settle(&mut self) {
@@ -374,6 +455,11 @@ impl Machine {
         if let Some(line) = line {
             self.parse(line);
         }
+        for object in 1..OBJECTS {
+            if self.objects[object].drawn {
+                self.move_to(object);
+            }
+        }
         let stop = self.run(0);
         self.controllers = [false; 256];
         match stop {
@@ -385,6 +471,7 @@ impl Machine {
             None => {
                 self.flags[NEW_ROOM] = false;
                 self.animate();
+                self.animate_others();
                 false
             }
         }
@@ -720,12 +807,37 @@ impl Machine {
                         (object.animated, object.cycling) = (true, true);
                         object.fixed = false;
                         (object.playing, object.waiting) = (None, false);
+                        (object.dir, object.going) = (0, None);
                     }
                     2
                 }
                 0x46 | 0x47 => {
                     self.object(arg(0)).cycling = op == 0x47;
                     2
+                }
+                0x4D => {
+                    let object = self.object(arg(0));
+                    (object.dir, object.going) = (0, None);
+                    2
+                }
+                0x52 => {
+                    let [x, y, step] = [1, 2, 3].map(|n| self.vars[var(n)]);
+                    let object = self.object(arg(0));
+                    assert!(object.animated, "moving an object before setting it up");
+                    object.going = Some(Going {
+                        x,
+                        y,
+                        extra_step: object.extra_step,
+                        done: arg(4),
+                    });
+                    object.extra_step = step.checked_sub(1).expect("a step");
+                    self.flags[var(4)] = false;
+                    self.move_to(var(0));
+                    6
+                }
+                0x57 => {
+                    self.vars[var(1)] = self.object(arg(0)).dir;
+                    3
                 }
                 0x3D | 0x43 => 2,
                 0x2D | 0x2E => {

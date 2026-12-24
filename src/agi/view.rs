@@ -94,6 +94,8 @@ pub struct Checked {
     /// The width of the widest cel of loop 0, and the height of the
     /// tallest, which an object cycling through loop 0 may show.
     pub loop_0_size: (u8, u8),
+    /// The same for every walking loop, which an object that walks may show.
+    pub walking_size: (u8, u8),
     /// The number of cels in loop 0.
     pub loop_0_cels: u8,
     /// Whether `ego`, showing the view, can turn to a loop with another
@@ -122,7 +124,8 @@ pub fn check(view: &Resource) -> Result<Checked, Diagnostic> {
         first_cel: first_cel_size(&view.data),
         loops: view.data[2],
         walking_widths: walking_widths(&view.data),
-        loop_0_size: loop_0_size(&view.data),
+        loop_0_size: size_of_loops(&view.data, 1),
+        walking_size: size_of_loops(&view.data, walking_loops(view.data[2])),
         loop_0_cels: loop_0_cels(&view.data),
         turns_unevenly: turns_unevenly(&view.data),
         widest: largest(&view.data, 0),
@@ -246,13 +249,15 @@ fn turns_unevenly(data: &[u8]) -> bool {
     (1..usize::from(data[2]).min(4)).any(|lp| cels(lp) != cels(0))
 }
 
-/// The width of the widest cel of loop 0 of a valid view, and the height
-/// of the tallest.
-fn loop_0_size(data: &[u8]) -> (u8, u8) {
+/// The width of the widest cel of the first `loops` loops of a valid view,
+/// and the height of the tallest.
+fn size_of_loops(data: &[u8], loops: usize) -> (u8, u8) {
     let word = |at: usize| usize::from(u16::from_le_bytes([data[at], data[at + 1]]));
-    let first_loop = word(HEADER_LEN);
-    (0..usize::from(data[first_loop]))
-        .map(|cel| first_loop + word(first_loop + 1 + 2 * cel))
+    (0..loops)
+        .map(|lp| word(HEADER_LEN + 2 * lp))
+        .flat_map(|start| {
+            (0..usize::from(data[start])).map(move |cel| start + word(start + 1 + 2 * cel))
+        })
         .fold((0, 0), |(width, height), cel| {
             (width.max(data[cel]), height.max(data[cel + 1]))
         })
@@ -1313,6 +1318,7 @@ mod tests {
                 loops: 1,
                 walking_widths: [Some((1, 1)), None, None, None],
                 loop_0_size: (1, 1),
+                walking_size: (1, 1),
                 loop_0_cels: 1,
                 widest: Largest {
                     pixels: 1,

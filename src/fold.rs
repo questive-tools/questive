@@ -62,6 +62,8 @@ pub struct FoldedArea {
     pub on_walk_end: Vec<Vec<Stmt>>,
     /// The bodies of its `on play_end` handlers, in the same order.
     pub on_play_end: Vec<Vec<Stmt>>,
+    /// Its `on walk_end` handlers for unmanaged objects, in the same order.
+    pub on_object_walk_end: Vec<(usize, Vec<Stmt>)>,
     /// The area's local bindings, unchanged.
     pub locals: Vec<Local>,
 }
@@ -77,6 +79,8 @@ pub struct FoldedRoom {
     pub on_walk_end: Vec<Vec<Stmt>>,
     /// The bodies of its `on play_end` handlers, in the same order.
     pub on_play_end: Vec<Vec<Stmt>>,
+    /// Its `on walk_end` handlers for unmanaged objects, in the same order.
+    pub on_object_walk_end: Vec<(usize, Vec<Stmt>)>,
     /// The room's local bindings, unchanged.
     pub locals: Vec<Local>,
 }
@@ -88,6 +92,7 @@ impl FoldedArea {
             .iter()
             .chain(&self.on_walk_end)
             .chain(&self.on_play_end)
+            .chain(self.on_object_walk_end.iter().map(|(_, body)| body))
             .map(Vec::as_slice)
     }
 }
@@ -99,6 +104,7 @@ impl FoldedRoom {
             .iter()
             .chain(&self.on_walk_end)
             .chain(&self.on_play_end)
+            .chain(self.on_object_walk_end.iter().map(|(_, body)| body))
             .map(Vec::as_slice)
     }
 }
@@ -152,6 +158,7 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
                 .collect();
             let on_walk_end = area.on_walk_end.iter().map(|b| folder.stmts(b)).collect();
             let on_play_end = area.on_play_end.iter().map(|b| folder.stmts(b)).collect();
+            let on_object_walk_end = folder.object_ends(&area.on_object_walk_end);
             FoldedArea {
                 bindings,
                 on_enter,
@@ -159,6 +166,7 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
                 on_key,
                 on_walk_end,
                 on_play_end,
+                on_object_walk_end,
                 locals: area.locals.clone(),
             }
         })
@@ -196,6 +204,7 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
                 .collect();
             let on_walk_end = room.on_walk_end.iter().map(|b| folder.stmts(b)).collect();
             let on_play_end = room.on_play_end.iter().map(|b| folder.stmts(b)).collect();
+            let on_object_walk_end = folder.object_ends(&room.on_object_walk_end);
             FoldedRoom {
                 bindings,
                 on_draw,
@@ -203,6 +212,7 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
                 on_key,
                 on_walk_end,
                 on_play_end,
+                on_object_walk_end,
                 locals: room.locals.clone(),
             }
         })
@@ -295,6 +305,13 @@ impl Folder {
         stmts.iter().map(|stmt| self.stmt(stmt)).collect()
     }
 
+    fn object_ends(&mut self, handlers: &[(usize, Vec<Stmt>)]) -> Vec<(usize, Vec<Stmt>)> {
+        handlers
+            .iter()
+            .map(|(object, body)| (*object, self.stmts(body)))
+            .collect()
+    }
+
     fn stmt(&mut self, stmt: &Stmt) -> Stmt {
         match stmt {
             Stmt::Print { text } => Stmt::Print {
@@ -317,6 +334,7 @@ impl Folder {
             | Stmt::Picture { .. }
             | Stmt::Default { .. }
             | Stmt::Stop { .. }
+            | Stmt::StopObject { .. }
             | Stmt::ReleaseLoop { .. }
             | Stmt::EndHandler { .. }
             | Stmt::SetView { .. } => stmt.clone(),
@@ -332,6 +350,24 @@ impl Folder {
                     step,
                     "the step given to `ego.walk`",
                     "it is how many pixels `ego` moves at a time, so with 0 it would never move",
+                ),
+                span: *span,
+            },
+            Stmt::WalkTo {
+                object,
+                x,
+                y,
+                step,
+                span,
+            } => Stmt::WalkTo {
+                object: *object,
+                x: self.coordinate(x, "walk_to"),
+                y: self.coordinate(y, "walk_to"),
+                step: self.at_least_1(
+                    step,
+                    "the step given to `walk_to`",
+                    "it is how many pixels the object moves at a time, so with 0 it would never \
+                     move",
                 ),
                 span: *span,
             },
@@ -469,6 +505,8 @@ impl Folder {
                 | Stmt::Play { .. }
                 | Stmt::ReleaseLoop { .. }
                 | Stmt::Stop { .. }
+                | Stmt::WalkTo { .. }
+                | Stmt::StopObject { .. }
                 | Stmt::EndHandler { .. }
                 | Stmt::Print { .. }
                 | Stmt::Quit { .. }
@@ -490,7 +528,11 @@ impl Folder {
                 self.draw_expr_uses(rhs);
             }
             Expr::HasLoop { number, .. } => self.draw_expr_uses(number),
-            Expr::Int { .. } | Expr::Bool { .. } | Expr::IsIn { .. } | Expr::Ego { .. } => {}
+            Expr::Int { .. }
+            | Expr::Bool { .. }
+            | Expr::IsIn { .. }
+            | Expr::Ego { .. }
+            | Expr::Object { .. } => {}
         }
     }
 
@@ -616,8 +658,10 @@ impl Folder {
                 expr.clone()
             }
             // Where an object is is never known when the game is compiled,
-            // and neither is anything about `ego`.
-            Expr::Bool { .. } | Expr::IsIn { .. } | Expr::Ego { .. } => expr.clone(),
+            // and neither is anything about `ego` or how an object walks.
+            Expr::Bool { .. } | Expr::IsIn { .. } | Expr::Ego { .. } | Expr::Object { .. } => {
+                expr.clone()
+            }
             Expr::HasLoop { number, span } => Expr::HasLoop {
                 number: Box::new(self.ego_loop(number, "ego.has_loop")),
                 span: *span,
@@ -723,7 +767,8 @@ impl Limits {
             | Expr::Binary { .. }
             | Expr::IsIn { .. }
             | Expr::HasLoop { .. }
-            | Expr::Ego { .. } => None,
+            | Expr::Ego { .. }
+            | Expr::Object { .. } => None,
         }
     }
 }
