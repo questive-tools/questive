@@ -1,4 +1,4 @@
-//! Tests `qvc --run` with a mock runner in place of ScummVM.
+//! Tests `qvc --run` with a mock runner in place of ScummVM and DOSBox-X.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -18,8 +18,10 @@ room hello {
 ";
 
 /// A runner that records its arguments and the game's files, one to a line,
-/// in the file `MOCK_LOG`, and leaves files where ScummVM would. It ends with
-/// the status `MOCK_STATUS`, or first waits a minute if there is `MOCK_WAIT`.
+/// in the file `MOCK_LOG`, and leaves files where ScummVM would. Told to mount
+/// `game`, it does the same with that directory, as DOSBox-X would. It ends
+/// with the status `MOCK_STATUS`, or first waits a minute if there is
+/// `MOCK_WAIT`.
 const MOCK: &str = r#"
 use std::io::Write;
 fn main() {
@@ -38,6 +40,27 @@ fn main() {
             }
         }
     }
+    if std::env::args().any(|argument| argument == "mount c game") {
+        log += &format!("in {}\n", std::env::current_dir().unwrap().display());
+        for entry in std::fs::read_dir("game").unwrap() {
+            log += &format!("file {}\n", entry.unwrap().file_name().to_str().unwrap());
+        }
+        std::fs::write("game/SAVE.1", "x").unwrap();
+        println!("the mock's output");
+        // Only what the tests need to know: the environment can hold secrets,
+        // so no other name, and no value, goes in the log.
+        for (name, _) in std::env::vars_os() {
+            let name = name.to_string_lossy();
+            if name.to_ascii_uppercase().starts_with("DOSBOX_") {
+                log += &format!("setting {name}\n");
+            }
+        }
+        for name in ["DOSBOX", "MY_DOSBOX_NOTE"] {
+            if std::env::var_os(name).is_some_and(|value| value == "kept") {
+                log += &format!("kept {name}\n");
+            }
+        }
+    }
     log += "end\n";
     let mut file = std::fs::File::create(std::env::var_os("MOCK_LOG").unwrap()).unwrap();
     file.write_all(log.as_bytes()).unwrap();
@@ -51,7 +74,8 @@ fn main() {
 "#;
 
 /// The mock runner, compiled once, in a directory with a space in its name.
-/// It is called `scummvm`, to be found on the `PATH`.
+/// It is called `scummvm`, to be found on the `PATH`, and has a copy called
+/// `dosbox-x`.
 fn mock() -> &'static Path {
     static MOCK_PATH: OnceLock<PathBuf> = OnceLock::new();
     MOCK_PATH.get_or_init(|| {
@@ -66,6 +90,8 @@ fn mock() -> &'static Path {
             .status()
             .expect("run rustc");
         assert!(status.success());
+        let dosbox = dir.join(format!("dosbox-x{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(&program, dosbox).unwrap();
         program
     })
 }
@@ -130,6 +156,29 @@ impl Test {
         let source = self.game.parent().unwrap();
         assert_eq!(std::fs::read_dir(source).unwrap().count(), 1);
     }
+}
+
+/// Makes a directory with the files `names`, each holding its own name.
+fn directory(dir: PathBuf, names: &[&str]) -> PathBuf {
+    std::fs::create_dir(&dir).unwrap();
+    for name in names {
+        std::fs::write(dir.join(name), name).unwrap();
+    }
+    dir
+}
+
+/// The names and contents of the files in `dir`.
+fn contents(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let name = entry.file_name().into_string().unwrap();
+            (name, std::fs::read(entry.path()).unwrap())
+        })
+        .collect();
+    files.sort();
+    files
 }
 
 fn stderr(out: &Output) -> String {
@@ -238,7 +287,12 @@ fn other_modes_are_rejected() {
         assert!(stderr(&out).contains("cannot be used with"), "{args:?}");
     }
     // The runner's options are only for `--run`.
-    for option in [&["--windowed"][..], &["--runner-path", "scummvm"]] {
+    for option in [
+        &["--windowed"][..],
+        &["--runner-path", "scummvm"],
+        &["--runner", "scummvm"],
+        &["--interpreter", "sq2"],
+    ] {
         for mode in [&["--check"][..], &["--output", "out"], &[]] {
             let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
                 .args(mode)
@@ -249,6 +303,260 @@ fn other_modes_are_rejected() {
             assert_eq!(out.status.code(), Some(2), "{mode:?} {option:?}");
             assert!(stderr(&out).contains(option[0]) || mode.is_empty());
         }
+    }
+    assert!(test.log().is_none());
+}
+
+#[test]
+fn sierras_interpreter_runs_in_dosbox() {
+    let test = Test::new("sierra", HELLO);
+    // A whole game, with names in either case, of which only the interpreter
+    // is used.
+    let interpreter = directory(
+        test.dir.join("an interpreter"),
+        &[
+            "sierra.com",
+            "AGI",
+            "agidata.ovl",
+            "EGA_GRAF.OVL",
+            "HGC_FONT",
+            "LOGDIR",
+            "VOL.0",
+            "VOL.1",
+            "SQ2SG.1",
+            "SIERRA.INF",
+        ],
+    );
+    let before = contents(&interpreter);
+    for (windowed, on_path) in [(false, true), (true, false)] {
+        let mut command = test.command(&["--runner", "sierra"]);
+        command.arg("--interpreter").arg(&interpreter);
+        if windowed {
+            command.arg("--windowed");
+        }
+        if on_path {
+            command.env("PATH", mock().parent().unwrap());
+        } else {
+            command.arg("--runner-path").arg(mock());
+        }
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        // What DOSBox-X prints is not shown when all is well.
+        assert!(out.stdout.is_empty() && out.stderr.is_empty());
+        let log = test.log().unwrap();
+        assert_eq!(log.contains(&"-fullscreen".to_string()), !windowed);
+        let commands: Vec<_> = log
+            .windows(2)
+            .filter(|lines| lines[0] == "-c")
+            .map(|lines| lines[1].as_str())
+            .collect();
+        assert_eq!(commands, ["mount c game", "c:", "SIERRA", "exit"]);
+        let mut files: Vec<_> = log
+            .iter()
+            .filter_map(|line| line.strip_prefix("file "))
+            .collect();
+        files.sort();
+        let expected = [
+            "AGI",
+            "AGIDATA.OVL",
+            "EGA_GRAF.OVL",
+            "HGC_FONT",
+            "LOGDIR",
+            "OBJECT",
+            "PICDIR",
+            "SIERRA.COM",
+            "SNDDIR",
+            "VIEWDIR",
+            "VOL.0",
+            "WORDS.TOK",
+        ];
+        assert_eq!(files, expected);
+        test.assert_clean();
+        std::fs::remove_file(test.dir.join("log")).unwrap();
+    }
+    assert_eq!(contents(&interpreter), before);
+}
+
+#[test]
+fn a_failing_dosbox_shows_what_it_printed() {
+    let test = Test::new("sierra failing", HELLO);
+    let files = ["SIERRA.COM", "AGI", "AGIDATA.OVL"];
+    let interpreter = directory(test.dir.join("interpreter"), &files);
+    let mut command = test.command(&["--runner", "sierra"]);
+    command.arg("--interpreter").arg(&interpreter);
+    command.arg("--runner-path").arg(mock());
+    let out = command.env("MOCK_STATUS", "4").output().unwrap();
+    assert_eq!(out.status.code(), Some(4));
+    assert!(
+        stderr(&out).contains("the mock's output"),
+        "{}",
+        stderr(&out)
+    );
+    test.assert_clean();
+}
+
+#[test]
+fn a_directory_without_an_interpreter_is_reported() {
+    let test = Test::new("sierra missing", HELLO);
+    let some = directory(test.dir.join("some"), &["AGI", "VOL.0"]);
+    let none = test.dir.join("none");
+    for (path, expected) in [
+        (
+            &some,
+            "no AGI 2 interpreter: `SIERRA.COM`, `AGIDATA.OVL` not found",
+        ),
+        (&none, "cannot read `"),
+    ] {
+        let mut command = test.mocked(&["--runner", "sierra"]);
+        let out = command.arg("--interpreter").arg(path).output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(stderr(&out).contains(expected), "{}", stderr(&out));
+    }
+    assert!(test.log().is_none());
+    test.assert_clean();
+}
+
+/// `qvc` with the mock as DOSBox-X, and made-up interpreter files.
+fn sierra(test: &Test) -> Command {
+    let files = ["SIERRA.COM", "AGI", "AGIDATA.OVL"];
+    let interpreter = directory(test.dir.join("interpreter"), &files);
+    let mut command = test.command(&["--runner", "sierra"]);
+    command.arg("--interpreter").arg(interpreter);
+    command
+}
+
+#[test]
+fn dosbox_settings_are_not_inherited() {
+    let test = Test::new("sierra settings", HELLO);
+    let out = sierra(&test)
+        .arg("--runner-path")
+        .arg(mock())
+        .env("DOSBOX_DOSBOX_CAPTURES", &test.dir)
+        .env("dosbox_dosbox_machine", "hercules")
+        .env("DOSBOX", "kept")
+        .env("MY_DOSBOX_NOTE", "kept")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let log = test.log().unwrap();
+    let settings: Vec<_> = log
+        .iter()
+        .filter(|line| line.starts_with("setting "))
+        .collect();
+    assert!(settings.is_empty(), "{settings:?}");
+    // Others are left alone.
+    assert!(log.contains(&"kept DOSBOX".to_string()));
+    assert!(log.contains(&"kept MY_DOSBOX_NOTE".to_string()));
+    // Save states go in the temporary directory.
+    let saves = log.iter().skip_while(|line| *line != "-savedir").nth(1);
+    let saves = Path::new(saves.expect("a directory for save states"));
+    assert!(saves.starts_with(&test.temporary), "{saves:?}");
+    test.assert_clean();
+}
+
+/// DOSBox-X runs in the temporary directory, but is looked for from the one
+/// `qvc` runs in.
+#[test]
+fn dosbox_is_found_from_the_current_directory() {
+    let mock_dir = mock().parent().unwrap();
+    let parent = mock_dir.parent().unwrap();
+    let name = mock_dir.file_name().unwrap();
+    let program = format!("dosbox-x{}", std::env::consts::EXE_SUFFIX);
+    // A relative directory on the `PATH`.
+    let test = Test::new("sierra relative path", HELLO);
+    let mut command = sierra(&test);
+    let out = command.current_dir(parent).env("PATH", name).output();
+    let out = out.unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(test.log().is_some());
+    // A relative path to the program.
+    let test = Test::new("sierra relative program", HELLO);
+    let mut command = sierra(&test);
+    command
+        .arg("--runner-path")
+        .arg(Path::new(name).join(program));
+    let out = command.current_dir(parent).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(test.log().is_some());
+    // An empty entry, which is the current directory on Unix.
+    if cfg!(unix) {
+        let test = Test::new("sierra empty path", HELLO);
+        let mut command = sierra(&test);
+        command.current_dir(mock_dir).env("PATH", ":/nowhere");
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert!(test.log().is_some());
+    }
+    // Nowhere.
+    let test = Test::new("sierra no dosbox", HELLO);
+    let mut command = sierra(&test);
+    let out = command.env("PATH", &test.temporary).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = stderr(&out);
+    assert!(stderr.contains("cannot find `dosbox-x`"), "{stderr}");
+    assert!(stderr.contains("install DOSBox-X"), "{stderr}");
+    test.assert_clean();
+}
+
+/// A program on the `PATH` that this user may not run is passed over for a
+/// later one, although others may run it.
+#[cfg(unix)]
+#[test]
+fn a_dosbox_that_cannot_be_run_is_passed_over() {
+    use std::os::unix::fs::PermissionsExt;
+    let test = Test::new("sierra unsuitable", HELLO);
+    let mut command = sierra(&test);
+    let unsuitable = directory(test.dir.join("unsuitable"), &["dosbox-x"]);
+    let program = unsuitable.join("dosbox-x");
+    // Its owner may not run it, and everyone else may.
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o611)).unwrap();
+    let error = Command::new(&program).spawn().map(|_| ()).unwrap_err();
+    if error.kind() != std::io::ErrorKind::PermissionDenied {
+        eprintln!("skipped: this user can run anything");
+        return;
+    }
+    let mock_dir = mock().parent().unwrap();
+    let path = std::env::join_paths([Path::new("unsuitable"), mock_dir]).unwrap();
+    let out = command.current_dir(&test.dir).env("PATH", path).output();
+    let out = out.unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(test.log().is_some());
+    test.assert_clean();
+}
+
+#[test]
+fn interpreter_files_that_differ_only_in_case_are_rejected() {
+    let test = Test::new("sierra ambiguous", HELLO);
+    let files = ["SIERRA.COM", "AGI", "agi", "AGIDATA.OVL"];
+    let interpreter = directory(test.dir.join("interpreter"), &files);
+    if contents(&interpreter).len() < files.len() {
+        eprintln!("skipped: names that differ only in case are one file here");
+        return;
+    }
+    let mut command = test.mocked(&["--runner", "sierra"]);
+    let out = command.arg("--interpreter").arg(&interpreter).output();
+    let out = out.unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = stderr(&out);
+    assert!(
+        stderr.contains("differ only in case: `AGI`, `agi`"),
+        "{stderr}"
+    );
+    assert!(test.log().is_none());
+    test.assert_clean();
+}
+
+#[test]
+fn an_interpreter_is_for_the_sierra_runner() {
+    let test = Test::new("sierra options", HELLO);
+    for (args, expected) in [
+        (&["--runner", "sierra"][..], "--interpreter <PATH>"),
+        (&["--interpreter", "sq2"], "only for `--runner sierra`"),
+        (&["--runner", "scumm"], "invalid value 'scumm'"),
+    ] {
+        let out = test.mocked(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(stderr(&out).contains(expected), "{}", stderr(&out));
     }
     assert!(test.log().is_none());
 }

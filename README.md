@@ -28,7 +28,7 @@ Start with [the tutorial](https://github.com/questive-tools/questive/blob/main/d
 ```sh
 qvc hello.qv -o hello       # compile to AGI 2 game files in hello/
 qvc --check hello.qv        # report errors without writing files (or -c)
-qvc --run hello.qv          # play it in ScummVM from temporary files (or -r)
+qvc --run hello.qv          # play it from temporary files, in ScummVM (or -r)
 ```
 
 `qvfmt` formats source files in place, in the style described in [the formatter's documentation](https://github.com/questive-tools/questive/blob/main/docs/qvfmt.md):
@@ -53,8 +53,19 @@ The output contains game data only. To play it, copy in the files of an AGI 2 in
 - The game plays full screen. Use `--windowed` for a window.
 - `scummvm` is looked for on your `PATH`. Use `--runner-path` for another program, such as `--runner-path /Applications/ScummVM.app/Contents/MacOS/scummvm` on macOS. This must be ScummVM itself, or a wrapper that becomes it: a shell script must start it with `exec`. `qvc` waits for, and stops, only the program it started, so with any other wrapper the game's files could be deleted while ScummVM is still running.
 - `--run` cannot be combined with `--output`, `--force` or `--check`.
-- If the game does not compile, ScummVM is not started. If ScummVM fails, `qvc` exits with its status.
-- If `qvc` is interrupted, for example with Ctrl+C, it stops ScummVM, deletes the directory and exits with status 130. If it is killed outright, or the computer stops, it cannot, and a directory named `qvc-run-` and some letters is left with your temporary files.
+- If the game does not compile, nothing is started. If the emulator fails, `qvc` exits with its status.
+- If `qvc` is interrupted, for example with Ctrl+C, it stops the emulator, deletes the directory and exits with status 130. If it is killed outright, or the computer stops, it cannot, and a directory named `qvc-run-` and some letters is left with your temporary files.
+
+ScummVM has an AGI interpreter of its own. To play the game on Sierra's original one, use `--runner sierra`, with [DOSBox-X](https://dosbox-x.com/) installed and the interpreter from an AGI 2 game you own:
+
+```sh
+qvc --run --runner sierra --interpreter ~/games/sq2 hello.qv
+```
+
+- `--interpreter` is the directory with `SIERRA.COM`, `AGI` and `AGIDATA.OVL`. These, and the interpreter's `*_GRAF.OVL`, `*_OBJS.OVL` and `HGC_FONT` files, are copied into the temporary directory. The directory itself is only read, and the rest of the game in it is not used.
+- The interpreter must run by itself from a hard disk, started with `SIERRA.COM`. Some games' interpreters have a loader with another name, or ask for the original floppy disk, and cannot be used. Version 2.936, from *Space Quest II*, is the one this has been tested with.
+- DOSBox-X emulates a PC with an EGA card, with its default settings rather than yours, including any in `DOSBOX_` environment variables, and ends when the game does. What it prints is shown only if it fails.
+- `--windowed` works as with ScummVM, and `--runner-path` gives the DOSBox-X program, with the same rule for wrappers.
 
 ## Building
 
