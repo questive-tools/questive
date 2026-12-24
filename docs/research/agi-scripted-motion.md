@@ -120,6 +120,27 @@ So for a view with five or more loops, such as Dino Family's Graham with walking
 
 At normal speed the interpreter runs 10 cycles a second, so all of them leave time to spare in this small game. The walk's checks are only needed while a walk is under way. ScummVM does not limit its speed as an XT does, so it was not measured.
 
+## Walks of other objects
+
+For [patrols](../DESIGN.md#patrols), the probe has 38 more scenarios in which object 1 walks with `move.obj`, set up as `qvc` sets up an object it shows, while `ego` stands or is walked by the player. [The log from 2.936](agi-scripted-motion/results-objects-2.936.txt) is kept with them. ScummVM's was the same, line for line, except in scenario 6, as noted below.
+
+- **To and fro.** The flag of `move.obj` is set before logic 0 runs, in the cycle after the object arrives. Another `move.obj` in that cycle turns the object without a pause. `ego`, walked by the player, was not affected: `move.obj` changes who has control only for `ego`.
+- **Arriving.** The walk ends less than one step from its target. With a step of 3, a walk from 40 to 50 stopped at 49. A walk to where the object already stands ends in the next cycle, without turning it.
+- **Diagonals.** A walk of 20 pixels right and 8 down, 2 at a time, went diagonally for 4 cycles and then right.
+- **Turning.** Views of two and four loops turned with the first step of each leg. With two loops, an object that had walked left kept loop 1 as it walked up. **A view of six loops turned by itself only on 2.936** (scenario 6), as for `ego`. With logic 0 choosing the loop from `get.dir`, both turned it, as they did a view of four.
+- **Control lines.** An object stopped at a line, kept its direction, and its flag was never set. With a check in logic 0 that its distance to the target had stayed the same for two cycles running, it stopped and walked back. An object that started against the line was stopped by the same check, and had already turned toward the line.
+- **Cels of different widths beside a control line** move the object. When a wider cel would touch the line, `FindPosn` puts the object somewhere near, up to 4 pixels back and 4 rows away here. It then walks forward again, so it **goes round for ever**: a check for two cycles without movement had not ended the walk after 220 cycles (scenarios 27 and 28). Counting the times it was moved back without getting nearer than ever before, up to 8, ended it about 24 cycles after it first met the line, with a step of 2 and of 1, and it walked back (29 and 30).
+- **An object that is not drawn** does not move. If its target is less than a step away, `move.obj` still sets its flag, as if it had arrived (31 and 33). The design's own flag for whether the object is shown gives a blocked walk in both cases (32 and 34).
+- **Position before drawing.** An object that is not positioned again keeps the position it had in the last room (35), so `get.posn` alone would report a stale one.
+- **Direction at the start.** `get.dir` straight after `move.obj` gives the way the object is about to walk, even if a control line then stops its first step, and 0 if it is there already. An object that faced right and was blocked at once going left was turned back by a handler that uses this (37).
+- **Drawn elsewhere on the way,** with `erase`, `position` and `draw`, it went on to the same target.
+- **Stopped or replaced on the way,** it walked its next leg with that leg's step.
+- **Targets at the right edge,** with cels of one width or of three, were reached. With `ignore.horizon`, so was one above the horizon. With `ignore.objs`, the object walked through a standing `ego`.
+- **Room changes.** A walk cut short by `new.room` did not go on in the next room, where `animate.obj` had run again. **The loop does carry over:** an object that had walked left was still in loop 1 in the next room, although `set.view` had run again.
+- **Restoring** a game saved on the way, once the object had been sent elsewhere, brought back its position and its walk, which ended at the first target.
+
+**Speed.** As in the table above, on interpreter 2.936 in DOSBox-X at `cycles=300`, for 30 seconds: with one of the three other objects walking to and fro, and logic 0 checking it in every cycle, there were 457 cycles, against 491 without, which is 6.9% slower. Two runs of each gave the same counts. The simpler check, for an object that has not moved, gave 471, but does not end every walk.
+
 ## To verify
 
 - On 2.936 and ScummVM, nothing is left. The implementation was checked for walks with #179, for one-shot loops with #180, and for both together and a restore in a new session with #181 (see [the AGI backend](../agi-backend.md#scripted-reactions-together)). A walk against another object cannot happen in a Questive game, whose objects never block `ego`.
