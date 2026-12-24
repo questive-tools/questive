@@ -87,6 +87,10 @@ pub enum Instr {
     /// `get.posn(oN, vX, vY)`: stores object N's position in variables X
     /// and Y.
     GetPosn(u8, u8, u8),
+    /// `distance(oN, oM, vD)`: how far apart the middles of two objects'
+    /// bottom rows are, along both axes together, at most 254, into a
+    /// variable, or 255 if either is not drawn.
+    Distance(u8, u8, u8),
     /// `set.cel(oN, C)`: shows cel C of object N's current loop. The object
     /// must have a view.
     SetCel(u8, u8),
@@ -262,6 +266,7 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
             Instr::SetView(object, view) => out.extend([0x29, *object, *view]),
             Instr::SetViewV(object, var) => out.extend([0x2A, *object, *var]),
             Instr::GetPosn(object, x, y) => out.extend([0x27, *object, *x, *y]),
+            Instr::Distance(a, b, var) => out.extend([0x45, *a, *b, *var]),
             Instr::SetCel(object, cel) => out.extend([0x2F, *object, *cel]),
             Instr::SetLoop(object, lp) => out.extend([0x2B, *object, *lp]),
             Instr::CurrentLoop(object, var) => out.extend([0x33, *object, *var]),
@@ -449,6 +454,7 @@ mod tests {
             ),
             Instr::Draw(0),
             Instr::GetPosn(0, 201, 202),
+            Instr::Distance(0, 1, 203),
             Instr::AssignV(203, 201),
             Instr::If(
                 Cond::All(vec![Cond::EqualV(201, 203), Cond::EqualN(6, 0)]),
@@ -465,7 +471,7 @@ mod tests {
                 0x21, 0, 0x1E, 2, 0x29, 0, 2, //
                 0xFF, 0x07, 201, 0xFF, 6, 0, 0x0D, 201, 0x25, 0, 80, 140, //
                 0x23, 0, //
-                0x27, 0, 201, 202, 0x04, 203, 201, //
+                0x27, 0, 201, 202, 0x45, 0, 1, 203, 0x04, 203, 201, //
                 0xFF, 0x02, 201, 203, 0x01, 6, 0, 0xFF, 5, 0, 0x46, 0, 0x2F, 0, 0, //
                 0x47, 0,
             ]
