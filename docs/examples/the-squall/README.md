@@ -1,21 +1,21 @@
 # The squall: a reaction the player cannot walk out of
 
-A squall is coming in, and a gust of wind blows a sailor off his feet. He is pushed back, falls, gets up, and only then can the player walk him again. This example shows a scripted reaction: `ego.walk` and `ego.play` move and animate `ego` at the same time, inside `with ego.suspend_control`, which gives control back by itself.
+A squall is coming in, and a gust of wind blows a sailor off his feet. He is pushed back, falls, gets up, and only then can the player walk him again. This example shows a scripted reaction: `ego.walk` and `ego.play` move and animate `ego` at the same time, inside `with ego.suspend_control`, which gives control back by itself. Meanwhile a gull flies to and fro overhead, with `walk_to` and `on walk_end`.
 
-It stands on its own, outside [the tutorial](../../tutorial/README.md), and assumes you can build and play a game as chapter 1 describes, know areas from chapter 7, and know `on key` from [keyboard shortcuts](../keyboard-shortcuts/README.md). The sailor's walk is [the stowaway](../the-stowaway/README.md)'s, whose README explains `walk_from`. The beach and the gull are [the lighthouse keeper](../lighthouse-keeper/README.md)'s, and the cove is chapter 4's.
+It stands on its own, outside [the tutorial](../../tutorial/README.md), and assumes you can build and play a game as chapter 1 describes, know areas from chapter 7, and know `on key` from [keyboard shortcuts](../keyboard-shortcuts/README.md). The sailor's walk is [the stowaway](../the-stowaway/README.md)'s, whose README explains `walk_from`. The beach is [the lighthouse keeper](../lighthouse-keeper/README.md)'s, and the cove is chapter 4's.
 
 ```sh
 qvc squall.qv -o build
 ```
 
-Press F4 for a gust, standing or walking, and facing each way. Press it again while the sailor is down, or hold an arrow key: neither does anything until he is up. Then stand just to the left of the rock, turn left, and press F4: the rock stops him. Walk below the rock and off the right edge to the cove, and press F4 there until something happens.
+Press F4 for a gust, standing or walking, and facing each way. Press it again while the sailor is down, or hold an arrow key: neither does anything until he is up. The gull takes no notice. Then stand just to the left of the rock, turn left, and press F4: the rock stops him. Walk below the rock and off the right edge to the cove, and press F4 there until something happens.
 
 ## The game
 
 ```text
 // The squall: gusts of wind blow a sailor off his feet, and he gets up by
-// himself. It uses the lighthouse keeper's beach and gull, and the
-// tutorial's cove.
+// himself, while a gull flies to and fro. It uses the lighthouse keeper's
+// beach and the tutorial's cove.
 
 var $falls = 0;
 
@@ -41,8 +41,9 @@ view sailor_view {
     walk_from = 1;
 }
 
+// Loop 0 is the gull flying right, and loop 1 flying left.
 view gull_view {
-    directory = "../lighthouse-keeper/art/gull/";
+    directory = "art/gull/";
 }
 
 unmanaged object gull {
@@ -66,6 +67,15 @@ area shore {
         }
     }
 
+    // At each end of its patrol, in either room, the gull turns round.
+    on walk_end(gull) {
+        if gull.is_facing(east) {
+            gull.walk_to(10, 30, 2);
+        } else {
+            gull.walk_to(140, 30, 2);
+        }
+    }
+
     // On the beach, the gust is all there is: nothing here gives control
     // back to the player.
     room beach {
@@ -73,7 +83,8 @@ area shore {
         east = cove;
 
         on enter {
-            gull.show(50, 48);
+            gull.show(50, 30);
+            gull.walk_to(140, 30, 2);
             print("A squall is coming in. Press F4 for a gust of wind.");
         }
     }
@@ -85,7 +96,8 @@ area shore {
         west = beach;
 
         on enter {
-            gull.show(60, 36);
+            gull.show(60, 30);
+            gull.walk_to(140, 30, 2);
         }
 
         on walk_end(ego) {
@@ -132,15 +144,27 @@ A room or an area can have handlers for the ends of `ego`'s walk and play. They 
 
 The beach has neither, so falls there are not counted. `ego.stop()`, which this game does not use, ends a walk and a play at once, without running their handlers.
 
+## The gull's patrol
+
+An unmanaged object can walk by itself. `gull.walk_to(140, 30, 2);` sends the gull to x 140, y 30, 2 pixels in each cycle. As with `ego.walk`, the statement only starts the walk, and the game goes on.
+
+When the gull arrives, `on walk_end(gull)` runs, and starts the walk back. That is all a patrol is. The handler is in the area, so it serves both rooms, but each room shows the gull and starts its first walk: when a room is entered, no object is shown or walking.
+
+The gull's view has a loop for each way it flies, 0 for right and 1 for left. The game turns it to match, and `gull.is_facing(east)` tells which way it last flew. All its cels are the same size, so its picture stays in place as the wings beat, and the patrol's ends are checked against the screen's edges when the game is compiled.
+
+The patrol and the gust have nothing to do with each other. A walk of the gull never takes control from the player, and `with ego.suspend_control` does not wait for it. Messages stop the gull, as they stop everything.
+
+Lines that stop `ego` would stop the gull too. There are none this high in either picture. If something did stop it, the walk would end there, `gull.walk_blocked()` would be true, and this handler would turn it round.
+
 ## Mistakes
 
 A loop that none of `ego`'s views has is an error. With `ego.play(6, 2);`:
 
 ```text
 error: no view `ego` can have has loop 6
-  --> squall.qv:47:30
+  --> squall.qv:45:30
    |
-47 |                     ego.play(6, 2);
+45 |                     ego.play(6, 2);
    |                              ^
   = note: loops are numbered from 0, and its views have none past 5
 ```

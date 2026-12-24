@@ -1,6 +1,6 @@
 // The squall: gusts of wind blow a sailor off his feet, and he gets up by
-// himself. It uses the lighthouse keeper's beach and gull, and the
-// tutorial's cove.
+// himself, while a gull flies to and fro. It uses the lighthouse keeper's
+// beach and the tutorial's cove.
 
 var $falls = 0;
 
@@ -26,8 +26,9 @@ view sailor_view {
     walk_from = 1;
 }
 
+// Loop 0 is the gull flying right, and loop 1 flying left.
 view gull_view {
-    directory = "../lighthouse-keeper/art/gull/";
+    directory = "art/gull/";
 }
 
 unmanaged object gull {
@@ -51,6 +52,15 @@ area shore {
         }
     }
 
+    // At each end of its patrol, in either room, the gull turns round.
+    on walk_end(gull) {
+        if gull.is_facing(east) {
+            gull.walk_to(10, 30, 2);
+        } else {
+            gull.walk_to(140, 30, 2);
+        }
+    }
+
     // On the beach, the gust is all there is: nothing here gives control
     // back to the player.
     room beach {
@@ -58,7 +68,8 @@ area shore {
         east = cove;
 
         on enter {
-            gull.show(50, 48);
+            gull.show(50, 30);
+            gull.walk_to(140, 30, 2);
             print("A squall is coming in. Press F4 for a gust of wind.");
         }
     }
@@ -70,7 +81,8 @@ area shore {
         west = beach;
 
         on enter {
-            gull.show(60, 36);
+            gull.show(60, 30);
+            gull.walk_to(140, 30, 2);
         }
 
         on walk_end(ego) {

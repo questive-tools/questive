@@ -215,13 +215,29 @@ fn the_squall_adds_two_loops_to_the_stowaways_walk() {
     assert_eq!(sailor.len(), 6);
     assert_eq!(sailor[..4], stowaway[0][..]);
     assert_eq!(shape(sailor)[4], [(7, 13), (7, 11), (7, 9), (7, 11)]);
-    let mirrored: Vec<Vec<Vec<Option<u8>>>> = sailor[4]
-        .iter()
+    assert_eq!(sailor[5], mirrored(&sailor[4]));
+}
+
+/// The squall's gull has a loop for each way it flies, one the mirror image
+/// of the other. Its cels are of one size, so that it never moves by itself
+/// as its wings beat.
+#[test]
+fn the_squalls_gull_flies_both_ways() {
+    let gull = &views("squall-gull", "the-squall", "squall.qv")[1];
+    assert_eq!(shape(gull), vec![vec![(10, 6); 4]; 2]);
+    assert_eq!(gull[1], mirrored(&gull[0]));
+    assert_eq!(gull[0][1], gull[0][3]);
+    assert_ne!(gull[0][0], gull[0][1]);
+    assert_ne!(gull[0][1], gull[0][2]);
+}
+
+/// A loop with each cel turned to face the other way.
+fn mirrored(cels: &[Vec<Vec<Option<u8>>>]) -> Vec<Vec<Vec<Option<u8>>>> {
+    cels.iter()
         .map(|cel| {
             cel.iter()
                 .map(|row| row.iter().rev().copied().collect())
                 .collect()
         })
-        .collect();
-    assert_eq!(sailor[5], mirrored);
+        .collect()
 }

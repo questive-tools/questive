@@ -68,9 +68,9 @@ The examples' pictures and frames are original works made for Questive and are M
 |---|---|---|
 | `docs/examples/lighthouse-keeper/art/beach.agp` | `art/beach.py` in the same example, unchanged from tutorial chapter 4's | Written as AGI picture commands, without an editor |
 | `docs/examples/lighthouse-keeper/art/keeper/*.png`, `art/gull/*.png` | `art/frames.py` in the same example | Drawn as rows of letters and written as PNG frames, without an editor |
-| `docs/examples/the-squall/art/sailor/*.png` | `art/frames.py` in the same example, which takes loops 0 to 3 unchanged from the stowaway's script | Drawn as rows of letters and written as PNG frames, without an editor |
+| `docs/examples/the-squall/art/sailor/*.png`, `art/gull/*.png` | `art/frames.py` in the same example, which takes the sailor's loops 0 to 3 unchanged from the stowaway's script | Drawn as rows of letters and written as PNG frames, without an editor |
 
-The squall example's pictures and gull are the lighthouse keeper's and tutorial chapter 4's, where they are.
+The squall example's pictures are the lighthouse keeper's and tutorial chapter 4's, where they are.
 
 The gull's feather example has no art of its own: it uses the lighthouse keeper's frames and beach picture, and tutorial chapter 4's cove picture, where they are.
 
