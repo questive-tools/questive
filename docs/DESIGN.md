@@ -565,7 +565,7 @@ Switching any number of times between views the room has loaded adds no entries,
 
 ### Scripted reactions
 
-Accepted for #171, Stage 1, as another single exception to the [feature freeze](#tutorial-driven-development-and-feature-freeze), like [Moving ego to a room](#moving-ego-to-a-room) for #143, and not a wider lifting of it. A game can take `ego` from the player for a moment and move and animate it itself without leaving the room. For example, `ego` could be knocked back when something hits it, and then the player would get it back. Stage 2 (patrols by other objects) and Stage 3 (contact between objects) are designed separately. The design below is meant to be reused by both, not replaced. The interpreter facts behind it are in [Scripted motion and one-shot animation on AGI 2](research/agi-scripted-motion.md).
+Accepted for #171, Stage 1, as another single exception to the [feature freeze](#tutorial-driven-development-and-feature-freeze), like [Moving ego to a room](#moving-ego-to-a-room) for #143, and not a wider lifting of it. A game can take `ego` from the player for a moment and move and animate it itself without leaving the room. For example, `ego` could be knocked back when something hits it, and then the player would get it back. Stage 2 ([patrols](#patrols) by other objects) and Stage 3 (contact between objects) are designed separately. The design below is meant to be reused by both, not replaced. The interpreter facts behind it are in [Scripted motion and one-shot animation on AGI 2](research/agi-scripted-motion.md).
 
 ```text
 view graham_view {
@@ -765,7 +765,97 @@ The play and the walk start together, and the handler goes on at once. The playe
 
 **Out of scope for Stage 1:** walking to absolute coordinates (`walk_to`, wanted by Stage 2's patrols), scripted motion and animation of objects other than `ego`, `with` for anything else, nested `with` blocks, waiting inside a handler, choosing the starting cel, playing a loop backwards or repeatedly, configurable standing poses, contact between objects, and protection periods after a hit (Stage 3).
 
-**Status.** Stage 1 is complete for AGI 2. It was split into #177 to #181: `with ego.suspend_control`, `ego.has_control()`, `ego.x()`, `ego.y()` and `ego.is_facing(DIRECTION)` (#177), turning in views with five or more loops (#178), scripted walks: `ego.walk`, `ego.walk_blocked()`, `on walk_end(ego)` and `ego.stop()` (#179), and one-shot animations: `ego.play`, `ego.release_loop()`, `ego.has_loop` and `on play_end(ego)` (#180). [The squall](examples/the-squall/README.md) is an example. The two interpreters agreed on all of these, separately and together, and [the AGI backend](agi-backend.md#scripted-reactions-together) records that and what they cost. What only the compiler's tests cover, and what physical hardware has still to show, is listed in [the research](research/agi-scripted-motion.md#to-verify). The Dino Family demo, the first game to use them outside this repository, knocks its hero back this way in [plicease/agi-dino-family#12](https://github.com/plicease/agi-dino-family/pull/12), and the two interpreters agreed on that too. Stages 2 and 3, patrols and contact, are not designed yet (#171).
+**Status.** Stage 1 is complete for AGI 2. It was split into #177 to #181: `with ego.suspend_control`, `ego.has_control()`, `ego.x()`, `ego.y()` and `ego.is_facing(DIRECTION)` (#177), turning in views with five or more loops (#178), scripted walks: `ego.walk`, `ego.walk_blocked()`, `on walk_end(ego)` and `ego.stop()` (#179), and one-shot animations: `ego.play`, `ego.release_loop()`, `ego.has_loop` and `on play_end(ego)` (#180). [The squall](examples/the-squall/README.md) is an example. The two interpreters agreed on all of these, separately and together, and [the AGI backend](agi-backend.md#scripted-reactions-together) records that and what they cost. What only the compiler's tests cover, and what physical hardware has still to show, is listed in [the research](research/agi-scripted-motion.md#to-verify). The Dino Family demo, the first game to use them outside this repository, knocks its hero back this way in [plicease/agi-dino-family#12](https://github.com/plicease/agi-dino-family/pull/12), and the two interpreters agreed on that too. Stage 2 is proposed in [Patrols](#patrols), and Stage 3, contact, is not designed yet (#171).
+
+### Patrols
+
+Proposed for #171, Stage 2, and not accepted yet. It would be another single exception to the [feature freeze](#tutorial-driven-development-and-feature-freeze), as Stage 1 was. An unmanaged object can walk by itself while the player walks `ego`, for example to and fro between two places. It reuses the queries, the `walk_end` event and `stop` of [Scripted reactions](#scripted-reactions), and adds one method, `walk_to`. The interpreter facts behind it are in [the research](research/agi-scripted-motion.md#walks-of-other-objects).
+
+```text
+view zza_view {
+    // Loop 0 rolls right, and loop 1 rolls left.
+    directory = "art/zza/";
+}
+
+unmanaged object zza {
+    view = zza_view;
+}
+
+room school {
+    on enter {
+        zza.show(20, 140);
+        zza.walk_to(120, 140, 2);
+    }
+
+    // At each end, turn round.
+    on walk_end(zza) {
+        if zza.is_facing(east) {
+            zza.walk_to(20, 140, 2);
+        } else {
+            zza.walk_to(120, 140, 2);
+        }
+    }
+}
+```
+
+There is no `patrol` statement. A handler that starts the next walk gives the same result, and can also pause, change speed, or walk a longer route.
+
+**Methods of an unmanaged object.**
+
+| Method | Kind | Meaning |
+|---|---|---|
+| `OBJECT.walk_to(X, Y);`, `OBJECT.walk_to(X, Y, STEP);` | statement | Starts a walk to that position. |
+| `OBJECT.stop();` | statement | Ends the walk under way, if any, where the object is. |
+| `OBJECT.walk_blocked()` | boolean | Whether the object's last walk was blocked. |
+| `OBJECT.is_facing(DIRECTION)` | boolean | Whether the object faces that way. |
+| `OBJECT.x()`, `OBJECT.y()` | integer | Its position, as for `show`. |
+
+- `X` and `Y` are compile-time-known, as for [`show`](#decorative-animated-objects), and checked in the same way, so a target is always on the screen. The check covers every loop that walking can show, not only loop 0, and for an object that walks, so does the check of `show`. `STEP` is as for `ego.walk`: compile-time-known, at least 1, and 1 by default.
+- These are errors in `on draw` and in the initializers of areas' bindings, as the room has not set up its objects yet. The statements and queries can be used in every other handler.
+- Until an object is shown in a room, `x()` and `y()` are 0.
+- `ego` keeps `walk`, and other objects have `walk_to`. `ego.walk_to`, and `walk`, `play`, `release_loop`, `has_loop` or `has_control` on another object, are source-located errors at the method name, with a note that names the method to use if there is one. So is any of the methods above on a managed object, whose place is its location in the world.
+
+**Walking.**
+
+- The object moves `STEP` pixels each time the target moves objects, on both axes at once until it is level with its target on one of them, and then straight. A walk along a row or a column is straight all the way.
+- The walk ends when the object is less than `STEP` pixels from its target on both axes, so a distance that is a multiple of `STEP` is exact. A leg that falls short does not add up over a patrol, because each target is a fixed place, not a distance.
+- It is **blocked** if the picture's control lines keep the object from moving. It does not look for a way round. So a patrol that meets an obstacle turns back, and nothing is left waiting. An object that is not shown is blocked too.
+- **It always ends**, and never within the statement that starts it, even if the object is already there. Then the `on walk_end(OBJECT)` handlers run, and `walk_blocked()` says which way it ended, as for `ego`.
+- A new `walk_to` replaces the walk under way, which ends without its `on walk_end`. So do `stop` and a room change.
+- `show` during a walk moves the object, and the walk goes on from there to the same target.
+- The object may walk above the horizon. It passes through `ego` and other objects, which never block it, and it never takes an exit. Noticing contact is Stage 3.
+- An object's walk has nothing to do with the player's control. `ego.has_control()` stays true, and a [managed hold](#control-of-ego) does not wait for it. So a patrol goes on while `ego` is knocked back.
+
+**Turning.** Unlike a scripted walk of `ego`, which keeps its loop so that `ego` can recoil, **the object shows the loop for the way it is moving**: with four or more loops, loops 0 to 3 for right, left, down and up; with two or three, loop 0 for right and loop 1 for left, keeping its loop when it moves straight up or down; with one, always loop 0. A diagonal counts as right or left. Loops 4 and up are never shown, on any interpreter.
+
+- `is_facing` reports the way the object last walked, remembered as for `ego`, so it works in a view with one loop too. It is `east` when a room is entered, and a walk to where the object already stands does not change it.
+- The object goes on cycling through its loop's cels, whether it walks, is blocked or stands, as an object that is only shown does. A standing pose for objects, and [`walk_from`](#keeping-the-standing-pose-out-of-the-walk) for them, are left for later.
+
+**Handlers.** `on walk_end(OBJECT)` is as for `ego`, in rooms and areas. When several walks end in the same moment, all have ended before any handler runs. The handlers run for `ego` first and then for each object in declaration order, and the `on play_end` handlers after them. Each object's event is its own: a `walk_to` or `stop` discards only that object's pending event, and a room change discards them all. An object's own declaration still has no `on walk_end`.
+
+**Rooms, saving and restarting.** An object walks only while the player is in the room. Leaving ends its walk without a handler, and `on enter` starts it again, from the beginning. Every entry starts with the object not shown, in loop 0 and facing `east`. Saving and restoring keep a walk as it was, with its target, step and facing.
+
+**On AGI.** The main points were tried on interpreter 2.936 and ScummVM with [the probe](research/agi-scripted-motion.md#walks-of-other-objects).
+
+- **`move.obj` is used**, although `ego.walk` avoids it. The two reasons were that a play uses the same byte, and that `move.obj` changes who controls `ego`. Neither applies to an object that cannot play. The step that a stopped `move.obj` leaves behind does not matter either, as the object moves only by another `walk_to`, which sets its own. If `play` is ever added for other objects, this must change, for example to steering with `set.dir`.
+- **Blocked walks.** `move.obj` never ends when a control line is in the way. In each cycle of a walk, logic 0 compares the object's position with the last one. If it has not moved for two cycles running, logic 0 runs `stop.motion` and the walk is blocked.
+- **Entry.** `animate.obj` resets the motion but not the loop, so the room also runs `set.loop(oN, 0)` for an object that walks, before `set.cel`, and clears its flags. Without that, an object that left a room rolling left would come back in loop 1.
+- **Views with five or more loops** are turned by logic 0, as for `ego`, since only 2.936 turns them by itself.
+- **Cost.** One patrolling object made the probe's room about 4% slower at XT speed in DOSBox-X. That is without a view of five or more loops or `is_facing`, which add a little. Nothing was measured on physical hardware.
+- **Storage.** Each object that walks needs about two variables and four flags, and one more variable if the game asks for its facing. They are reserved only for objects that walk, and running out is a source-located error. A game without `walk_to` compiles to the same bytes as before.
+
+**Decisions to make.** The maintainer has chosen `walk_to` with `on walk_end` over a `patrol` statement. The rest is proposed:
+
+1. The object turns the way it moves, although a scripted walk of `ego` does not turn it.
+2. A blocked walk ends and runs `on walk_end`, like one that arrives.
+3. Targets are compile-time-known, as in `show`. Targets worked out while the game runs can be added later.
+4. Only unmanaged objects can walk.
+5. `ego.walk_to`, and `play` for other objects, are left out.
+6. An object keeps cycling its cels while it stands.
+
+**Testing.** On interpreter 2.936 and ScummVM, with a small test game: patrols in views of one to six loops; targets that are and are not a multiple of `STEP` away, diagonal, at each edge, above the horizon and where the object stands; walks that a control line blocks on the way and at the start; an object that is not shown, and one shown again on the way; `stop`, a replaced walk, and each of them in an earlier handler of the same event; two objects and `ego` whose walks end in the same moment, with handlers in an area and its room; a patrol during the player's walk and during a knockback; leaving the room on the way and coming back; saving, restoring and restarting on the way; and games without `walk_to`, which must not change. Tests on physical hardware are deferred, as for Stage 1.
+
+**After it is accepted,** the work is one ticket for the compiler with its test game, and one for an example, such as a gull that flies to and fro over [the squall](examples/the-squall/README.md). The Dino Family demo can then have Zza patrol. With only one frame of his art, he slides until his rolling loops are drawn.
 
 ## Future game-wide initialization
 
@@ -1275,7 +1365,7 @@ room cove {
 - **Visibility and lifetime.** Every entry to a room starts with no decorative objects shown. `show` makes the object visible from then until the player leaves the room, and does not change its logical location. Showing an object that is already shown moves it to the new position. It stays visible and keeps its animation phase: the animation does not restart, and no other object is used. Hiding an object is deferred.
 - **Saving, restoring and restarting.** Restoring brings back the scene as it was saved, including the objects shown and their positions, without running `on enter`, so a crab found before saving is not found again. Restarting begins with none shown. On AGI this is the interpreter's own saved state, with no visibility flags of Questive's own.
 - **Defaults.** Decorative objects do not collide with `ego` or with each other, may be placed above the horizon, and never take exits. Their depth comes from their bottom row, like `ego`'s, so `ego` passes in front of or behind them. The target's picture priority and control lines still apply, so on AGI an object whose bottom row touches a block line is moved to a nearby position when it is drawn, and may not appear exactly where requested. `qvc` does not analyse picture priority screens. A fixed or configurable priority is deferred.
-- **Animation.** An object shown cycles continuously through the cels of loop 0 of its view, natively, with no per-cycle logic. A view sets its pace by repeating cels. So that objects sharing a view do not move in step, each starts at a different cel, chosen deterministically when it is first shown in a room: on AGI, its object number modulo the number of cels in loop 0. Showing it again does not change its phase. Configurable animation intervals and movement are deferred; the crab is animated in place, and does not scuttle anywhere.
+- **Animation.** An object shown cycles continuously through the cels of loop 0 of its view, natively, with no per-cycle logic. A view sets its pace by repeating cels. So that objects sharing a view do not move in step, each starts at a different cel, chosen deterministically when it is first shown in a room: on AGI, its object number modulo the number of cels in loop 0. Showing it again does not change its phase. Configurable animation intervals and movement are deferred; the crab is animated in place, and does not scuttle anywhere. Movement is proposed in [Patrols](#patrols).
 - **Brought forward from M8.** M5.5 brings forward only object declarations other than `ego` with a `view`, the backend's mapping from objects to graphical objects, and the `show` method. Locations, inventory, portability, containers, scenery semantics, classes and the rest of the object model stay in their planned milestones. M8 adds locations, inventory and portability (see [Objects, locations and inventory](#objects-locations-and-inventory)).
 
 On AGI, `ego` is animated object 0, and the other objects that are drawn, unmanaged objects and managed objects with a `view` (see [Objects, locations and inventory](#objects-locations-and-inventory)), get the numbers 1 to 15 in declaration order, for the whole game. The generated `OBJECT` file allows 16 animated objects, so a 16th such object is a source-located error. This is a limit of the current AGI backend, not of the language; reusing numbers between rooms may come later. The AGI details are in [agi-backend.md](agi-backend.md).
