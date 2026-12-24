@@ -174,7 +174,7 @@ impl Widths {
                 self.files.entry(path.clone()).or_insert_with(|| {
                     eprintln!(
                         "error: cannot read `{}`: {error}",
-                        escape(&shown_path(&path))
+                        escape(&config::shown_path(&path))
                     );
                     None
                 });
@@ -182,7 +182,7 @@ impl Widths {
             }
         };
         let width = *self.files.entry(path.clone()).or_insert_with(|| {
-            let shown = shown_path(&path);
+            let shown = config::shown_path(&path);
             match fs::read(&path) {
                 Ok(bytes) => match config::fmt_max_width(&shown, &bytes) {
                     Ok(width) => Some(width.unwrap_or(DEFAULT_MAX_WIDTH)),
@@ -201,24 +201,11 @@ impl Widths {
             eprintln!(
                 "error: `{}` is left unchanged, as `{}` has errors",
                 escape(name),
-                escape(&shown_path(&path))
+                escape(&config::shown_path(&path))
             );
         }
         width
     }
-}
-
-/// A path as messages show it: relative to the current directory if it is
-/// in it, and otherwise whole.
-fn shown_path(path: &Path) -> String {
-    let relative = std::env::current_dir()
-        .and_then(fs::canonicalize)
-        .ok()
-        .and_then(|cwd| path.strip_prefix(cwd).ok().map(Path::to_path_buf));
-    relative
-        .unwrap_or_else(|| path.to_path_buf())
-        .display()
-        .to_string()
 }
 
 /// The canonical directory from which standard input's `qv.toml` is looked

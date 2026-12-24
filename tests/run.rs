@@ -121,6 +121,8 @@ impl Test {
         std::fs::create_dir(dir.join("source")).unwrap();
         let game = dir.join("source").join("my game.qv");
         std::fs::write(&game, source).unwrap();
+        // The project's settings, none, so that none are looked for further up.
+        std::fs::write(dir.join("qv.toml"), "").unwrap();
         Test {
             dir,
             game,
@@ -138,11 +140,39 @@ impl Test {
             .arg(&self.game)
             .env("MOCK_LOG", self.dir.join("log"))
             // An empty directory, so that no test can start a real emulator.
-            .env("PATH", &self.temporary);
+            .env("PATH", &self.temporary)
+            // Not the settings of whoever runs the tests.
+            .env("HOME", self.home())
+            .env("USERPROFILE", self.home())
+            .env("APPDATA", self.home().join("settings"))
+            .env("XDG_CONFIG_HOME", self.home().join("settings"));
         for variable in ["TMPDIR", "TMP", "TEMP"] {
             command.env(variable, &self.temporary);
         }
         command
+    }
+
+    /// The user's home directory, which need not exist.
+    fn home(&self) -> PathBuf {
+        self.dir.join("home")
+    }
+
+    /// Writes the project's `qv.toml`.
+    fn project_settings(&self, text: &str) {
+        std::fs::write(self.dir.join("qv.toml"), text).unwrap();
+    }
+
+    /// Writes the user's own `qv.toml`, and returns its path.
+    fn user_settings(&self, text: &str) -> PathBuf {
+        let settings = if cfg!(target_os = "macos") {
+            self.home().join("Library/Application Support")
+        } else {
+            self.home().join("settings")
+        };
+        let dir = settings.join("questive");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("qv.toml"), text).unwrap();
+        dir.join("qv.toml")
     }
 
     /// The same, with the mock runner given by its path.
@@ -171,7 +201,7 @@ impl Test {
 
 /// Makes a directory with the files `names`, each holding its own name.
 fn directory(dir: PathBuf, names: &[&str]) -> PathBuf {
-    std::fs::create_dir(&dir).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
     for name in names {
         std::fs::write(dir.join(name), name).unwrap();
     }
@@ -300,6 +330,7 @@ fn other_modes_are_rejected() {
     // The runner's options are only for `--run`.
     for option in [
         &["--windowed"][..],
+        &["--fullscreen"],
         &["--runner-path", "scummvm"],
         &["--runner", "scummvm"],
         &["--interpreter", "sq2"],
@@ -833,4 +864,144 @@ fn the_temporary_directory_is_private() {
     assert!(sent.unwrap().success());
     child.wait().unwrap();
     assert_eq!(mode.map(|mode| mode & 0o777), Some(0o700));
+}
+
+/// User settings with the mock for ScummVM and DOSBox-X, and interpreters in
+/// the home directory.
+fn whole_user_settings(test: &Test) -> String {
+    directory(
+        test.home().join("sq2"),
+        &["SIERRA.COM", "AGI", "AGIDATA.OVL"],
+    );
+    std::fs::write(test.home().join("agi16.exe"), dos_program()).unwrap();
+    let mock = mock().display();
+    format!(
+        "[run.scummvm]\nrunner_path = '{mock}'\n\
+         [run.sierra]\ninterpreter = '~/sq2'\nrunner_path = '{mock}'\n\
+         [run.agi16]\ninterpreter = '~/agi16.exe'\nrunner_path = '{mock}'\n"
+    )
+}
+
+/// The command line wins over the project, which wins over the user.
+#[test]
+fn settings_have_an_order() {
+    let test = Test::new("settings", HELLO);
+    let paths = whole_user_settings(&test);
+    let (scummvm, sierra, agi16) = ("--auto-detect", "SIERRA", "call PLAY.BAT");
+    let user_agi16 = "[run]\nrunner = 'agi16'\nwindowed = true\n";
+    for (user, project, args, start, full) in [
+        ("", "", &[][..], scummvm, true),
+        (user_agi16, "", &[], agi16, false),
+        (user_agi16, "[fmt]\nmax_width = 7", &[], agi16, false),
+        (user_agi16, "[run]\nrunner = 'sierra'", &[], sierra, false),
+        (user_agi16, "[run]\nwindowed = false", &[], agi16, true),
+        (
+            "",
+            "[run]\nrunner = 'sierra'\nwindowed = true",
+            &[],
+            sierra,
+            false,
+        ),
+        (
+            user_agi16,
+            "",
+            &["--runner", "sierra", "--fullscreen"],
+            sierra,
+            true,
+        ),
+        (
+            "",
+            "[run]\nrunner = 'agi16'",
+            &["--runner", "scummvm", "--windowed"],
+            scummvm,
+            false,
+        ),
+    ] {
+        test.user_settings(&format!("{user}{paths}"));
+        test.project_settings(project);
+        let out = test.command(args).env("MOCK_AGI16", "0").output().unwrap();
+        let case = format!("{user:?} {project:?} {args:?}");
+        assert!(out.status.success(), "{case}: {}", stderr(&out));
+        let log = test.log().unwrap();
+        assert!(log.contains(&start.to_string()), "{case}: {log:?}");
+        let is_full = ["-fullscreen", "--fullscreen"]
+            .iter()
+            .any(|option| log.contains(&option.to_string()));
+        assert_eq!(is_full, full, "{case}");
+        test.assert_clean();
+        std::fs::remove_file(test.dir.join("log")).unwrap();
+    }
+}
+
+/// Paths on the command line win over the user's, which here lead nowhere.
+#[test]
+fn paths_can_be_given_instead_of_the_users() {
+    let test = Test::new("settings paths", HELLO);
+    let nowhere = "interpreter = '~/none'\nrunner_path = '~/none'\n";
+    test.user_settings(&format!("[run.sierra]\n{nowhere}"));
+    let mut command = sierra(&test);
+    let out = command.arg("--runner-path").arg(mock()).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(test.log().is_some());
+    // Without them, the user's are used.
+    let out = test.command(&["--runner", "sierra"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("none"), "{}", stderr(&out));
+}
+
+/// A project can be someone else's, and must not choose what is run.
+#[test]
+fn a_project_cannot_choose_the_program() {
+    let test = Test::new("settings project", HELLO);
+    let own = test.user_settings("");
+    test.project_settings(&whole_user_settings(&test));
+    let out = test.command(&[]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = stderr(&out);
+    assert!(stderr.contains("cannot set `scummvm`"), "{stderr}");
+    assert!(stderr.contains(&*own.to_string_lossy()), "{stderr}");
+    assert!(test.log().is_none());
+    test.assert_clean();
+}
+
+#[test]
+fn settings_with_errors_are_reported() {
+    let test = Test::new("settings errors", HELLO);
+    test.user_settings("[run]\nwindowed = 1");
+    test.project_settings("[run]\nrunner = 'x'");
+    let out = test.mocked(&[]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    // Those of both files.
+    let shown = stderr(&out);
+    assert!(shown.contains("`windowed` must be"), "{shown}");
+    assert!(shown.contains("`runner` must be"), "{shown}");
+    assert!(test.log().is_none());
+    // Compiling does not read them.
+    let mut command = Command::new(env!("CARGO_BIN_EXE_qvc"));
+    command.env("XDG_CONFIG_HOME", test.home().join("settings"));
+    let out = command.arg("--check").arg(&test.game).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+
+    // Where a runner without an interpreter was set.
+    test.user_settings("");
+    test.project_settings("[run]\nrunner = 'sierra'");
+    let out = test.mocked(&[]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let shown = stderr(&out);
+    assert!(shown.contains("the runner `sierra`, set in `"), "{shown}");
+    assert!(shown.contains("--interpreter <PATH>"), "{shown}");
+    assert!(test.log().is_none());
+}
+
+/// The nearest `qv.toml` can be the user's own, which may give paths.
+#[test]
+fn a_game_beside_the_users_settings_can_be_played() {
+    let test = Test::new("settings beside", HELLO);
+    let settings = test.user_settings(&whole_user_settings(&test));
+    let game = settings.with_file_name("game.qv");
+    std::fs::copy(&test.game, &game).unwrap();
+    let test = Test { game, ..test };
+    let out = test.command(&[]).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(test.log().is_some());
 }

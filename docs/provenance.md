@@ -13,7 +13,7 @@ Questive's own code and documentation are MIT licensed ([LICENSE](../LICENSE)). 
 | `ignore` | Searching directories for `qvfmt`, skipping what git ignores | Unlicense OR MIT |
 | `png` | Reading the PNG frames of views declared with `directory` | MIT OR Apache-2.0 |
 | `tempfile` | The temporary directory of `qvc --run` | MIT OR Apache-2.0 |
-| `toml` | Reading `qvfmt`'s settings from `qv.toml` | MIT OR Apache-2.0 |
+| `toml` | Reading the settings of `qvfmt` and `qvc --run` from `qv.toml` | MIT OR Apache-2.0 |
 | `unicode-width` | Terminal display width for diagnostic underlines | MIT OR Apache-2.0 |
 | `winapi-util` | On Windows only, counting a file's hard links, so `qvfmt` does not rewrite a file with several | Unlicense OR MIT |
 
