@@ -49,6 +49,15 @@ const GRAPHICS_FILES: [&str; 8] = [
     "VG_GRAF.OVL",
 ];
 
+/// The batch file that runs agi16, in the game's directory.
+const AGI16_BATCH: &str = "PLAY.BAT";
+
+/// Where it puts what agi16 prints, and agi16's exit status if that is not 0.
+/// DOSBox-X ends when agi16 does, so they would not be seen on its screen, and
+/// its own status does not tell.
+const AGI16_OUTPUT: &str = "AGI16.OUT";
+const AGI16_STATUS: &str = "AGI16.ERR";
+
 /// What plays the game.
 #[derive(Debug)]
 pub enum Runner {
@@ -56,6 +65,8 @@ pub enum Runner {
     ScummVm,
     /// Sierra's interpreter, from the directory `interpreter`, in DOSBox-X.
     Sierra { interpreter: PathBuf },
+    /// agi16, whose program is the file `interpreter`, in DOSBox-X.
+    Agi16 { interpreter: PathBuf },
 }
 
 impl Runner {
@@ -63,7 +74,7 @@ impl Runner {
     fn program(&self) -> &'static str {
         match self {
             Runner::ScummVm => "scummvm",
-            Runner::Sierra { .. } => "dosbox-x",
+            Runner::Sierra { .. } | Runner::Agi16 { .. } => "dosbox-x",
         }
     }
 
@@ -71,7 +82,7 @@ impl Runner {
     pub fn name(&self) -> &'static str {
         match self {
             Runner::ScummVm => "ScummVM",
-            Runner::Sierra { .. } => "DOSBox-X",
+            Runner::Sierra { .. } | Runner::Agi16 { .. } => "DOSBox-X",
         }
     }
 }
@@ -104,6 +115,8 @@ pub enum RunError {
     },
     /// The interpreter's directory has files whose names are one name to DOS.
     AmbiguousInterpreter { path: PathBuf, names: Vec<String> },
+    /// The file given as agi16 is not a DOS program.
+    NotAProgram(PathBuf),
     /// The runner could not be started, or waited for.
     Runner { program: PathBuf, error: io::Error },
 }
@@ -113,9 +126,18 @@ pub enum RunError {
 pub struct Played {
     /// The status for `qvc` to exit with: the runner's own, if it has one.
     pub status: u8,
-    /// What to tell the user if the runner failed.
-    pub failure: Option<String>,
-    /// What the runner printed, if it failed and that was not shown.
+    /// What to tell the user if the game could not be played to its end.
+    pub failure: Option<Failure>,
+}
+
+/// How the runner, or the interpreter it ran, failed.
+#[derive(Debug)]
+pub struct Failure {
+    /// Which program failed.
+    pub program: String,
+    /// Its exit status, or what else ended it, in words.
+    pub status: String,
+    /// What it printed, if that was not shown.
     pub log: String,
 }
 
@@ -156,57 +178,101 @@ fn prepare() -> Result<tempfile::TempDir, RunError> {
 
 /// Runs `play` with the temporary directory, then deletes that, whatever the
 /// result.
-fn play_in(
-    dir: tempfile::TempDir,
-    play: impl FnOnce(&Path) -> Result<Option<ExitStatus>, RunError>,
-) -> Ended {
-    let result = play(dir.path()).map(|status| {
-        let mut played = played(status);
-        if played.failure.is_some() {
-            let log = std::fs::read(dir.path().join(LOG)).unwrap_or_default();
-            played.log = String::from_utf8_lossy(&log).into_owned();
-        }
-        played
-    });
+fn play_in(dir: tempfile::TempDir, play: impl FnOnce(&Path) -> Result<Played, RunError>) -> Ended {
+    let result = play(dir.path());
     Ended {
         result,
         left: delete(dir),
     }
 }
 
-/// What the runner's status, or `None` for an interruption, means for `qvc`.
-fn played(status: Option<ExitStatus>) -> Played {
-    let (status, failure) = match status {
-        None => (INTERRUPTED_STATUS, None),
-        Some(status) if status.success() => (0, None),
-        // A runner ended by a signal has no status of its own.
-        Some(status) => (
-            status
-                .code()
-                .and_then(|code| u8::try_from(code).ok())
-                .filter(|&code| code != 0)
-                .unwrap_or(1),
-            Some(status.to_string()),
-        ),
+/// What the status of the runner `program`, or `None` for an interruption,
+/// means for `qvc`. `dir` still has the files it wrote.
+fn played(status: Option<ExitStatus>, program: &Path, dir: &Path) -> Played {
+    let read = |path: PathBuf| {
+        let text = std::fs::read(path).unwrap_or_default();
+        String::from_utf8_lossy(&text).into_owned()
     };
+    let Some(status) = status else {
+        return Played {
+            status: INTERRUPTED_STATUS,
+            failure: None,
+        };
+    };
+    if !status.success() {
+        // A runner ended by a signal has no status of its own.
+        let code = status.code().and_then(|code| u8::try_from(code).ok());
+        return Played {
+            status: code.filter(|&code| code != 0).unwrap_or(1),
+            failure: Some(Failure {
+                program: program.display().to_string(),
+                status: status.to_string(),
+                log: read(dir.join(LOG)),
+            }),
+        };
+    }
+    // Only agi16 leaves this.
+    let game = dir.join("game");
+    let status = read(game.join(AGI16_STATUS)).trim().parse().unwrap_or(0);
     Played {
         status,
-        failure,
-        log: String::new(),
+        failure: (status != 0).then(|| Failure {
+            program: "agi16".to_string(),
+            status: format!("exit status: {status}"),
+            log: read(game.join(AGI16_OUTPUT)),
+        }),
     }
 }
 
-/// The interpreter's files to put with the game, with their names. Only those
-/// are read from its directory, which can hold a whole game. DOS ignores the
-/// case of names, so this does too.
-fn interpreter_files(runner: &Runner) -> Result<Vec<OutputFile>, RunError> {
-    let Runner::Sierra { interpreter } = runner else {
-        return Ok(Vec::new());
-    };
-    let cannot_read = |path: &Path, error| RunError::Interpreter {
+fn cannot_read(path: &Path, error: io::Error) -> RunError {
+    RunError::Interpreter {
         path: path.to_path_buf(),
         error,
-    };
+    }
+}
+
+/// The interpreter's files to put with the game, with their names.
+fn interpreter_files(runner: &Runner) -> Result<Vec<OutputFile>, RunError> {
+    match runner {
+        Runner::ScummVm => Ok(Vec::new()),
+        Runner::Sierra { interpreter } => sierra_files(interpreter),
+        Runner::Agi16 { interpreter } => agi16_files(interpreter),
+    }
+}
+
+/// agi16's program, and a batch file to run it.
+fn agi16_files(program: &Path) -> Result<Vec<OutputFile>, RunError> {
+    let data = std::fs::read(program).map_err(|e| cannot_read(program, e))?;
+    if !data.starts_with(b"MZ") {
+        return Err(RunError::NotAProgram(program.to_path_buf()));
+    }
+    // `if errorlevel` is true for any status from that one up.
+    let statuses = [4, 3, 2, 1];
+    let mut batch = format!("@echo off\nAGI16 /errout > {AGI16_OUTPUT}\n");
+    for status in statuses {
+        batch += &format!("if errorlevel {status} goto s{status}\n");
+    }
+    batch += "goto end\n";
+    for status in statuses {
+        batch += &format!(":s{status}\necho {status} > {AGI16_STATUS}\ngoto end\n");
+    }
+    batch += ":end\n";
+    Ok(vec![
+        OutputFile {
+            name: "AGI16.EXE",
+            data,
+        },
+        OutputFile {
+            name: AGI16_BATCH,
+            data: batch.replace('\n', "\r\n").into_bytes(),
+        },
+    ])
+}
+
+/// The files of Sierra's interpreter. Only those are read from its directory,
+/// which can hold a whole game. DOS ignores the case of names, so this does
+/// too.
+fn sierra_files(interpreter: &Path) -> Result<Vec<OutputFile>, RunError> {
     let mut files: Vec<OutputFile> = Vec::new();
     let mut names = Vec::new();
     let mut missing = REQUIRED_FILES.to_vec();
@@ -234,7 +300,7 @@ fn interpreter_files(runner: &Runner) -> Result<Vec<OutputFile>, RunError> {
     let ambiguous: Vec<_> = names.iter().filter(|name| same(name)).collect();
     if !ambiguous.is_empty() {
         return Err(RunError::AmbiguousInterpreter {
-            path: interpreter.clone(),
+            path: interpreter.to_path_buf(),
             names: ambiguous
                 .into_iter()
                 .map(|(_, name)| name.clone())
@@ -245,7 +311,7 @@ fn interpreter_files(runner: &Runner) -> Result<Vec<OutputFile>, RunError> {
         Ok(files)
     } else {
         Err(RunError::NotAnInterpreter {
-            path: interpreter.clone(),
+            path: interpreter.to_path_buf(),
             missing,
         })
     }
@@ -260,22 +326,21 @@ pub fn program(options: &Options) -> &Path {
 }
 
 /// Writes the game in `dir`, with the interpreter's files, and plays it.
-/// Returns the runner's status, or `None` if `qvc` was interrupted.
 fn play(
     files: &[OutputFile],
     interpreter: &[OutputFile],
     options: &Options,
     dir: &Path,
-) -> Result<Option<ExitStatus>, RunError> {
+) -> Result<Played, RunError> {
     let game = dir.join("game");
     write_files(&game, files, false).map_err(RunError::Output)?;
     write_files(&game, interpreter, false).map_err(RunError::Output)?;
     let saves = dir.join("saves");
     std::fs::create_dir(&saves).map_err(RunError::Directory)?;
-    if INTERRUPTED.load(Ordering::SeqCst) {
-        return Ok(None);
-    }
     let program = program(options);
+    if INTERRUPTED.load(Ordering::SeqCst) {
+        return Ok(played(None, program, dir));
+    }
     let failed = |error| RunError::Runner {
         program: program.to_path_buf(),
         error,
@@ -286,7 +351,13 @@ fn play(
             command.args(scummvm_arguments(dir, &game, &saves, options.windowed));
             command
         }
-        Runner::Sierra { .. } => dosbox(program, dir, options.windowed).map_err(failed)?,
+        Runner::Sierra { .. } => {
+            dosbox(program, dir, options.windowed, "SIERRA").map_err(failed)?
+        }
+        Runner::Agi16 { .. } => {
+            let start = format!("call {AGI16_BATCH}");
+            dosbox(program, dir, options.windowed, &start).map_err(failed)?
+        }
     };
     let mut child = command.spawn().map_err(failed)?;
     let ended = wait(&mut child);
@@ -295,7 +366,8 @@ fn play(
         let _ = child.kill();
         let _ = child.wait();
     }
-    ended.map_err(failed)
+    let status = ended.map_err(failed)?;
+    Ok(played(status, program, dir))
 }
 
 /// The arguments with which ScummVM plays `game`, keeping what it writes in
@@ -325,12 +397,12 @@ fn scummvm_arguments(dir: &Path, game: &Path, saves: &Path, windowed: bool) -> V
 /// hundred lines even when all is well.
 const LOG: &str = "dosbox-x.log";
 
-/// The command with which DOSBox-X plays the game in `dir`, and ends when the
-/// interpreter does.
+/// The command with which DOSBox-X plays the game in `dir`, with the DOS
+/// command `start`, and ends when that does.
 ///
 /// It runs in `dir` and mounts the game's directory by its relative name.
 /// `mount` is a DOS command line, in which a path could not be quoted safely.
-fn dosbox(program: &Path, dir: &Path, windowed: bool) -> io::Result<Command> {
+fn dosbox(program: &Path, dir: &Path, windowed: bool, start: &str) -> io::Result<Command> {
     let mut command = command_from_here(program)?;
     // DOSBox-X takes settings from these, even with `-defaultconf`. They could
     // put files outside `dir`, or change the machine.
@@ -359,7 +431,7 @@ fn dosbox(program: &Path, dir: &Path, windowed: bool) -> io::Result<Command> {
     ] {
         command.args(["-set", setting]);
     }
-    for line in ["mount c game", "c:", "SIERRA", "exit"] {
+    for line in ["mount c game", "c:", start, "exit"] {
         command.args(["-c", line]);
     }
     Ok(command)
@@ -467,7 +539,7 @@ mod tests {
 
     /// Ends a run with `result` and a directory that cannot be deleted, which
     /// must be reported, and returns the result.
-    fn undeletable(result: Result<Option<ExitStatus>, RunError>) -> Result<Played, RunError> {
+    fn undeletable(result: Result<Played, RunError>) -> Result<Played, RunError> {
         let mut made = PathBuf::new();
         let ended = play_in(tempfile::tempdir().unwrap(), |dir| {
             made = dir.to_path_buf();
@@ -488,8 +560,11 @@ mod tests {
             return;
         }
         // The game was played.
-        let played = undeletable(Ok(Some(ExitStatus::default())));
-        assert_eq!(played.unwrap().status, 0);
+        let played = undeletable(Ok(Played {
+            status: 3,
+            failure: None,
+        }));
+        assert_eq!(played.unwrap().status, 3);
         // It could not be, and that error is kept.
         let error = RunError::Runner {
             program: "scummvm".into(),

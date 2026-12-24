@@ -47,6 +47,11 @@ fn main() {
         }
         std::fs::write("game/SAVE.1", "x").unwrap();
         println!("the mock's output");
+        // As agi16's batch file would.
+        if let Ok(status) = std::env::var("MOCK_AGI16") {
+            std::fs::write("game/AGI16.OUT", "agi16: a command is missing\r\n").unwrap();
+            std::fs::write("game/AGI16.ERR", format!("{status}\r\n")).unwrap();
+        }
         // Only what the tests need to know: the environment can hold secrets,
         // so no other name, and no value, goes in the log.
         for (name, _) in std::env::vars_os() {
@@ -416,6 +421,64 @@ fn a_directory_without_an_interpreter_is_reported() {
     test.assert_clean();
 }
 
+/// `qvc` with the mock as DOSBox-X, and a made-up agi16.
+fn agi16(test: &Test) -> Command {
+    let program = test.dir.join("my agi16.exe");
+    std::fs::write(&program, "MZ and the rest").unwrap();
+    let mut command = test.mocked(&["--runner", "agi16"]);
+    command.arg("--interpreter").arg(program);
+    command
+}
+
+#[test]
+fn agi16_runs_in_dosbox() {
+    let test = Test::new("agi16", HELLO);
+    let out = agi16(&test).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(out.stdout.is_empty() && out.stderr.is_empty());
+    let log = test.log().unwrap();
+    assert!(log.contains(&"call PLAY.BAT".to_string()), "{log:?}");
+    for file in ["AGI16.EXE", "PLAY.BAT", "VOL.0"] {
+        assert!(log.contains(&format!("file {file}")), "{log:?}");
+    }
+    let program = std::fs::read(test.dir.join("my agi16.exe")).unwrap();
+    assert_eq!(program, b"MZ and the rest");
+    test.assert_clean();
+}
+
+/// DOSBox-X succeeds, but agi16 in it did not.
+#[test]
+fn an_agi16_that_fails_is_reported() {
+    let test = Test::new("agi16 failing", HELLO);
+    let out = agi16(&test).env("MOCK_AGI16", "2").output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = stderr(&out);
+    assert!(stderr.contains("agi16: a command is missing"), "{stderr}");
+    assert!(
+        stderr.contains("`agi16` failed: exit status: 2"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("the mock's output"), "{stderr}");
+    test.assert_clean();
+}
+
+#[test]
+fn an_agi16_that_is_not_a_program_is_reported() {
+    let test = Test::new("agi16 wrong", HELLO);
+    for (path, expected) in [
+        (test.game.clone(), "is not a DOS program"),
+        (test.dir.join("none"), "cannot read `"),
+        (test.dir.clone(), "cannot read `"),
+    ] {
+        let mut command = test.mocked(&["--runner", "agi16"]);
+        let out = command.arg("--interpreter").arg(path).output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(stderr(&out).contains(expected), "{}", stderr(&out));
+    }
+    assert!(test.log().is_none());
+    test.assert_clean();
+}
+
 /// `qvc` with the mock as DOSBox-X, and made-up interpreter files.
 fn sierra(test: &Test) -> Command {
     let files = ["SIERRA.COM", "AGI", "AGIDATA.OVL"];
@@ -547,10 +610,11 @@ fn interpreter_files_that_differ_only_in_case_are_rejected() {
 }
 
 #[test]
-fn an_interpreter_is_for_the_sierra_runner() {
+fn an_interpreter_is_for_the_dos_runners() {
     let test = Test::new("sierra options", HELLO);
     for (args, expected) in [
         (&["--runner", "sierra"][..], "--interpreter <PATH>"),
+        (&["--runner", "agi16"], "--interpreter <PATH>"),
         (&["--interpreter", "sq2"], "only for `--runner sierra`"),
         (&["--runner", "scumm"], "invalid value 'scumm'"),
     ] {
