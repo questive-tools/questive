@@ -92,7 +92,7 @@ python3 patrols/check.py INTERPRETERDIR ends save  # some of them
 [`contact.py`](contact.py) tries ways to notice that `ego` touches another object, for [the research](../agi-scripted-motion.md#contact). It also needs `measure.py`, and writes its sheets to `target/contact`:
 
 ```sh
-python3 contact.py INTERPRETERDIR                    # all ten games
+python3 contact.py INTERPRETERDIR                    # all thirteen games
 python3 contact.py INTERPRETERDIR numbers slow1      # some of them
 python3 contact.py INTERPRETERDIR without far near   # speed, best by themselves
 ```
