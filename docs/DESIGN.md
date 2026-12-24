@@ -872,13 +872,14 @@ room school {
         zza.walk_to(134, 120, 2);
     }
 
-    // Knock ego away from Zza.
+    // Knock ego away from Zza. x() is the left edge, so half the width of
+    // each, 8 pixels here, gives its middle.
     on touch(zza) {
         if ego.has_control() {
-            let $ego_x = ego.x();
-            let $zza_x = zza.x();
+            let $ego_middle = ego.x() + 8;
+            let $zza_middle = zza.x() + 8;
             with ego.suspend_control {
-                if $zza_x < $ego_x {
+                if $zza_middle < $ego_middle {
                     ego.play(5, 1);
                     ego.walk(east, 8, 2);
                 } else {
@@ -893,7 +894,8 @@ room school {
 
 **What touching is.** The two touch when they stand on about the same piece of ground: their bodies overlap from side to side, and their bottom rows are at most 4 rows apart.
 
-- A body is as wide as the first cel of loop 0 of the view it has at the time, and is centred on the cel being shown. So a raised arm or a wider cel in a reaction does not make the body wider. The two overlap when their centres are nearer to each other than half of both widths together.
+- **A body** starts at the left edge, `x()`, and is as wide as the first cel of loop 0 of the view that `ego` or the object has at the time. Other cels do not change it, so a wider cel in a reaction does not make the body wider, and a change of cel does not move it, except where the target must move the whole picture to keep it on the screen or off a control line. A wider cel sticks out of the body on the right.
+- **The overlap is exact.** Two bodies overlap if they share at least one column of pixels: `ego.x() < OBJECT.x() + W` and `OBJECT.x() < ego.x() + E`, where `E` and `W` are the widths of `ego`'s body and the object's. Two that stand side by side without a gap do not touch, whichever is on the left, and whether their widths are odd or even.
 - **Height plays no part.** The bottom row says how far away something stands, as it does for what is drawn in front. `ego` walking well in front of or behind an object does not touch it, although their pictures overlap, and a gull high in the sky does not touch a sailor below.
 - Only the places of the two count. Control lines and scenery between them do not, and nor does whether either is moving. Transparent pixels are part of a body.
 - An object that has not been shown in the room touches nothing.
@@ -907,33 +909,40 @@ room school {
 - If `ego` is already held when they begin to touch, the event still happens. The example ignores it, and there is no other for that touch once `ego` has control again.
 - The check is made once in each cycle, on where the two are then. Two that pass each other completely between one cycle and the next, which takes steps larger than their bodies, are not noticed. Nor is an object that jumps more than 9 rows at once over `ego`'s row.
 
-**Handlers.** `on touch(OBJECT)` is a handler in rooms and areas, like [`on walk_end(OBJECT)`](#patrols), and the same rules hold for its bindings, for fragments, and for the order among areas and rooms. `OBJECT` is an unmanaged object. `ego`, or a managed object, is a source-located error at the argument, with a note.
+**Handlers.** `on touch(OBJECT)` is a handler in rooms and areas, like [`on walk_end(OBJECT)`](#patrols), and the same rules hold for its bindings, for fragments, and for the order among areas and rooms. `OBJECT` is an unmanaged object. `ego`, or a managed object, is a source-located error at the argument, with a note. **`ego` needs a `view`,** as it does for everything in [Scripted reactions](#scripted-reactions): without one it has no place and no body, so `on touch` is a source-located error at the handler, with the message and note that `on walk_end(ego)` has.
 
 - Handlers run after those for the ends of walks and plays, objects in declaration order, and before the key handlers. So if `ego`'s reaction ends in the same moment, `ego` has control again in `on touch`, and can be hit.
 - Which objects have begun to touch `ego` is settled before any handler of that cycle runs. A handler that moves one of them does not take back the event, and `stop` does not either. A room change does.
 - When two objects begin to touch `ego` in the same moment, both events happen. In the example, `ego` no longer has control in the second.
 - Everything that `on walk_end` may contain is allowed, including `ego.move_to`, for a touch that takes `ego` elsewhere.
 
-**Rooms, saving and restarting.** Entering a room starts afresh. If the two touch as soon as `ego` arrives, that is a beginning, and the event happens, so a game should not start an object where `ego` comes in. Saving and restoring keep who is touching and what is left of the 10 cycles.
+**Rooms, saving and restarting.** Entering a room starts afresh.
+
+- **The first check is made in the moment of entry,** after all the `on enter` handlers, of areas and of the room, and before anything moves. So it finds every object where `show` put it, even one that a `walk_to` in the same handler sends away at once.
+- If the two touch then, that is a beginning, and `on touch` runs in the same moment, after the `on enter` handlers. So a game should not show an object where `ego` comes in, unless it means to.
+
+Saving and restoring keep who is touching and what is left of the 10 cycles.
 
 **On AGI.**
 
-- **`distance`** gives the distance between the middles of the bottom rows of two objects, along x and y together, or 255 if one is not drawn. One such instruction and one test are enough while the two are far apart. Only when they are near does the game take the rows from `get.posn`, subtract what lies along y, and compare the rest with the widths. AGI's own test for objects in each other's way, which the backend turns off for every object, only stops them, and tells the game nothing.
-- **Where.** The code goes into the logic of each room that has such a handler, for its own objects. Other rooms, and games without `on touch`, are the same bytes as before.
+- **The overlap** is worked out from `get.posn` of both and the widths, which are constants. The sums are compared as `x + width > other x`, and must not pass 255, so views too wide for that need the terms arranged differently.
+- **`distance`** only saves time. It gives the distance between the middles of the bottom rows of two objects, along x and y together, or 255 if one is not drawn. One such instruction and one test are enough while the two are far apart or the object is not shown. It cannot decide the overlap itself: it rounds the middle of the cel being shown down, so for cels 7 and 16 wide, side by side, it gives 12 with the narrow one on the left and 11 with it on the right. The bound it is compared with allows for that, and for the widest cel of each.
+- AGI's own test for objects in each other's way, which the backend turns off for every object, only stops them, and tells the game nothing.
+- **Where.** The code goes into the logic of each room that has such a handler, for its own objects, after the code that runs on entry, which is in the same cycle, and before the handlers. The interpreter moves objects only after the logic has run. Other rooms, and games without `on touch`, are the same bytes as before.
 - **Storage.** For each object, one variable for the cycles left and one flag for the event, for as long as `ego` is in the room, and some shared temporary variables.
 - **Widths** are known when the game is compiled. If `ego` can have views of different widths, the code tests which one it has.
-- **Cost.** A prototype in front of logic 0 took 95 bytes, and made a small room with one patrol about 3% slower at XT speed in DOSBox-X while the object was far away, and 7% while it was touching. Nothing was measured on physical hardware.
+- **Cost.** A prototype took 95 bytes for one object, and made a small room with one patrol about 3% slower at XT speed in DOSBox-X while the object was far away, and 8% while it was touching. Nothing was measured on physical hardware.
 
 **Decisions.** The maintainer accepted Stage 3 with these choices:
 
 1. One event, `on touch(OBJECT)`, and no query such as `ego.is_touching(OBJECT)`. A query alone would not do, as nothing in a game runs in every cycle to ask it. It can be added when a game needs it.
 2. The 4 rows and the 10 cycles are fixed. Playing the first games with it may show that other numbers are better. A property of the object for either can be added later without changing games that do not have it.
-3. A body's width is that of the view's first cel, not of the cel being shown.
+3. A body starts at `x()` and has the width of the view's first cel, not of the cel being shown.
 4. The protection is part of when two begin to touch, not a separate statement or timer. It is for each object, not for `ego` as a whole.
 5. Only `ego` touches things. Two other objects do not notice each other, and managed objects cannot be touched.
-6. The game chooses which way `ego` is pushed, from `x()`. There is no query for the side.
+6. The game chooses which way `ego` is pushed, from `x()` and the widths it knows. There is no query for the side or for a width.
 
-**Testing.** On interpreter 2.936 and ScummVM, with a small test game: touching from each side, from in front and from behind, at exactly 4 and 5 rows and at the last pixel of overlap; bodies of odd and different widths, with wider cels in the reaction; a view of another width set on the way; an object slower than, as fast as and faster than the knockback, and one that stands still; `ego` standing inside an object; apart for 9 and for 10 cycles; two objects at once; a touch in the moment in which a reaction, or a leg of a patrol, ends; a touch while `ego` is held; one on arrival; an object not shown, and one shown on top of `ego`; `ego.move_to` in the handler; handlers in an area and its room; saving, restoring and restarting while touching; and games without `on touch`, which must not change.
+**Testing.** On interpreter 2.936 and ScummVM, with a small test game: touching from each side, from in front and from behind, at exactly 4 and 5 rows; the last pixel of overlap and the first without, on the left and on the right, for bodies of odd and even widths, while cels are shown that are wider and narrower than the body, by odd and even numbers; pushing away from the middle, with bodies of different widths; a view of another width set on the way; an object slower than, as fast as and faster than the knockback, and one that stands still; `ego` standing inside an object; apart for 9 and for 10 cycles; two objects at once; a touch in the moment in which a reaction, or a leg of a patrol, ends; a touch while `ego` is held; one on arrival, on a first and a second visit, with an object that `on enter` shows overlapping `ego` by one pixel and sends away at once; an object not shown, and one shown on top of `ego`; `ego.move_to` in the handler; handlers in an area and its room; saving, restoring and restarting while touching; and games without `on touch`, which must not change. The compiler's tests also cover the errors, including `ego` without a `view`.
 
 **Implementation.** One ticket for the compiler with its test game, and one for an example. Then the Dino Family demo can let Zza himself knock Graham back, in place of F4.
 
