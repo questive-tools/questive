@@ -24,6 +24,13 @@ room hello {
 /// `MOCK_WAIT`.
 const MOCK: &str = r#"
 use std::io::Write;
+/// Leaves in `game` what agi16's batch file would.
+fn agi16_result(game: &std::path::Path) {
+    if let Ok(result) = std::env::var("MOCK_AGI16") {
+        std::fs::write(game.join("AGI16.OUT"), "agi16: a command is missing\r\n").unwrap();
+        std::fs::write(game.join("AGI16.RES"), format!("{result} \r\n")).unwrap();
+    }
+}
 fn main() {
     let mut log = String::new();
     for argument in std::env::args().skip(1) {
@@ -38,6 +45,7 @@ fn main() {
             for entry in std::fs::read_dir(game).unwrap() {
                 log += &format!("file {}\n", entry.unwrap().file_name().to_str().unwrap());
             }
+            agi16_result(game.as_ref());
         }
     }
     if std::env::args().any(|argument| argument == "mount c game") {
@@ -47,6 +55,7 @@ fn main() {
         }
         std::fs::write("game/SAVE.1", "x").unwrap();
         println!("the mock's output");
+        agi16_result(std::path::Path::new("game"));
         // Only what the tests need to know: the environment can hold secrets,
         // so no other name, and no value, goes in the log.
         for (name, _) in std::env::vars_os() {
@@ -127,7 +136,9 @@ impl Test {
             .arg("--run")
             .args(args)
             .arg(&self.game)
-            .env("MOCK_LOG", self.dir.join("log"));
+            .env("MOCK_LOG", self.dir.join("log"))
+            // An empty directory, so that no test can start a real emulator.
+            .env("PATH", &self.temporary);
         for variable in ["TMPDIR", "TMP", "TEMP"] {
             command.env(variable, &self.temporary);
         }
@@ -416,6 +427,178 @@ fn a_directory_without_an_interpreter_is_reported() {
     test.assert_clean();
 }
 
+/// A DOS program that only ends, with room after its header for another one.
+fn dos_program() -> Vec<u8> {
+    let code = [0xb8, 0x00, 0x4c, 0xcd, 0x21];
+    let mut program = vec![0; 128];
+    program.extend(code);
+    let mut set = |at: usize, word: u16| {
+        program[at..at + 2].copy_from_slice(&word.to_le_bytes());
+    };
+    set(0, u16::from_le_bytes(*b"MZ"));
+    set(2, 128 + 5); // bytes in the last page
+    set(4, 1); // pages
+    set(8, 128 / 16); // the header's size
+    set(12, 0xffff); // the most memory wanted
+    set(16, 0x100); // the stack
+    set(24, 64); // the relocations, of which there are none
+    program
+}
+
+/// `qvc` with the mock as DOSBox-X, and a made-up agi16 that ends with
+/// `result`, or leaves none.
+fn agi16(test: &Test, result: Option<&str>) -> Command {
+    let program = test.dir.join("my agi16.exe");
+    std::fs::write(&program, dos_program()).unwrap();
+    let mut command = test.mocked(&["--runner", "agi16"]);
+    command.arg("--interpreter").arg(program);
+    if let Some(result) = result {
+        command.env("MOCK_AGI16", result);
+    }
+    command
+}
+
+#[test]
+fn agi16_runs_in_dosbox() {
+    let test = Test::new("agi16", HELLO);
+    let out = agi16(&test, Some("0")).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(out.stdout.is_empty() && out.stderr.is_empty());
+    let log = test.log().unwrap();
+    assert!(log.contains(&"call PLAY.BAT".to_string()), "{log:?}");
+    for file in ["AGI16.EXE", "PLAY.BAT", "VOL.0"] {
+        assert!(log.contains(&format!("file {file}")), "{log:?}");
+    }
+    let program = std::fs::read(test.dir.join("my agi16.exe")).unwrap();
+    assert_eq!(program, dos_program());
+    test.assert_clean();
+}
+
+/// DOSBox-X succeeds, but agi16 in it did not.
+#[test]
+fn an_agi16_that_fails_is_reported() {
+    let test = Test::new("agi16 failing", HELLO);
+    let out = agi16(&test, Some("2")).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = stderr(&out);
+    assert!(stderr.contains("agi16: a command is missing"), "{stderr}");
+    assert!(
+        stderr.contains("`agi16` failed: exit status: 2"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("the mock's output"), "{stderr}");
+    test.assert_clean();
+}
+
+/// The window was closed while agi16 ran.
+#[test]
+fn closing_the_window_of_agi16_is_not_a_failure() {
+    let test = Test::new("agi16 closed", HELLO);
+    let out = agi16(&test, Some("running")).output().unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(out.stderr.is_empty(), "{}", stderr(&out));
+    test.assert_clean();
+}
+
+#[test]
+fn an_agi16_without_a_result_is_reported() {
+    let test = Test::new("agi16 result", HELLO);
+    for (result, expected) in [
+        (None, "`agi16` failed: DOSBox-X ended without starting it"),
+        (Some(""), "not an exit status it has: \"\""),
+        (Some("5"), "not an exit status it has: \"5\""),
+        (Some("two"), "not an exit status it has: \"two\""),
+    ] {
+        let out = agi16(&test, result).output().unwrap();
+        let stderr = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert!(stderr.contains(expected), "{stderr}");
+        // What there is to go by.
+        let shown = if result.is_none() {
+            "the mock's output"
+        } else {
+            "agi16: a command is missing"
+        };
+        assert!(stderr.contains(shown), "{stderr}");
+        test.assert_clean();
+    }
+}
+
+/// A file with the name of agi16's result means nothing from another runner.
+#[test]
+fn only_agi16_has_a_result() {
+    let test = Test::new("agi16 others", HELLO);
+    let mut in_dosbox = sierra(&test);
+    in_dosbox.arg("--runner-path").arg(mock());
+    for (mut command, argument) in [(test.mocked(&[]), "--auto-detect"), (in_dosbox, "SIERRA")] {
+        let out = command.env("MOCK_AGI16", "2").output().unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+        assert!(out.stderr.is_empty(), "{}", stderr(&out));
+        let log = test.log().unwrap();
+        assert!(log.contains(&argument.to_string()), "{log:?}");
+        test.assert_clean();
+    }
+}
+
+#[test]
+fn a_damaged_or_windows_agi16_is_refused() {
+    let test = Test::new("agi16 damaged", HELLO);
+    let program = dos_program();
+    let with = |at: usize, bytes: &[u8]| {
+        let mut program = program.clone();
+        program[at..at + bytes.len()].copy_from_slice(bytes);
+        program
+    };
+    let windows = |signature: &[u8]| {
+        let mut program = with(60, &[80]);
+        program[80..80 + signature.len()].copy_from_slice(signature);
+        program
+    };
+    let damaged = "is a damaged or incomplete DOS program";
+    for (data, expected) in [
+        (b"MZ".to_vec(), damaged),
+        (program[..27].to_vec(), damaged),
+        (program[..program.len() - 1].to_vec(), damaged),
+        (with(4, &[0]), damaged),    // no pages
+        (with(2, &[0, 2]), damaged), // too much in the last page
+        (with(8, &[0]), damaged),    // no header
+        (with(8, &[9]), damaged),    // nothing but a header
+        (with(6, &[17]), damaged),   // relocations past the header
+        (windows(b"PE\0\0"), "is a Windows program"),
+        (windows(b"NE"), "is a Windows program"),
+    ] {
+        let path = test.dir.join("wrong.exe");
+        std::fs::write(&path, &data).unwrap();
+        let mut command = test.mocked(&["--runner", "agi16"]);
+        let out = command.arg("--interpreter").arg(path).output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{data:?}");
+        assert!(
+            stderr(&out).contains(expected),
+            "{data:?}: {}",
+            stderr(&out)
+        );
+    }
+    assert!(test.log().is_none());
+    test.assert_clean();
+}
+
+#[test]
+fn an_agi16_that_is_not_a_program_is_reported() {
+    let test = Test::new("agi16 wrong", HELLO);
+    for (path, expected) in [
+        (test.game.clone(), "is not a DOS program"),
+        (test.dir.join("none"), "cannot read `"),
+        (test.dir.clone(), "cannot read `"),
+    ] {
+        let mut command = test.mocked(&["--runner", "agi16"]);
+        let out = command.arg("--interpreter").arg(path).output().unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(stderr(&out).contains(expected), "{}", stderr(&out));
+    }
+    assert!(test.log().is_none());
+    test.assert_clean();
+}
+
 /// `qvc` with the mock as DOSBox-X, and made-up interpreter files.
 fn sierra(test: &Test) -> Command {
     let files = ["SIERRA.COM", "AGI", "AGIDATA.OVL"];
@@ -547,10 +730,11 @@ fn interpreter_files_that_differ_only_in_case_are_rejected() {
 }
 
 #[test]
-fn an_interpreter_is_for_the_sierra_runner() {
+fn an_interpreter_is_for_the_dos_runners() {
     let test = Test::new("sierra options", HELLO);
     for (args, expected) in [
         (&["--runner", "sierra"][..], "--interpreter <PATH>"),
+        (&["--runner", "agi16"], "--interpreter <PATH>"),
         (&["--interpreter", "sq2"], "only for `--runner sierra`"),
         (&["--runner", "scumm"], "invalid value 'scumm'"),
     ] {

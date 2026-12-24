@@ -48,12 +48,12 @@ struct Cli {
     )]
     runner: RunnerName,
 
-    /// With --runner sierra, the directory that has Sierra's interpreter
+    /// The interpreter: a directory for --runner sierra, or agi16.exe for agi16
     #[arg(
         long,
         value_name = "PATH",
         requires = "run",
-        required_if_eq("runner", "sierra"),
+        required_if_eq_any([("runner", "sierra"), ("runner", "agi16")]),
         conflicts_with_all = ["check", "output", "force"]
     )]
     interpreter: Option<PathBuf>,
@@ -73,6 +73,8 @@ enum RunnerName {
     Scummvm,
     /// Sierra's own interpreter, in DOSBox-X
     Sierra,
+    /// The agi16 interpreter, in DOSBox-X
+    Agi16,
 }
 
 /// The stack for compiling. The compiler's passes recurse over the
@@ -85,10 +87,12 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let runner = match (cli.runner, cli.interpreter) {
         (RunnerName::Sierra, Some(interpreter)) => Runner::Sierra { interpreter },
+        (RunnerName::Agi16, Some(interpreter)) => Runner::Agi16 { interpreter },
         (RunnerName::Scummvm, Some(_)) => Cli::command()
             .error(
                 clap::error::ErrorKind::ArgumentConflict,
-                "`--interpreter` is only for `--runner sierra`: ScummVM has its own interpreter",
+                "`--interpreter` is only for `--runner sierra` and `--runner agi16`: \
+                 ScummVM has its own interpreter",
             )
             .exit(),
         // clap requires `--interpreter` for the others.
@@ -165,9 +169,9 @@ fn play(files: &[OutputFile], options: &run::Options) -> ExitCode {
     let status = match ended.result {
         Ok(played) => {
             if let Some(failure) = played.failure {
-                eprint!("{}", played.log);
-                let program = shown(run::program(options));
-                eprintln!("error: `{program}` failed: {failure}");
+                eprint!("{}", failure.log);
+                let program = escape(&failure.program);
+                eprintln!("error: `{program}` failed: {}", failure.reason);
             }
             ExitCode::from(played.status)
         }
@@ -198,6 +202,13 @@ fn report_run_error(error: RunError, name: &str) {
         RunError::Output(error) => report_output_error(&std::env::temp_dir(), error),
         RunError::Interpreter { path, error } => {
             eprintln!("error: cannot read `{}`: {error}", shown(&path));
+        }
+        RunError::NotAProgram { path, is } => {
+            eprintln!(
+                "error: `{}` is {is}\n  \
+                 = note: for `--runner agi16`, `--interpreter` is the file `agi16.exe`",
+                shown(&path)
+            );
         }
         RunError::AmbiguousInterpreter { path, names } => {
             let names: Vec<_> = names

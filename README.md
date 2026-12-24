@@ -67,6 +67,14 @@ qvc --run --runner sierra --interpreter ~/games/sq2 hello.qv
 - DOSBox-X emulates a PC with an EGA card, with its default settings rather than yours, including any in `DOSBOX_` environment variables, and ends when the game does. What it prints is shown only if it fails.
 - `--windowed` works as with ScummVM, and `--runner-path` gives the DOSBox-X program, with the same rule for wrappers.
 
+`--runner agi16` does the same with [agi16](https://github.com/gr-dos/agi16), a free AGI 2 interpreter for DOS. Here `--interpreter` is its program, which is copied:
+
+```sh
+qvc --run --runner agi16 --interpreter ~/dos/agi16.exe hello.qv
+```
+
+agi16 is still being written, and does not have every AGI command that Questive uses. If a game needs one that is missing, agi16 ends, and `qvc` shows its message, which names the command, and exits with its status. Closing the window ends the game without an error, as with the other emulators.
+
 ## Building
 
 Questive uses Rust 2024 and Cargo:
