@@ -52,11 +52,17 @@ const GRAPHICS_FILES: [&str; 8] = [
 /// The batch file that runs agi16, in the game's directory.
 const AGI16_BATCH: &str = "PLAY.BAT";
 
-/// Where it puts what agi16 prints, and agi16's exit status if that is not 0.
-/// DOSBox-X ends when agi16 does, so they would not be seen on its screen, and
-/// its own status does not tell.
+/// Where it puts what agi16 prints, and how agi16 ended: [`AGI16_RUNNING`],
+/// then its exit status, also if that is 0. DOSBox-X ends when agi16 does, so
+/// they would not be seen on its screen, and its own status does not tell.
 const AGI16_OUTPUT: &str = "AGI16.OUT";
-const AGI16_STATUS: &str = "AGI16.ERR";
+const AGI16_RESULT: &str = "AGI16.RES";
+
+/// The result until agi16 ends.
+const AGI16_RUNNING: &str = "running";
+
+/// The statuses that agi16 has for failures.
+const AGI16_FAILURES: std::ops::RangeInclusive<u8> = 1..=4;
 
 /// What plays the game.
 #[derive(Debug)]
@@ -115,8 +121,8 @@ pub enum RunError {
     },
     /// The interpreter's directory has files whose names are one name to DOS.
     AmbiguousInterpreter { path: PathBuf, names: Vec<String> },
-    /// The file given as agi16 is not a DOS program.
-    NotAProgram(PathBuf),
+    /// The file given as agi16 is not a DOS program, but this.
+    NotAProgram { path: PathBuf, is: &'static str },
     /// The runner could not be started, or waited for.
     Runner { program: PathBuf, error: io::Error },
 }
@@ -135,8 +141,8 @@ pub struct Played {
 pub struct Failure {
     /// Which program failed.
     pub program: String,
-    /// Its exit status, or what else ended it, in words.
-    pub status: String,
+    /// Its exit status, or what else went wrong, in words.
+    pub reason: String,
     /// What it printed, if that was not shown.
     pub log: String,
 }
@@ -186,13 +192,15 @@ fn play_in(dir: tempfile::TempDir, play: impl FnOnce(&Path) -> Result<Played, Ru
     }
 }
 
-/// What the status of the runner `program`, or `None` for an interruption,
-/// means for `qvc`. `dir` still has the files it wrote.
-fn played(status: Option<ExitStatus>, program: &Path, dir: &Path) -> Played {
-    let read = |path: PathBuf| {
-        let text = std::fs::read(path).unwrap_or_default();
-        String::from_utf8_lossy(&text).into_owned()
-    };
+/// The text of a file that a runner wrote, to show, or nothing.
+fn printed(path: &Path) -> String {
+    let text = std::fs::read(path).unwrap_or_default();
+    String::from_utf8_lossy(&text).into_owned()
+}
+
+/// What the status of the runner, or `None` for an interruption, means for
+/// `qvc`. `dir` still has the files it wrote.
+fn played(status: Option<ExitStatus>, options: &Options, dir: &Path) -> Played {
     let Some(status) = status else {
         return Played {
             status: INTERRUPTED_STATUS,
@@ -205,22 +213,59 @@ fn played(status: Option<ExitStatus>, program: &Path, dir: &Path) -> Played {
         return Played {
             status: code.filter(|&code| code != 0).unwrap_or(1),
             failure: Some(Failure {
-                program: program.display().to_string(),
-                status: status.to_string(),
-                log: read(dir.join(LOG)),
+                program: program(options).display().to_string(),
+                reason: status.to_string(),
+                log: printed(&dir.join(LOG)),
             }),
         };
     }
-    // Only agi16 leaves this.
+    match options.runner {
+        Runner::Agi16 { .. } => agi16_played(dir),
+        Runner::ScummVm | Runner::Sierra { .. } => Played {
+            status: 0,
+            failure: None,
+        },
+    }
+}
+
+/// How agi16 ended, when DOSBox-X itself ended well.
+fn agi16_played(dir: &Path) -> Played {
     let game = dir.join("game");
-    let status = read(game.join(AGI16_STATUS)).trim().parse().unwrap_or(0);
-    Played {
+    let failed = |status, reason, log: &Path| Played {
         status,
-        failure: (status != 0).then(|| Failure {
+        failure: Some(Failure {
             program: "agi16".to_string(),
-            status: format!("exit status: {status}"),
-            log: read(game.join(AGI16_OUTPUT)),
+            reason,
+            log: printed(log),
         }),
+    };
+    let result = match std::fs::read(game.join(AGI16_RESULT)) {
+        Ok(result) => String::from_utf8_lossy(&result).into_owned(),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let reason = "DOSBox-X ended without starting it".to_string();
+            return failed(1, reason, &dir.join(LOG));
+        }
+        Err(error) => {
+            let reason = format!("cannot read its result: {error}");
+            return failed(1, reason, &game.join(AGI16_OUTPUT));
+        }
+    };
+    let result = result.trim();
+    match result.parse() {
+        Ok(status) if AGI16_FAILURES.contains(&status) => {
+            let reason = format!("exit status: {status}");
+            failed(status, reason, &game.join(AGI16_OUTPUT))
+        }
+        // Closing DOSBox-X's window while the game runs is a way to stop
+        // playing, as it is with the other runners.
+        _ if result == "0" || result == AGI16_RUNNING => Played {
+            status: 0,
+            failure: None,
+        },
+        _ => {
+            let reason = format!("its result is not an exit status it has: {result:?}");
+            failed(1, reason, &game.join(AGI16_OUTPUT))
+        }
     }
 }
 
@@ -240,21 +285,66 @@ fn interpreter_files(runner: &Runner) -> Result<Vec<OutputFile>, RunError> {
     }
 }
 
+/// What `data` is, if it is not a whole DOS program in the EXE format. DOS
+/// checks little of this, and can hang instead of failing.
+fn not_a_dos_program(data: &[u8]) -> Option<&'static str> {
+    const DAMAGED: Option<&str> = Some("a damaged or incomplete DOS program");
+    let word = |at: usize| {
+        Some(usize::from(u16::from_le_bytes([
+            *data.get(at)?,
+            *data.get(at + 1)?,
+        ])))
+    };
+    if !data.starts_with(b"MZ") {
+        return Some("not a DOS program");
+    }
+    // The header's fixed part, which ends with where the relocations are.
+    let (Some(last_page), Some(pages), Some(relocations), Some(paragraphs), Some(table)) =
+        (word(2), word(4), word(6), word(8), word(24))
+    else {
+        return DAMAGED;
+    };
+    // A newer format's own header, where the DOS one says it is. Windows
+    // programs start with a small DOS program, which only prints a message.
+    if let (Some(low), Some(high)) = (word(60), word(62)) {
+        let new = data.get(low | high << 16..).unwrap_or_default();
+        // Two letters could be there by chance, if this is no such header.
+        if new.starts_with(b"PE\0\0") || (table >= 64 && new.starts_with(b"NE")) {
+            return Some("a Windows program, not a DOS one");
+        }
+    }
+    // Its size is in pages of 512 bytes, with the bytes used of the last one,
+    // or 0 if that is full.
+    let size = match last_page {
+        0 => pages * 512,
+        1..512 if pages > 0 => (pages - 1) * 512 + last_page,
+        _ => return DAMAGED,
+    };
+    let header = paragraphs * 16;
+    let whole = size <= data.len() && header >= 28 && header < size;
+    let relocated = relocations == 0 || table + relocations * 4 <= header;
+    if whole && relocated { None } else { DAMAGED }
+}
+
 /// agi16's program, and a batch file to run it.
 fn agi16_files(program: &Path) -> Result<Vec<OutputFile>, RunError> {
     let data = std::fs::read(program).map_err(|e| cannot_read(program, e))?;
-    if !data.starts_with(b"MZ") {
-        return Err(RunError::NotAProgram(program.to_path_buf()));
+    if let Some(is) = not_a_dos_program(&data) {
+        return Err(RunError::NotAProgram {
+            path: program.to_path_buf(),
+            is,
+        });
     }
+    let mut batch = format!(
+        "@echo off\necho {AGI16_RUNNING} > {AGI16_RESULT}\nAGI16 /errout > {AGI16_OUTPUT}\n"
+    );
     // `if errorlevel` is true for any status from that one up.
-    let statuses = [4, 3, 2, 1];
-    let mut batch = format!("@echo off\nAGI16 /errout > {AGI16_OUTPUT}\n");
-    for status in statuses {
+    for status in AGI16_FAILURES.rev() {
         batch += &format!("if errorlevel {status} goto s{status}\n");
     }
-    batch += "goto end\n";
-    for status in statuses {
-        batch += &format!(":s{status}\necho {status} > {AGI16_STATUS}\ngoto end\n");
+    batch += &format!("echo 0 > {AGI16_RESULT}\ngoto end\n");
+    for status in AGI16_FAILURES {
+        batch += &format!(":s{status}\necho {status} > {AGI16_RESULT}\ngoto end\n");
     }
     batch += ":end\n";
     Ok(vec![
@@ -339,7 +429,7 @@ fn play(
     std::fs::create_dir(&saves).map_err(RunError::Directory)?;
     let program = program(options);
     if INTERRUPTED.load(Ordering::SeqCst) {
-        return Ok(played(None, program, dir));
+        return Ok(played(None, options, dir));
     }
     let failed = |error| RunError::Runner {
         program: program.to_path_buf(),
@@ -367,7 +457,7 @@ fn play(
         let _ = child.wait();
     }
     let status = ended.map_err(failed)?;
-    Ok(played(status, program, dir))
+    Ok(played(status, options, dir))
 }
 
 /// The arguments with which ScummVM plays `game`, keeping what it writes in

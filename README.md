@@ -73,7 +73,7 @@ qvc --run --runner sierra --interpreter ~/games/sq2 hello.qv
 qvc --run --runner agi16 --interpreter ~/dos/agi16.exe hello.qv
 ```
 
-agi16 is still being written, and does not have every AGI command that Questive uses. If a game needs one that is missing, agi16 ends, and `qvc` shows its message, which names the command, and exits with its status.
+agi16 is still being written, and does not have every AGI command that Questive uses. If a game needs one that is missing, agi16 ends, and `qvc` shows its message, which names the command, and exits with its status. Closing the window ends the game without an error, as with the other emulators.
 
 ## Building
 

@@ -171,7 +171,7 @@ fn play(files: &[OutputFile], options: &run::Options) -> ExitCode {
             if let Some(failure) = played.failure {
                 eprint!("{}", failure.log);
                 let program = escape(&failure.program);
-                eprintln!("error: `{program}` failed: {}", failure.status);
+                eprintln!("error: `{program}` failed: {}", failure.reason);
             }
             ExitCode::from(played.status)
         }
@@ -203,9 +203,9 @@ fn report_run_error(error: RunError, name: &str) {
         RunError::Interpreter { path, error } => {
             eprintln!("error: cannot read `{}`: {error}", shown(&path));
         }
-        RunError::NotAProgram(path) => {
+        RunError::NotAProgram { path, is } => {
             eprintln!(
-                "error: `{}` is not a DOS program\n  \
+                "error: `{}` is {is}\n  \
                  = note: for `--runner agi16`, `--interpreter` is the file `agi16.exe`",
                 shown(&path)
             );
