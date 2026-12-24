@@ -765,7 +765,7 @@ The play and the walk start together, and the handler goes on at once. The playe
 
 **Out of scope for Stage 1:** walking to absolute coordinates (`walk_to`, wanted by Stage 2's patrols), scripted motion and animation of objects other than `ego`, `with` for anything else, nested `with` blocks, waiting inside a handler, choosing the starting cel, playing a loop backwards or repeatedly, configurable standing poses, contact between objects, and protection periods after a hit (Stage 3).
 
-**Status.** Stage 1 is complete for AGI 2. It was split into #177 to #181: `with ego.suspend_control`, `ego.has_control()`, `ego.x()`, `ego.y()` and `ego.is_facing(DIRECTION)` (#177), turning in views with five or more loops (#178), scripted walks: `ego.walk`, `ego.walk_blocked()`, `on walk_end(ego)` and `ego.stop()` (#179), and one-shot animations: `ego.play`, `ego.release_loop()`, `ego.has_loop` and `on play_end(ego)` (#180). [The squall](examples/the-squall/README.md) is an example. The two interpreters agreed on all of these, separately and together, and [the AGI backend](agi-backend.md#scripted-reactions-together) records that and what they cost. What only the compiler's tests cover, and what physical hardware has still to show, is listed in [the research](research/agi-scripted-motion.md#to-verify). The Dino Family demo, the first game to use them outside this repository, knocks its hero back this way in [plicease/agi-dino-family#12](https://github.com/plicease/agi-dino-family/pull/12), and the two interpreters agreed on that too. Stage 2, walks of other objects, is implemented too (#197; see [Patrols](#patrols)), and Stage 3, contact, is not designed yet (#171).
+**Status.** Stage 1 is complete for AGI 2. It was split into #177 to #181: `with ego.suspend_control`, `ego.has_control()`, `ego.x()`, `ego.y()` and `ego.is_facing(DIRECTION)` (#177), turning in views with five or more loops (#178), scripted walks: `ego.walk`, `ego.walk_blocked()`, `on walk_end(ego)` and `ego.stop()` (#179), and one-shot animations: `ego.play`, `ego.release_loop()`, `ego.has_loop` and `on play_end(ego)` (#180). [The squall](examples/the-squall/README.md) is an example. The two interpreters agreed on all of these, separately and together, and [the AGI backend](agi-backend.md#scripted-reactions-together) records that and what they cost. What only the compiler's tests cover, and what physical hardware has still to show, is listed in [the research](research/agi-scripted-motion.md#to-verify). The Dino Family demo, the first game to use them outside this repository, knocks its hero back this way in [plicease/agi-dino-family#12](https://github.com/plicease/agi-dino-family/pull/12), and the two interpreters agreed on that too. Stage 2, walks of other objects, is implemented too (#197; see [Patrols](#patrols)), and Stage 3 is designed in [Contact](#contact), and not implemented yet (#171).
 
 ### Patrols
 
@@ -825,7 +825,7 @@ There is no `patrol` statement. A handler that starts the next walk gives the sa
 - A new `walk_to` replaces the walk under way, which ends without its `on walk_end`. So do `stop` and a room change.
 - `show` during a walk moves the object, and the walk goes on from there to the same target. How near it has come is then measured afresh.
 - Beside an obstacle, cels of different widths can move the object back again and again. It may shake there for a moment, about 2 seconds, before the walk is found to be blocked, and it may be a few pixels off its row. The next `walk_to` brings it back, because its target is a fixed place. Cels of one size avoid this.
-- The object may walk above the horizon. It passes through `ego` and other objects, which never block it, and it never takes an exit. Noticing contact is Stage 3.
+- The object may walk above the horizon. It passes through `ego` and other objects, which never block it, and it never takes an exit. Noticing that they touch is [Stage 3](#contact).
 - An object's walk has nothing to do with the player's control. It neither starts a [managed hold](#control-of-ego) nor keeps one, and does not change `ego.has_control()`. So a patrol goes on while `ego` is knocked back, and `ego` gets control back while a patrol goes on.
 
 **Turning.** Unlike a scripted walk of `ego`, which keeps its loop so that `ego` can recoil, **the object shows the loop for the way it is moving**: with four or more loops, loops 0 to 3 for right, left, down and up; with two or three, loop 0 for right and loop 1 for left, keeping its loop when it moves straight up or down; with one, always loop 0. A diagonal counts as right or left. Loops 4 and up are never shown, on any interpreter.
@@ -860,6 +860,82 @@ There is no `patrol` statement. A handler that starts the next walk gives the sa
 **Testing.** On interpreter 2.936 and ScummVM, with a small test game: patrols in views of one to six loops; targets that are and are not a multiple of `STEP` away, diagonal, at each edge, above the horizon and where the object stands; walks that a control line blocks on the way, and at the start with the object facing the other way, each turned back by `on walk_end` as in the example; cels of different widths beside a control line and an edge, at more than one step, where every walk must end; an object that is not shown, with a target far away, where it stands and less than a step away, and its `x()` and `y()` after it was shown in the last room; one shown on the way, near to its target and far from it; `stop`, a replaced walk, and each of them in an earlier handler of the same event; two objects and `ego` whose walks end in the same moment, with handlers in an area and its room; a patrol during the player's walk and during a knockback; a leg that ends before, with and after a held reaction of `ego`, and what `ego.has_control()` is in each handler; leaving the room on the way and coming back; saving, restoring and restarting on the way; and games without `walk_to`, which must not change. Tests on physical hardware are deferred, as for Stage 1.
 
 **Implementation.** #197 is the compiler and its [test game](research/agi-scripted-motion/README.md#patrols). The example (#198) is a gull that flies to and fro over [the squall](examples/the-squall/README.md). The Dino Family demo can then have Zza patrol. With only one frame of his art, he slides until his rolling loops are drawn.
+
+### Contact
+
+Accepted for #171, Stage 3, as another single exception to the [feature freeze](#tutorial-driven-development-and-feature-freeze), as Stages 1 and 2 were, and not implemented yet. A game can react when `ego` and an unmanaged object touch. It adds one event, `on touch`, and nothing else: the reaction is made of what Stages 1 and 2 have. The measurements behind it are in [the research](research/agi-scripted-motion.md#contact).
+
+```text
+room school {
+    on enter {
+        zza.show(10, 120);
+        zza.walk_to(134, 120, 2);
+    }
+
+    // Knock ego away from Zza.
+    on touch(zza) {
+        if ego.has_control() {
+            let $ego_x = ego.x();
+            let $zza_x = zza.x();
+            with ego.suspend_control {
+                if $zza_x < $ego_x {
+                    ego.play(5, 1);
+                    ego.walk(east, 8, 2);
+                } else {
+                    ego.play(4, 1);
+                    ego.walk(west, 8, 2);
+                }
+            }
+        }
+    }
+}
+```
+
+**What touching is.** The two touch when they stand on about the same piece of ground: their bodies overlap from side to side, and their bottom rows are at most 4 rows apart.
+
+- A body is as wide as the first cel of loop 0 of the view it has at the time, and is centred on the cel being shown. So a raised arm or a wider cel in a reaction does not make the body wider. The two overlap when their centres are nearer to each other than half of both widths together.
+- **Height plays no part.** The bottom row says how far away something stands, as it does for what is drawn in front. `ego` walking well in front of or behind an object does not touch it, although their pictures overlap, and a gull high in the sky does not touch a sailor below.
+- Only the places of the two count. Control lines and scenery between them do not, and nor does whether either is moving. Transparent pixels are part of a body.
+- An object that has not been shown in the room touches nothing.
+- Touching stops nobody. The two pass through each other, unless the game does something about it.
+
+**When the event happens.** `on touch(OBJECT)` runs once, when the two begin to touch, not in every cycle in which they do. They begin to touch if they have not touched for **10 cycles** before, which is a second at normal speed, or have not touched since the room was entered.
+
+- That second is the protection against being hit again and again. Without it, an object walking slower than `ego` is knocked back catches up with it and hits it again, and drives it across the whole screen. With it, `ego` is hit once, gets up, and the object passes through it.
+- It holds for each object by itself, and only the two being apart uses it up. `ego` can stand inside an object for as long as it likes without a second event.
+- A game that wants a longer rest can keep its own state, such as a flag that `on walk_end(OBJECT)` clears.
+- If `ego` is already held when they begin to touch, the event still happens. The example ignores it, and there is no other for that touch once `ego` has control again.
+- The check is made once in each cycle, on where the two are then. Two that pass each other completely between one cycle and the next, which takes steps larger than their bodies, are not noticed. Nor is an object that jumps more than 9 rows at once over `ego`'s row.
+
+**Handlers.** `on touch(OBJECT)` is a handler in rooms and areas, like [`on walk_end(OBJECT)`](#patrols), and the same rules hold for its bindings, for fragments, and for the order among areas and rooms. `OBJECT` is an unmanaged object. `ego`, or a managed object, is a source-located error at the argument, with a note.
+
+- Handlers run after those for the ends of walks and plays, objects in declaration order, and before the key handlers. So if `ego`'s reaction ends in the same moment, `ego` has control again in `on touch`, and can be hit.
+- Which objects have begun to touch `ego` is settled before any handler of that cycle runs. A handler that moves one of them does not take back the event, and `stop` does not either. A room change does.
+- When two objects begin to touch `ego` in the same moment, both events happen. In the example, `ego` no longer has control in the second.
+- Everything that `on walk_end` may contain is allowed, including `ego.move_to`, for a touch that takes `ego` elsewhere.
+
+**Rooms, saving and restarting.** Entering a room starts afresh. If the two touch as soon as `ego` arrives, that is a beginning, and the event happens, so a game should not start an object where `ego` comes in. Saving and restoring keep who is touching and what is left of the 10 cycles.
+
+**On AGI.**
+
+- **`distance`** gives the distance between the middles of the bottom rows of two objects, along x and y together, or 255 if one is not drawn. One such instruction and one test are enough while the two are far apart. Only when they are near does the game take the rows from `get.posn`, subtract what lies along y, and compare the rest with the widths. AGI's own test for objects in each other's way, which the backend turns off for every object, only stops them, and tells the game nothing.
+- **Where.** The code goes into the logic of each room that has such a handler, for its own objects. Other rooms, and games without `on touch`, are the same bytes as before.
+- **Storage.** For each object, one variable for the cycles left and one flag for the event, for as long as `ego` is in the room, and some shared temporary variables.
+- **Widths** are known when the game is compiled. If `ego` can have views of different widths, the code tests which one it has.
+- **Cost.** A prototype in front of logic 0 took 95 bytes, and made a small room with one patrol about 3% slower at XT speed in DOSBox-X while the object was far away, and 7% while it was touching. Nothing was measured on physical hardware.
+
+**Decisions.** The maintainer accepted Stage 3 with these choices:
+
+1. One event, `on touch(OBJECT)`, and no query such as `ego.is_touching(OBJECT)`. A query alone would not do, as nothing in a game runs in every cycle to ask it. It can be added when a game needs it.
+2. The 4 rows and the 10 cycles are fixed. Playing the first games with it may show that other numbers are better. A property of the object for either can be added later without changing games that do not have it.
+3. A body's width is that of the view's first cel, not of the cel being shown.
+4. The protection is part of when two begin to touch, not a separate statement or timer. It is for each object, not for `ego` as a whole.
+5. Only `ego` touches things. Two other objects do not notice each other, and managed objects cannot be touched.
+6. The game chooses which way `ego` is pushed, from `x()`. There is no query for the side.
+
+**Testing.** On interpreter 2.936 and ScummVM, with a small test game: touching from each side, from in front and from behind, at exactly 4 and 5 rows and at the last pixel of overlap; bodies of odd and different widths, with wider cels in the reaction; a view of another width set on the way; an object slower than, as fast as and faster than the knockback, and one that stands still; `ego` standing inside an object; apart for 9 and for 10 cycles; two objects at once; a touch in the moment in which a reaction, or a leg of a patrol, ends; a touch while `ego` is held; one on arrival; an object not shown, and one shown on top of `ego`; `ego.move_to` in the handler; handlers in an area and its room; saving, restoring and restarting while touching; and games without `on touch`, which must not change.
+
+**Implementation.** One ticket for the compiler with its test game, and one for an example. Then the Dino Family demo can let Zza himself knock Graham back, in place of F4.
 
 ## Future game-wide initialization
 
