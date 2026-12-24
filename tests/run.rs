@@ -136,7 +136,9 @@ impl Test {
             .arg("--run")
             .args(args)
             .arg(&self.game)
-            .env("MOCK_LOG", self.dir.join("log"));
+            .env("MOCK_LOG", self.dir.join("log"))
+            // An empty directory, so that no test can start a real emulator.
+            .env("PATH", &self.temporary);
         for variable in ["TMPDIR", "TMP", "TEMP"] {
             command.env(variable, &self.temporary);
         }
@@ -526,10 +528,14 @@ fn an_agi16_without_a_result_is_reported() {
 #[test]
 fn only_agi16_has_a_result() {
     let test = Test::new("agi16 others", HELLO);
-    for mut command in [test.mocked(&[]), sierra(&test)] {
+    let mut in_dosbox = sierra(&test);
+    in_dosbox.arg("--runner-path").arg(mock());
+    for (mut command, argument) in [(test.mocked(&[]), "--auto-detect"), (in_dosbox, "SIERRA")] {
         let out = command.env("MOCK_AGI16", "2").output().unwrap();
         assert!(out.status.success(), "{}", stderr(&out));
         assert!(out.stderr.is_empty(), "{}", stderr(&out));
+        let log = test.log().unwrap();
+        assert!(log.contains(&argument.to_string()), "{log:?}");
         test.assert_clean();
     }
 }
