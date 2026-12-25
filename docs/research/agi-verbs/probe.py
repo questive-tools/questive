@@ -43,6 +43,10 @@ def negated(test):
     return b"\xfd" + test
 
 
+def positive(var):
+    return bytes([0x05, var, 0])  # greatern
+
+
 def isset(flag):
     return bytes([0x07, flag])
 
@@ -117,21 +121,31 @@ def write_game(folder, commands, messages, words, items):
 def match_game():
     """v40 to v42 are the objects that are the 2nd, 3rd and 4th words, v43 the
     room of the first of them, and v44 the sentence that matched."""
-    look, unlock, light, at, with_, pick, up = range(2, 9)
+    (look, unlock, light, at, with_, pick, up, around, turn, open_, shut,
+     care) = range(2, 14)
     nouns = [20, 21, 22, light]  # shell, key, chest, and lamp, also `light`
-    words = {"the": 0, "a": 0, "i": 9, "look": look, "unlock": unlock,
+    words = {"the": 0, "a": 0, "i": 19, "look": look, "unlock": unlock,
              "light": light, "at": at, "with": with_, "pick": pick, "up": up,
-             "shell": 20, "key": 21, "chest": 22}
+             "around": around, "turn": turn, "open": open_, "shut": shut,
+             "care": care, "shell": 20, "key": 21, "chest": 22}
     commands = b"".join(assign(var, 0) for var in range(40, 45))
     for item, noun in enumerate(nouns, 1):
         for before in (1, 2, 3):
             commands += when([said(*[ANY] * before, noun, REST)],
                              assign(39 + before, item) + RESET_MATCHED)
     commands += bytes([0x61, 40, 43])  # get.room.v
-    sentences = [(look,), (look, at, ANY), (unlock,), (unlock, ANY),
-                 (unlock, ANY, with_, ANY), (pick, up, ANY), (light, ANY)]
+    sentences = [
+        (look,), (look, at, ANY), (unlock,), (unlock, ANY),
+        (unlock, ANY, with_, ANY), (pick, up, ANY), (light, ANY),
+        # A sentence with an object and one with a word there, in both orders.
+        (look, ANY), (look, around), (turn, around), (turn, ANY),
+        (open_, ANY, with_, ANY), (open_, ANY, with_, care),
+        (shut, ANY, with_, care), (shut, ANY, with_, ANY)]
     for number, sentence in enumerate(sentences, 1):
-        commands += when([said(*sentence)], assign(44, number))
+        # said() comes last, so it is not run, and cannot set flag 4, unless
+        # there is an object wherever the sentence has one.
+        objects = [positive(39 + n) for n, word in enumerate(sentence) if word == ANY]
+        commands += when([*objects, said(*sentence)], assign(44, number))
     commands += show(1)
     return commands, ["sentence %v44, words 2 to 4 are objects %v40 %v41 %v42, "
                       "the first in room %v43, unknown word %v9"], words, [
@@ -139,26 +153,26 @@ def match_game():
 
 
 def timed_game(name):
-    """Runs the tests ROUNDS[name] times on a line whose object is unknown to
-    all of them."""
+    """Runs the tests ROUNDS[name] times on a line that only the last test
+    matches, so that every test is made."""
     verb = range(2, 2 + VERBS)
     noun = range(100, 100 + OBJECTS)
     if name == "stages":
         tests = b"".join(when([said(ANY, n, REST)], assign(40, i) + RESET_MATCHED)
-                         for i, n in enumerate(noun))
-        tests += b"".join(when([said(v, ANY)], assign(41, i))
+                         for i, n in enumerate(noun, 1))
+        tests += b"".join(when([positive(40), said(v, ANY)], assign(41, i))
                           for i, v in enumerate(verb))
     else:
         tests = b"".join(when([said(v, n)], assign(40, i) + assign(41, v))
                          for v in verb for i, n in enumerate(noun))
-    body = tests + bytes([0x01, 50])  # increment
+    # The last round's match must not stop this one's said() from being tried.
+    body = RESET_MATCHED + assign(40, 0) + tests + bytes([0x01, 50])  # increment
     # An `if` that jumps back to the start while v50 is below the limit.
     test = b"\xff" + bytes([0x03, 50, ROUNDS[name]]) + b"\xff" + (3).to_bytes(2, "little")
     back = -(len(body) + len(test) + 3)
     loop = body + test + b"\xfe" + back.to_bytes(2, "little", signed=True)
     commands = (assign(50, 0) + assign(11, 0) + assign(12, 0) + loop + show(1))
-    # The last verb and a word that is no object, so that every test is made.
-    words = {"a": 0, "i": 98, "verb": verb[-1], "other": 99}
+    words = {"a": 0, "i": 98, "verb": verb[-1], "noun": noun[-1]}
     return commands, ["%v12 minutes and %v11 seconds"], words, [("?", 0)], len(tests)
 
 
@@ -172,9 +186,12 @@ GAMES = {
         "look", "look at the shell", "unlock", "unlock chest",
         "unlock the chest with the key", "unlock key with shell",
         "pick up the light", "light light", "light shell", "look shell",
-        "unlock chest with", "look at xyzzy", "shell key", "look look look key"))),
-    "pairs": "v e r b space o t h e r Return 30 shot 5 shot",
-    "stages": "v e r b space o t h e r Return 30 shot 5 shot",
+        "unlock chest with", "look at xyzzy", "shell key", "look look look key",
+        "look around", "turn around", "turn shell",
+        "open chest with care", "open chest with key",
+        "shut chest with care", "shut chest with key"))),
+    "pairs": "v e r b space n o u n Return 30 shot 5 shot",
+    "stages": "v e r b space n o u n Return 30 shot 5 shot",
 }
 
 
