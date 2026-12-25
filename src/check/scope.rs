@@ -24,7 +24,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use crate::ast::{self, AreaDecl, BinaryOp, Ident, Item, Program, RoomDecl};
+use crate::ast::{self, AreaDecl, BinaryOp, Ident, Item, Program, PropertyType, RoomDecl};
 use crate::diagnostic::Diagnostic;
 use crate::game::{self, Binding, Expr, Local, Type, Var};
 use crate::source::Span;
@@ -1112,7 +1112,14 @@ impl<'a> Scope<'a> {
                 },
                 Type::Int,
             )),
-            ast::Expr::Given(name) => Some((Expr::Given { span: name.span }, Type::Int)),
+            ast::Expr::Given {
+                name,
+                ty: PropertyType::Integer,
+            } => Some((Expr::Given { span: name.span }, Type::Int)),
+            ast::Expr::Given { name, .. } => {
+                not_a_value(diagnostics, name.span, None);
+                None
+            }
             ast::Expr::Bool { value, span } => Some((
                 Expr::Bool {
                     value: *value,
@@ -1356,7 +1363,7 @@ fn names_in<'e>(expr: &'e ast::Expr, names: &mut Vec<(Option<&'e Ident>, &'e Ide
         ast::Expr::Str { .. }
         | ast::Expr::Int { .. }
         | ast::Expr::Bool { .. }
-        | ast::Expr::Given(_)
+        | ast::Expr::Given { .. }
         | ast::Expr::Name(_) => {}
     }
 }

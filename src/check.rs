@@ -19,7 +19,7 @@ use std::io;
 
 use crate::ast::{
     self, AreaDecl, Call, Expr, Handler, Ident, Item, MethodCall, ObjectDecl, Program, Property,
-    ResourceDecl, RoomDecl, StrPart,
+    PropertyType, ResourceDecl, RoomDecl, StrPart,
 };
 use crate::diagnostic::Diagnostic;
 use crate::game::{
@@ -426,6 +426,23 @@ fn given(found: Diagnostic, composed: &Composed, source: &str) -> Diagnostic {
             composed.name
         ),
     )
+}
+
+/// The same for one in a property's value, if a trait of `composed` gives it
+/// that property.
+fn given_property(found: Diagnostic, composed: &Composed) -> Diagnostic {
+    let source = composed.fragments.iter().find_map(|fragment| {
+        let properties = fragment.decl.properties.iter();
+        let mut values =
+            properties.flat_map(|property| std::iter::once(&property.value).chain(&property.more));
+        fragment
+            .source
+            .filter(|_| values.any(|value| Some(value.span()) == found.span))
+    });
+    match source {
+        Some(source) => given(found, composed, source),
+        None => found,
+    }
 }
 
 /// An error for a name used as an object's, which is not declared.
@@ -948,6 +965,7 @@ fn check_composed<'a>(
             }
             ego = Some(fragments.as_slice());
         } else if classify(fragments, &mut diagnostics) {
+            let before = diagnostics.len();
             let checked = check_managed(
                 fragments,
                 &names,
@@ -956,6 +974,9 @@ fn check_composed<'a>(
                 &mut views,
                 &mut diagnostics,
             );
+            let found = diagnostics.split_off(before);
+            let found = found.into_iter();
+            diagnostics.extend(found.map(|found| given_property(found, composed)));
             let index = checked.map(|checked| {
                 managed.push(checked);
                 managed.len() - 1
@@ -2050,6 +2071,9 @@ fn check_trait(
     for property in fragments.iter().flat_map(|fragment| &fragment.properties) {
         let name = property.name.name.as_str();
         let error = match name {
+            // It stands for a literal of the right type.
+            "x" | "y" if is_given(&property.value, PropertyType::Integer) => None,
+            "name" if is_given(&property.value, PropertyType::String) => None,
             "location" => starting_location(&property.value, names, rooms).err(),
             "name" => inventory_name(property).err(),
             "words" => {
@@ -2058,8 +2082,6 @@ fn check_trait(
                 None
             }
             "view" => resolve(&property.value, "view", Kind::View, names).err(),
-            // It stands for an integer literal.
-            "x" | "y" if matches!(property.value, Expr::Given(_)) => None,
             "x" | "y" => coordinate(property).err(),
             _ => Some(unsupported_property(property)),
         };
@@ -2071,6 +2093,11 @@ fn check_trait(
             }
         }
     }
+}
+
+/// Whether `value` is a property of type `ty` in a trait by itself.
+fn is_given(value: &Expr, ty: PropertyType) -> bool {
+    matches!(value, Expr::Given { ty: given, .. } if *given == ty)
 }
 
 fn unsupported_property(property: &Property) -> Diagnostic {
@@ -2239,7 +2266,24 @@ fn object_words(property: &Property, diagnostics: &mut Vec<Diagnostic>) -> Resul
     let mut words: Vec<Word> = Vec::new();
     // Where each word was first given, for finding repeats.
     let mut given: HashMap<String, Span> = HashMap::new();
+    // The same for the properties that stand for one in a trait by itself.
+    let mut properties: HashMap<&str, Span> = HashMap::new();
     for value in std::iter::once(&property.value).chain(&property.more) {
+        if let Expr::Given {
+            name,
+            ty: PropertyType::String,
+        } = value
+        {
+            // Which word it is, each object says.
+            if let Some(first) = properties.insert(&name.name, name.span) {
+                diagnostics.push(
+                    Diagnostic::error(format!("word `{}` is repeated", name.name))
+                        .with_span(name.span)
+                        .with_note_at(first, "first given here"),
+                );
+            }
+            continue;
+        }
         let word = match word(value) {
             Ok(word) => word,
             Err(error) => {
@@ -3242,6 +3286,13 @@ fn call_statement(
                 },
             })
         }
+        // Its text is checked for each object.
+        ("print", Some(value)) if is_given(value, PropertyType::String) => Some(Stmt::Print {
+            text: Text {
+                segments: Vec::new(),
+                span: value.span(),
+            },
+        }),
         ("print", Some(other)) => {
             diagnostics.push(
                 Diagnostic::error("`print` requires a string literal")
@@ -5904,6 +5955,42 @@ mod tests {
                 "traits `A` and `B` of object `b` give `location` different values",
                 "b",
             )],
+        );
+    }
+
+    #[test]
+    fn words_that_are_properties() {
+        let trait_n = |words: &str| {
+            format!(
+                "trait N {{ property noun : string; property no_un : string; words = {words}; }} "
+            )
+        };
+        // Nothing is said about what they may be.
+        for words in [
+            "self.noun, \"selfnoun\"",
+            "self.noun, \"noun\"",
+            "self.noun, self.no_un",
+        ] {
+            trait_error(&trait_n(words), &[]);
+            let object = "object a : N { noun = \"chest\"; no_un = \"box\"; }";
+            trait_error(&format!("{}{object}", trait_n(words)), &[]);
+        }
+        // What they are is checked for each object.
+        let two = "object a : N { noun = \"chest\"; no_un = \"box\"; } \
+                   object b : N { noun = \"lid\"; no_un = \"LID\"; }";
+        let text = game_with(&format!("{}{two}", trait_n("self.noun, self.no_un")), "");
+        let errors = explain(&text);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].0, "word `lid` is repeated");
+        assert_eq!(errors[0].1, "self.no_un");
+        assert!(
+            errors[0]
+                .2
+                .contains(&"this is for object `b`, which has trait `N`".to_string())
+        );
+        trait_error(
+            &trait_n("self.noun, self.noun"),
+            &[("word `self.noun` is repeated", "self.noun")],
         );
     }
 

@@ -19,7 +19,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use crate::ast::{
     self, Expr, Handler, Ident, Item, ObjectDecl, Program, Property, PropertyDecl, PropertyType,
-    Stmt, StrPart, Written,
+    Stmt, StrPart,
 };
 use crate::diagnostic::Diagnostic;
 use crate::game;
@@ -1216,7 +1216,7 @@ impl Naming<'_, '_, '_> {
             | Expr::Int { .. }
             | Expr::Bool { .. }
             | Expr::Var(_)
-            | Expr::Given(_) => {}
+            | Expr::Given { .. } => {}
             Expr::Name(name) => {
                 let meaning = name
                     .name
@@ -1224,10 +1224,12 @@ impl Naming<'_, '_, '_> {
                     .and_then(|name| self.meanings.get(name));
                 match meaning {
                     Some((_, Meaning::Literal(value))) => *expr = self.literal(value, name.span),
-                    Some((PropertyType::Integer, Meaning::Any)) => {
-                        *expr = Expr::Given(name.clone());
+                    Some((ty, Meaning::Any)) if kind(*ty).is_none() => {
+                        *expr = Expr::Given {
+                            name: name.clone(),
+                            ty: *ty,
+                        };
                     }
-                    Some((PropertyType::String, Meaning::Any)) => *expr = any_text(name),
                     _ => self.ident(name),
                 }
             }
@@ -1304,19 +1306,5 @@ impl Naming<'_, '_, '_> {
                 }
             }
         }
-    }
-}
-
-/// What the string property `name` stands for in a trait by itself: a word
-/// that is no other property's, so that it is valid wherever a string is.
-fn any_text(name: &Ident) -> Expr {
-    let letters = name.name.chars().filter(char::is_ascii_alphanumeric);
-    let text: String = letters.collect();
-    Expr::Str {
-        parts: vec![StrPart::Text(Written {
-            spans: vec![name.span; text.len()],
-            text,
-        })],
-        span: name.span,
     }
 }

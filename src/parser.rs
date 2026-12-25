@@ -1356,7 +1356,9 @@ mod tests {
             Expr::Str { parts, .. } => format!("{parts:?}"),
             Expr::Int { digits, .. } => digits.clone(),
             Expr::Bool { value, .. } => value.to_string(),
-            Expr::Name(ident) | Expr::Var(ident) | Expr::Given(ident) => ident.name.clone(),
+            Expr::Name(ident) | Expr::Var(ident) | Expr::Given { name: ident, .. } => {
+                ident.name.clone()
+            }
             Expr::ObjectVar { object, name } => format!("{}.{}", object.name, name.name),
             Expr::Not { operand, .. } => format!("!{}", show(operand)),
             Expr::Binary { op, lhs, rhs, .. } => {

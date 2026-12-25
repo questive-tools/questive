@@ -373,9 +373,12 @@ pub enum Expr {
         span: Span,
     },
     Name(Ident),
-    /// `self.NAME` of an integer property in a trait checked by itself, whose
-    /// value depends on the object. The parser never makes one.
-    Given(Ident),
+    /// `self.NAME` of an integer or string property in a trait checked by
+    /// itself, whose value depends on the object. The parser never makes one.
+    Given {
+        name: Ident,
+        ty: PropertyType,
+    },
     /// `true` or `false`.
     Bool {
         value: bool,
@@ -415,7 +418,7 @@ impl Expr {
             | Expr::Int { span, .. }
             | Expr::Bool { span, .. }
             | Expr::Group { span, .. } => *span,
-            Expr::Name(ident) | Expr::Var(ident) | Expr::Given(ident) => ident.span,
+            Expr::Name(ident) | Expr::Var(ident) | Expr::Given { name: ident, .. } => ident.span,
             Expr::Not { op_span, operand } => op_span.to(operand.span()),
             Expr::Method(call) => call.span,
             Expr::ObjectVar { object, name } => object.span.to(name.span),
