@@ -5652,6 +5652,44 @@ mod tests {
     }
 
     #[test]
+    fn traits_that_disagree_about_self() {
+        // `on use(self)` and `on use(a)` are only the same in the object, so
+        // a trait that has both is no error, but the object is.
+        let disagree = |one: &str, other: &str| {
+            format!("traits `{one}` and `{other}` of object `a` both have `on use(a)`")
+        };
+        let given = "trait B { on use(self) {} } trait C { on use(a) {} } ";
+        for (traits, one, other) in [
+            ("trait D : B, C {}", "B", "C"),
+            ("trait D : C, B {}", "C", "B"),
+            ("trait D : E {} trait E : B, C {}", "B", "C"),
+        ] {
+            trait_error(
+                &format!("{given}{traits} object a : D {{ words = \"a1\"; }}"),
+                &[(&disagree(one, other), "a")],
+            );
+        }
+        // Another object with the trait has two different handlers, and the
+        // object can settle it.
+        let settled = format!(
+            "{LAMP}{given}trait D : B, C {{}} object b : D {{ words = \"b1\"; }} \
+             object a : D {{ words = \"a1\"; on use(self) {{}} }}"
+        );
+        let game = check_text(&game_with(&settled, "")).unwrap();
+        let handlers: Vec<_> = game.managed.iter().map(|o| o.on_verb.len()).collect();
+        assert_eq!(handlers, [2, 1]);
+        // What the trait does report is not repeated.
+        trait_error(
+            "trait B { on use(self) {} } trait C { on use(self) {} } trait D : B, C {} \
+             object a : D { words = \"a1\"; }",
+            &[(
+                "traits `B` and `C` of trait `D` both have `on use(self)`",
+                "D",
+            )],
+        );
+    }
+
+    #[test]
     fn traits_bindings() {
         trait_error(
             "trait B { let $lit = 1; } object a : Lamp, B { words = \"a1\"; }",

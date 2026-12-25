@@ -315,6 +315,9 @@ impl<'a> Composer<'_, 'a> {
         // does. The members are in the order they are first found.
         let mut properties: Vec<(&str, Vec<(&'a str, &'a Property)>)> = Vec::new();
         let mut handlers: Vec<(HandlerKey, Vec<(&'a str, Span)>)> = Vec::new();
+        // What each of those handlers is for as written, with `self` as it
+        // is in a trait.
+        let mut written: BTreeSet<(HandlerKey, &str, HandlerKey)> = BTreeSet::new();
         for &name in having {
             for fragment in &self.traits[name].fragments {
                 for property in &fragment.properties {
@@ -324,6 +327,7 @@ impl<'a> Composer<'_, 'a> {
                 for handler in &fragment.handlers {
                     let key = handler_key(handler, decl.name, is_trait);
                     let span = handler.on.to(handler.event.span);
+                    written.insert((key.clone(), name, handler_key(handler, decl.name, true)));
                     add(&mut handlers, key, name, span);
                 }
             }
@@ -372,9 +376,20 @@ impl<'a> Composer<'_, 'a> {
             let names: Vec<&str> = givers.iter().map(|(name, _)| *name).collect();
             let left = self.left(&names);
             kept_handlers.insert(key, left[0]);
-            let other = left[1..]
-                .iter()
-                .find(|name| !self.together(having, left[0], name));
+            // Two handlers that are only the same once `self` is this object
+            // are not the same in a trait that has both, so nothing has been
+            // reported there.
+            let same_in_traits = |one: &'a str, other: &'a str| {
+                written
+                    .iter()
+                    .filter(|(k, name, _)| k == key && *name == one)
+                    .any(|(_, _, as_written)| {
+                        written.contains(&(key.clone(), other, as_written.clone()))
+                    })
+            };
+            let other = left[1..].iter().find(|name| {
+                !(same_in_traits(left[0], name) && self.together(having, left[0], name))
+            });
             if let Some(other) = other {
                 let span = |name: &str| givers.iter().find(|(n, _)| *n == name).expect("a giver").1;
                 let written = match &key.1 {
