@@ -98,15 +98,25 @@ pub fn compose<'a>(
         Item::Trait(decl) => Some(decl),
         _ => None,
     }));
+    // A trait with the name of an object is left out, as a name means one
+    // declaration from here on. `declare` has reported it.
+    let mut left_out = BTreeSet::new();
+    traits.retain(|decl| {
+        let clashes = objects.iter().any(|object| object.name == decl.name);
+        if clashes {
+            left_out.insert(decl.name);
+        }
+        !clashes
+    });
     let mut reach: Reach = traits
         .iter()
         .map(|decl| (decl.name, BTreeSet::new()))
         .collect();
     for decl in &mut traits {
-        list(decl, true, names, &mut reach, diagnostics);
+        list(decl, true, names, &left_out, &mut reach, diagnostics);
     }
     for decl in &mut objects {
-        list(decl, false, names, &mut reach, diagnostics);
+        list(decl, false, names, &left_out, &mut reach, diagnostics);
     }
     let by_name: HashMap<&str, &Decl> = traits.iter().map(|decl| (decl.name, decl)).collect();
     let composer = Composer {
@@ -146,11 +156,13 @@ fn declarations<'a>(items: impl Iterator<Item = &'a ObjectDecl>) -> Vec<Decl<'a>
 }
 
 /// Checks the traits `decl` lists, and adds those without errors to it, and
-/// to `reach` if it is a trait.
+/// to `reach` if it is a trait. `left_out` has the traits whose own
+/// declarations are errors.
 fn list<'a>(
     decl: &mut Decl<'a>,
     is_trait: bool,
     names: &Names,
+    left_out: &BTreeSet<&str>,
     reach: &mut Reach<'a>,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
@@ -179,7 +191,9 @@ fn list<'a>(
         seen.insert(name, listed.span);
         // Its own name, as a map's key has the program's lifetime.
         let Some(found) = reach.get(name).cloned() else {
-            diagnostics.push(not_a_trait(listed, names));
+            if !left_out.contains(name) {
+                diagnostics.push(not_a_trait(listed, names));
+            }
             continue;
         };
         if is_trait && (name == decl.name || found.contains(decl.name)) {
