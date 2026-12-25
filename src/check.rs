@@ -298,6 +298,7 @@ impl<'a> Tree<'a> {
                 Item::Object(_)
                 | Item::Picture(_)
                 | Item::View(_)
+                | Item::Verb(_)
                 | Item::Binding(_)
                 | Item::Use(_) => {}
             }
@@ -763,6 +764,8 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
         match item {
             Item::Picture(decl) => pictures.add(decl, Kind::Picture, read, &mut diagnostics),
             Item::View(decl) => views.add(decl, Kind::View, read, &mut diagnostics),
+            Item::Verb(verb) => diagnostics
+                .push(Diagnostic::error("`verb` is not supported yet").with_span(verb.name.span)),
             Item::Binding(_) | Item::Object(_) | Item::Room(_) | Item::Area(_) | Item::Use(_) => {}
         }
     }
@@ -1408,7 +1411,12 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                 next_view += 1;
                 (decl, Kind::View, &views.list[next_view - 1])
             }
-            Item::Object(_) | Item::Room(_) | Item::Binding(_) | Item::Area(_) | Item::Use(_) => {
+            Item::Object(_)
+            | Item::Room(_)
+            | Item::Verb(_)
+            | Item::Binding(_)
+            | Item::Area(_)
+            | Item::Use(_) => {
                 continue;
             }
         };
@@ -1467,7 +1475,7 @@ fn declare<'a>(
             Item::Object(object) => Some((Kind::Object, &object.name)),
             Item::Picture(picture) => Some((Kind::Picture, &picture.name)),
             Item::View(view) => Some((Kind::View, &view.name)),
-            Item::Room(_) | Item::Area(_) | Item::Binding(_) | Item::Use(_) => None,
+            Item::Room(_) | Item::Area(_) | Item::Verb(_) | Item::Binding(_) | Item::Use(_) => None,
         })
         .chain(
             tree.rooms
@@ -1516,6 +1524,7 @@ fn ast_bindings(items: &[Item]) -> impl Iterator<Item = &ast::Binding> {
         | Item::Room(_)
         | Item::Picture(_)
         | Item::View(_)
+        | Item::Verb(_)
         | Item::Area(_)
         | Item::Use(_) => None,
     })

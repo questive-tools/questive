@@ -805,6 +805,7 @@ fn bindings(items: &[Item]) -> impl Iterator<Item = &ast::Binding> {
         | Item::Room(_)
         | Item::Picture(_)
         | Item::View(_)
+        | Item::Verb(_)
         | Item::Area(_)
         | Item::Use(_) => None,
     })

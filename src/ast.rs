@@ -14,6 +14,7 @@ pub enum Item {
     Area(AreaDecl),
     Picture(ResourceDecl),
     View(ResourceDecl),
+    Verb(VerbDecl),
     /// A game-global binding.
     Binding(Binding),
     /// An import, which only the parser produces: loading the program
@@ -69,8 +70,27 @@ pub struct Property {
     pub name: Ident,
     pub value: Expr,
     /// The values after the first in a list, `PROPERTY = A, B, ...;`, which
-    /// only `words` takes.
+    /// only `words` and a verb's `grammar` take.
     pub more: Vec<Expr>,
+}
+
+/// `verb NAME { grammar = SENTENCE, ...; default { ... } }`
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerbDecl {
+    pub name: Ident,
+    /// `grammar`, any number of times, or any other property, which the
+    /// checker reports.
+    pub properties: Vec<Property>,
+    /// The `default` blocks. A verb has one, which the checker enforces.
+    pub defaults: Vec<DefaultBlock>,
+}
+
+/// `default { ... }` in a verb.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefaultBlock {
+    /// The word `default`.
+    pub span: Span,
+    pub body: Vec<Stmt>,
 }
 
 /// `room NAME { PROPERTY = VALUE; ... BINDING ... on EVENT { ... } ... }`

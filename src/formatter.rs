@@ -759,6 +759,11 @@ mod tests {
             "object shell {\n    words = \"shell\", \"seashell\";\n}\n"
         );
         assert_eq!(
+            fmt("verb look{grammar=\"look\" , \"look at <object>\";default{quit();}}"),
+            "verb look {\n    grammar = \"look\", \"look at <object>\";\n    default {\n        \
+             quit();\n    }\n}\n"
+        );
+        assert_eq!(
             fmt("area a { on key ( F6 ) { ego . set_view ( v ) ; } }"),
             "area a {\n    on key(F6) {\n        ego.set_view(v);\n    }\n}\n"
         );
