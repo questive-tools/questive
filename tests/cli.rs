@@ -1712,3 +1712,69 @@ error: the first value of `$most` must be known when the game is compiled
 "
     );
 }
+
+#[test]
+fn trait_diagnostics() {
+    let text = "object ego { location = r; }\n\
+                room r {}\n\
+                trait A { location = r; }\n\
+                trait B { location = ego; on take { self.move_to(ego); } }\n\
+                object lamp : A, B { words = \"lamp\"; }\n";
+    let path = source("traits", "game.qv", text.as_bytes());
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(path.parent().unwrap())
+        .args(["game.qv", "-o", "game"])
+        .output()
+        .expect("run qvc");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        "\
+error: traits `A` and `B` of object `lamp` give `location` different values
+ --> game.qv:5:8
+  |
+5 | object lamp : A, B { words = \"lamp\"; }
+  |        ^^^^
+note: in `A` here
+ --> game.qv:3:11
+  |
+3 | trait A { location = r; }
+  |           ^^^^^^^^
+note: in `B` here
+ --> game.qv:4:11
+  |
+4 | trait B { location = ego; on take { self.move_to(ego); } }
+  |           ^^^^^^^^
+  = note: give object `lamp` a `location` of its own, which replaces both
+
+warning: object `lamp` has no `name`, so its `on take` never runs
+ --> game.qv:4:27
+  |
+4 | trait B { location = ego; on take { self.move_to(ego); } }
+  |                           ^^^^^^^
+  = note: only an object with a `name` can be taken and dropped
+note: this is for object `lamp`, which has trait `B`
+ --> game.qv:5:8
+  |
+5 | object lamp : A, B { words = \"lamp\"; }
+  |        ^^^^
+
+error: object `lamp` cannot be carried, as it has no `name`
+ --> game.qv:4:50
+  |
+4 | trait B { location = ego; on take { self.move_to(ego); } }
+  |                                                  ^^^
+note: declared here
+ --> game.qv:5:8
+  |
+5 | object lamp : A, B { words = \"lamp\"; }
+  |        ^^^^
+  = note: only an object with a `name`, the name the inventory shows, can be carried
+note: this is for object `lamp`, which has trait `B`
+ --> game.qv:5:8
+  |
+5 | object lamp : A, B { words = \"lamp\"; }
+  |        ^^^^
+"
+    );
+}

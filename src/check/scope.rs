@@ -26,10 +26,14 @@ use std::collections::HashMap;
 
 use crate::ast::{self, AreaDecl, BinaryOp, Ident, Item, Program, RoomDecl};
 use crate::diagnostic::Diagnostic;
-use crate::game::{Binding, Expr, Local, Type, Var};
+use crate::game::{self, Binding, Expr, Local, Type, Var};
 use crate::source::Span;
 
+use super::traits::{Composed, Composition, Reach, StateVar};
 use super::{Kind, Objects};
+
+/// Explains a first value that cannot be worked out.
+const NEED_EACH_OTHER: &str = "its first value needs this one, so neither can be worked out";
 
 /// A declared binding, as the checker sees it.
 struct Decl {
@@ -119,14 +123,32 @@ impl<'a> Bindings<'a> {
     }
 }
 
-/// An object's own bindings, by name.
+/// The bindings of an object or a trait, by name.
 #[derive(Default)]
 struct State<'a> {
-    /// Those whose initializers have been checked: indexes into the list of
-    /// [`Scope::globals`].
-    index: HashMap<&'a str, usize>,
-    /// Every one, checked or not: the first declaration's name.
-    declared: HashMap<&'a str, Span>,
+    is_trait: bool,
+    vars: HashMap<&'a str, StateDecl<'a>>,
+}
+
+struct StateDecl<'a> {
+    /// The trait that declares it, or `None` if it is the object's own.
+    source: Option<&'a str>,
+    /// Whether it has the same name as another, which is reported.
+    clashes: bool,
+    /// The name, including its `$`.
+    span: Span,
+    /// The end of its declaration.
+    visible_from: usize,
+    /// Its index into the list of [`Scope::globals`], once its first value
+    /// has been checked.
+    index: Option<usize>,
+}
+
+/// A global binding, or one of an object or a trait, to be checked.
+struct Unit<'a> {
+    /// The object's or trait's name, and the binding.
+    state: Option<(&'a Composed<'a>, &'a StateVar<'a>)>,
+    binding: &'a ast::Binding,
 }
 
 /// A block of a handler, or the handler's own body, being checked.
@@ -150,8 +172,18 @@ pub struct Scope<'a> {
     globals: Bindings<'a>,
     /// The bindings of each object that has any, by its name.
     states: HashMap<&'a str, State<'a>>,
-    /// The object whose bindings or handlers are being checked.
+    /// Every trait each trait has.
+    reach: &'a Reach<'a>,
+    /// The object or trait whose bindings or handlers are being checked.
     object: Option<&'a str>,
+    /// The trait they come from, if it is another.
+    source: Option<&'a str>,
+    /// Whether first values are being checked, which can only use what is
+    /// declared before them.
+    initializing: bool,
+    /// Whether a trait is being checked by itself, so that what it uses is
+    /// not used by the game.
+    unattached: bool,
     /// The bindings of each area, by index into the game's areas.
     areas: Vec<Bindings<'a>>,
     /// The name of each area.
@@ -188,7 +220,12 @@ impl<'a> Scope<'a> {
     /// A scope for checking `program`, whose areas and rooms, in the order
     /// of their first declarations, are `areas` and `rooms`, each given by
     /// its fragments in declaration order. No bindings are declared yet.
-    pub fn new(program: &'a Program, areas: &[&[&'a AreaDecl]], rooms: &[&[&'a RoomDecl]]) -> Self {
+    pub fn new(
+        program: &'a Program,
+        composition: &'a Composition<'a>,
+        areas: &[&[&'a AreaDecl]],
+        rooms: &[&[&'a RoomDecl]],
+    ) -> Self {
         let globals = bindings(&program.items);
         let area_bindings = |fragments: &[&'a AreaDecl]| {
             fragments
@@ -205,19 +242,29 @@ impl<'a> Scope<'a> {
                     .push((index, binding.name.span));
             }
         }
-        let mut states: HashMap<&str, State> = HashMap::new();
-        for item in &program.items {
-            // `ego` cannot have any, which is reported.
-            if let Item::Object(object) = item
-                && object.name.name != "ego"
-            {
-                for binding in &object.bindings {
-                    let state = states.entry(&object.name.name).or_default();
-                    let name = &binding.name;
-                    state.declared.entry(&name.name).or_insert(name.span);
-                }
-            }
-        }
+        let states = composition
+            .objects
+            .iter()
+            .chain(&composition.traits)
+            .map(|composed| {
+                let vars = composed.state.iter().map(|var| {
+                    let name = &var.binding.name;
+                    let decl = StateDecl {
+                        source: var.source,
+                        clashes: var.clashes,
+                        span: name.span,
+                        visible_from: var.binding.value.span().end,
+                        index: None,
+                    };
+                    (name.name.as_str(), decl)
+                });
+                let state = State {
+                    is_trait: composed.is_trait,
+                    vars: vars.collect(),
+                };
+                (composed.name, state)
+            })
+            .collect();
         let room_decls = rooms;
         let mut rooms: HashMap<&str, [Option<(&str, Span)>; 2]> = HashMap::new();
         for room in room_decls.iter().flat_map(|fragments| fragments.iter()) {
@@ -234,7 +281,11 @@ impl<'a> Scope<'a> {
         Scope {
             globals: Bindings::new(globals),
             states,
+            reach: &composition.reach,
             object: None,
+            source: None,
+            initializing: false,
+            unattached: false,
             areas: areas
                 .iter()
                 .map(|&area| Bindings::new(area_bindings(area)))
@@ -272,9 +323,123 @@ impl<'a> Scope<'a> {
         &self.objects
     }
 
+    /// Checks the game's global bindings and those of every object and
+    /// trait, and declares them. They are returned in the order they are
+    /// initialized in, which is source order, unless the first value of one
+    /// needs another that comes to it from a trait.
+    pub fn globals(
+        &mut self,
+        program: &'a Program,
+        composition: &'a Composition<'a>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Vec<Binding> {
+        let mut units: Vec<Unit> = bindings(&program.items)
+            .map(|binding| Unit {
+                state: None,
+                binding,
+            })
+            .collect();
+        let of = |composed: &'a Composed<'a>| {
+            composed.state.iter().map(move |var| Unit {
+                state: Some((composed, var)),
+                binding: var.binding,
+            })
+        };
+        units.extend(composition.objects.iter().flat_map(of));
+        units.sort_by_key(|unit| unit.binding.name.span.start);
+        // A trait's own are only checked, so they come after everything the
+        // game keeps.
+        units.extend(composition.traits.iter().flat_map(of));
+        let mut ids: HashMap<(Option<&str>, &str), usize> = HashMap::new();
+        for (id, unit) in units.iter().enumerate() {
+            let owner = unit.state.map(|(composed, _)| composed.name);
+            ids.entry((owner, &unit.binding.name.name)).or_insert(id);
+        }
+        let mut started = vec![false; units.len()];
+        let mut order = Vec::new();
+        for id in 0..units.len() {
+            self.order(id, &units, &ids, &mut started, &mut order);
+        }
+        self.initializing = true;
+        let globals = order
+            .into_iter()
+            .filter_map(|id| {
+                let unit = &units[id];
+                match unit.state {
+                    None => self.global(unit.binding, diagnostics),
+                    Some((composed, var)) => self.state_binding(composed, var, diagnostics),
+                }
+            })
+            .collect();
+        self.initializing = false;
+        globals
+    }
+
+    /// Adds unit `id` to `order`, after every unit its first value needs.
+    fn order(
+        &self,
+        id: usize,
+        units: &[Unit],
+        ids: &HashMap<(Option<&str>, &str), usize>,
+        started: &mut [bool],
+        order: &mut Vec<usize>,
+    ) {
+        if std::mem::replace(&mut started[id], true) {
+            return;
+        }
+        let unit = &units[id];
+        let owner = unit.state.map(|(composed, _)| composed.name);
+        let source = unit.state.and_then(|(_, var)| var.source);
+        let firsts = unit.state.iter().flat_map(|(_, var)| &var.firsts);
+        let values = firsts.map(|&(value, source)| (value, source));
+        for (value, source) in std::iter::once((&unit.binding.value, source)).chain(values) {
+            let mut names = Vec::new();
+            names_in(value, &mut names);
+            for (object, name) in names {
+                let key = name.name.as_str();
+                let at = name.span.start;
+                let own = owner.filter(|_| object.is_none_or(|object| object.name == "self"));
+                let needed = match (own, object) {
+                    (Some(owner), _)
+                        if self.states[owner]
+                            .vars
+                            .get(key)
+                            .is_some_and(|decl| self.sees(source, decl, at)) =>
+                    {
+                        ids.get(&(Some(owner), key))
+                    }
+                    (_, None) => ids.get(&(None, key)),
+                    (_, Some(object)) => ids.get(&(Some(object.name.as_str()), key)),
+                };
+                // One declared later cannot be used, unless it is seen as
+                // coming from a trait.
+                if let Some(&needed) = needed
+                    && (own.is_some() || units[needed].binding.name.span.start < at)
+                {
+                    self.order(needed, units, ids, started, order);
+                }
+            }
+        }
+        order.push(id);
+    }
+
+    /// Whether code of an object at `at`, from the trait `source` or, if it
+    /// is `None`, the object's own, sees one of the object's bindings by its
+    /// plain name: its own from its declaration onwards, and those of the
+    /// traits it has everywhere.
+    fn sees(&self, source: Option<&str>, decl: &StateDecl, at: usize) -> bool {
+        match (source, decl.source) {
+            _ if decl.clashes => true,
+            (source, declared) if source == declared => decl.visible_from <= at,
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(source), Some(declared)) => self.reach[source].contains(declared),
+        }
+    }
+
     /// Checks a game-global binding and declares it. Global bindings must be
     /// declared in source order.
-    pub fn global(
+    fn global(
         &mut self,
         binding: &'a ast::Binding,
         diagnostics: &mut Vec<Diagnostic>,
@@ -289,38 +454,87 @@ impl<'a> Scope<'a> {
         checked.map(|(value, ty)| new_binding(binding, ty, value))
     }
 
-    /// Checks a binding of object `object` and declares it, in source order
-    /// among the global bindings.
-    pub fn object_binding(
+    /// Checks a binding of an object or a trait, and its first values, and
+    /// declares it.
+    fn state_binding(
         &mut self,
-        object: &'a str,
-        binding: &'a ast::Binding,
+        composed: &'a Composed<'a>,
+        var: &'a StateVar<'a>,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<Binding> {
-        self.object = Some(object);
-        let checked = self.initializer(binding, diagnostics);
-        self.object = None;
-        let mut decl = Decl::new(binding);
-        decl.ty = checked.as_ref().map(|(_, ty)| *ty);
+        // Its value must be known, which is checked when it is folded, so
+        // nothing needs to be said about asking for an object.
+        let unready = self.objects.unready.take();
+        self.object = Some(composed.name);
+        self.source = var.source;
+        let checked = self.initializer(var.binding, diagnostics);
+        let mut values = Vec::new();
+        for &(first, source) in &var.firsts {
+            self.source = source;
+            let Some((value, found)) = self.typed(first, diagnostics) else {
+                continue;
+            };
+            match &checked {
+                Some((_, ty)) if *ty != found => {
+                    diagnostics.push(mismatch(first.span(), *ty, found).with_note_at(
+                        var.binding.name.span,
+                        format!("`{}` is {}", var.binding.name.name, ty.noun()),
+                    ))
+                }
+                _ => values.push(value),
+            }
+        }
+        (self.object, self.source) = (None, None);
+        self.objects.unready = unready;
+        let mut decl = Decl::new(var.binding);
+        // It may be the other of its name that is meant.
+        decl.ty = checked.as_ref().map(|(_, ty)| *ty).filter(|_| !var.clashes);
         let index = self.globals.list.len();
         self.globals.list.push(decl);
-        // Found from here on, so not in its own initializer.
-        let name = &binding.name;
-        let state = self.states.get_mut(object).expect("an object's bindings");
-        if state.index.contains_key(name.name.as_str()) {
-            diagnostics.push(redeclared(name, state.declared[name.name.as_str()]));
-        } else {
-            state.index.insert(&name.name, index);
-        }
-        checked.map(|(value, ty)| Binding {
-            object: true,
-            ..new_binding(binding, ty, value)
+        // Found from here on, so not in its own first value.
+        let state = self.states.get_mut(composed.name).expect("its bindings");
+        let name = var.binding.name.name.as_str();
+        state.vars.get_mut(name).expect("the binding").index = Some(index);
+        let (value, ty) = checked?;
+        let mut values = values.into_iter();
+        Some(Binding {
+            value: values.next().unwrap_or(value),
+            others: values.collect(),
+            owner: Some(game::Owner {
+                name: composed.name.to_string(),
+                span: composed.span,
+            }),
+            ..new_binding(
+                var.binding,
+                ty,
+                Expr::Bool {
+                    value: false,
+                    span: var.binding.name.span,
+                },
+            )
         })
     }
 
-    /// Whether anything checked so far refers to global binding `index`.
+    /// Whether anything in the game refers to global binding `index`. What
+    /// is in a trait by itself does not count.
     pub fn used(&self, index: usize) -> bool {
         self.globals.list[index].used.get()
+    }
+
+    /// Starts or ends checking trait `name`, declared at `span`, by itself.
+    /// In its handlers `self` stands for any object that has it.
+    pub(super) fn set_trait(&mut self, declared: Option<(Span, super::Class)>) {
+        self.unattached = declared.is_some();
+        match declared {
+            Some((span, class)) => {
+                self.objects.names.insert("self", (Kind::Object, span));
+                self.objects.classes.insert("self", class);
+            }
+            None => {
+                self.objects.names.remove("self");
+                self.objects.classes.remove("self");
+            }
+        }
     }
 
     /// Starts checking the room whose fragments are `room`, in the areas
@@ -342,11 +556,17 @@ impl<'a> Scope<'a> {
         self.enter(chain);
     }
 
-    /// Starts checking the handlers of object `object`, which see only its
-    /// own bindings and the global ones.
+    /// Starts checking the handlers of object or trait `object`, which see
+    /// only its bindings and the global ones.
     pub fn enter_object(&mut self, object: &'a str) {
         self.enter_verb();
         self.object = Some(object);
+    }
+
+    /// Says which trait the object's handlers checked next come from, if
+    /// any.
+    pub fn set_source(&mut self, source: Option<&'a str>) {
+        self.source = source;
     }
 
     /// Starts checking a verb's `default` block, which sees only the global
@@ -356,7 +576,7 @@ impl<'a> Scope<'a> {
     }
 
     fn enter(&mut self, chain: Vec<usize>) {
-        self.object = None;
+        (self.object, self.source) = (None, None);
         self.chain = chain;
         self.locals.clear();
         self.local_names.clear();
@@ -588,11 +808,11 @@ impl<'a> Scope<'a> {
                             .map(|index| (Var::Area(area, index), &bindings.list[index]))
                     })
                     .or_else(|| {
-                        let own = self.object.and_then(|object| self.states.get(object));
-                        own.and_then(|state| state.index.get(name.name.as_str()).copied())
-                            .filter(|&index| self.globals.list[index].visible_from <= at)
-                            .or_else(|| self.globals.visible(&name.name, at))
-                            .map(|index| (Var::Global(index), &self.globals.list[index]))
+                        let index = match self.own(name) {
+                            Some(decl) => decl.index,
+                            None => self.globals.visible(&name.name, at),
+                        };
+                        index.map(|index| (Var::Global(index), &self.globals.list[index]))
                     }),
             },
         };
@@ -600,8 +820,35 @@ impl<'a> Scope<'a> {
             diagnostics.push(self.not_found(name));
             return None;
         };
-        decl.used.set(true);
+        self.mark(decl);
         Some((var, decl))
+    }
+
+    fn mark(&self, decl: &Decl) {
+        if !self.unattached {
+            decl.used.set(true);
+        }
+    }
+
+    /// The binding of the object or trait being checked that `name` refers
+    /// to, if any.
+    fn own(&self, name: &Ident) -> Option<&StateDecl<'a>> {
+        self.states[self.object?]
+            .vars
+            .get(name.name.as_str())
+            .filter(|decl| self.sees(self.source, decl, name.span.start))
+    }
+
+    /// The name of the object or trait whose bindings `object.$NAME` means,
+    /// where `self` in a first value or in a trait is the one being checked.
+    fn owner<'s>(&self, object: &'s Ident) -> &'s str
+    where
+        'a: 's,
+    {
+        match self.object {
+            Some(own) if object.name == "self" => own,
+            _ => &object.name,
+        }
     }
 
     /// Finds the binding `object.name` refers to.
@@ -611,29 +858,41 @@ impl<'a> Scope<'a> {
         name: &Ident,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<(Var, &Decl)> {
-        let state = self.states.get(object.name.as_str());
-        let index = state.and_then(|state| state.index.get(name.name.as_str()));
+        let owner = self.owner(object);
+        let state = self.states.get(owner);
+        let decl = state
+            .filter(|state| !state.is_trait || object.name == "self")
+            .and_then(|state| state.vars.get(name.name.as_str()));
+        let ready = |decl: &&StateDecl| {
+            !self.initializing
+                || decl.span.start < name.span.start
+                || (self.object == Some(owner) && decl.source.is_some())
+        };
         // A name declared as something else too has been reported.
-        if let Some(&index) = index {
+        if let Some(index) = decl.filter(ready).and_then(|decl| decl.index) {
             let decl = &self.globals.list[index];
-            decl.used.set(true);
+            self.mark(decl);
             return Some((Var::Global(index), decl));
         }
-        diagnostics.push(self.no_object_var(object, name));
+        diagnostics.push(self.no_object_var(object, name, decl));
         None
     }
 
     #[cold]
     #[inline(never)]
-    fn no_object_var(&self, object: &Ident, name: &Ident) -> Diagnostic {
+    fn no_object_var(&self, object: &Ident, name: &Ident, decl: Option<&StateDecl>) -> Diagnostic {
         let written = format!("{}.{}", object.name, name.name);
-        let state = self.states.get(object.name.as_str());
-        if let Some(&span) = state.and_then(|state| state.declared.get(name.name.as_str())) {
+        if let Some(decl) = decl {
+            let span = decl.span;
             // It is not checked yet, so this is an initializer.
             let error = Diagnostic::error(format!("cannot use `{written}` here"))
                 .with_span(object.span.to(name.span));
-            return if span.start < name.span.start {
+            return if name.span.start < decl.visible_from && span.start < name.span.start {
                 error.with_note("a variable cannot be used in its own initializer")
+            } else if decl.source.is_some() && self.object == Some(self.owner(object))
+                || span.start < name.span.start
+            {
+                error.with_note_at(span, NEED_EACH_OTHER)
             } else {
                 error
                     .with_note_at(span, format!("`{}` is declared later, here", name.name))
@@ -643,12 +902,17 @@ impl<'a> Scope<'a> {
                     )
             };
         }
-        match self.objects.names.get(object.name.as_str()) {
-            Some(&(Kind::Object, declared)) => {
+        match self.objects.names.get(self.owner(object)) {
+            Some(&(kind, declared))
+                if kind == Kind::Object || (kind == Kind::Trait && object.name == "self") =>
+            {
                 let error =
                     Diagnostic::error(format!("`{}` has no variable `{}`", object.name, name.name))
                         .with_span(name.span)
-                        .with_note_at(declared, format!("`{}` is declared here", object.name));
+                        .with_note_at(
+                            declared,
+                            format!("`{}` is declared here", self.owner(object)),
+                        );
                 match self.globals.declared.get(name.name.as_str()) {
                     Some(&global) => error.with_note_at(
                         global,
@@ -668,8 +932,7 @@ impl<'a> Scope<'a> {
                     ))
                     .with_note_at(declared, "declared here")
             }
-            None => Diagnostic::error(format!("cannot find object `{}`", object.name))
-                .with_span(object.span),
+            None => super::no_object(object),
         }
     }
 
@@ -678,6 +941,11 @@ impl<'a> Scope<'a> {
             Diagnostic::error(format!("cannot find variable `{}`", name.name)).with_span(name.span);
         let at = name.span.start;
         let key = name.name.as_str();
+        if let Some(decl) = self.own(name) {
+            return Diagnostic::error(format!("cannot use `{}` here", name.name))
+                .with_span(name.span)
+                .with_note_at(decl.span, NEED_EACH_OTHER);
+        }
         let declared = self
             .frames
             .iter()
@@ -700,8 +968,11 @@ impl<'a> Scope<'a> {
                     .find_map(|&area| self.areas[area].declared.get(key))
             })
             .or_else(|| {
-                let own = self.object.and_then(|object| self.states.get(object));
-                own.and_then(|state| state.declared.get(key))
+                let own = self
+                    .object
+                    .and_then(|object| self.states[object].vars.get(key));
+                own.filter(|decl| decl.source == self.source)
+                    .map(|decl| &decl.span)
             })
             .or_else(|| self.globals.declared.get(key));
         if let Some(&span) = declared {
@@ -740,11 +1011,40 @@ impl<'a> Scope<'a> {
         let object = self
             .states
             .iter()
-            .filter_map(|(object, state)| Some((state.declared.get(key)?, object)))
-            .min_by_key(|(span, _)| span.start);
+            .filter_map(|(object, state)| Some((state, state.vars.get(key)?, object)))
+            // Only where it is declared.
+            .filter(|(_, decl, _)| decl.source.is_none())
+            .min_by_key(|(_, decl, _)| decl.span.start);
         if area.is_none()
-            && let Some((&span, object)) = object
+            && let Some((state, decl, object)) = object
         {
+            let span = decl.span;
+            if self.unattached && !state.is_trait {
+                return error
+                    .with_note_at(
+                        span,
+                        format!(
+                            "a variable `{}` is declared in object `{object}`",
+                            name.name
+                        ),
+                    )
+                    .with_note(
+                        "a trait uses its own variables, and those of the traits it has, but \
+                         not those of the objects that have it",
+                    );
+            }
+            if state.is_trait {
+                return error
+                    .with_note_at(
+                        span,
+                        format!("a variable `{}` is declared in trait `{object}`", name.name),
+                    )
+                    .with_note(format!(
+                        "an object with the trait has one of its own; name the object, as in \
+                         `OBJECT.{}`",
+                        name.name
+                    ));
+            }
             return error
                 .with_note_at(
                     span,
@@ -996,6 +1296,7 @@ fn bindings(items: &[Item]) -> impl Iterator<Item = &ast::Binding> {
     items.iter().filter_map(|item| match item {
         Item::Binding(binding) => Some(binding),
         Item::Object(_)
+        | Item::Trait(_)
         | Item::Room(_)
         | Item::Picture(_)
         | Item::View(_)
@@ -1005,6 +1306,30 @@ fn bindings(items: &[Item]) -> impl Iterator<Item = &ast::Binding> {
     })
 }
 
+/// The names of the variables `expr` uses, and the object each is used
+/// through, if any.
+fn names_in<'e>(expr: &'e ast::Expr, names: &mut Vec<(Option<&'e Ident>, &'e Ident)>) {
+    match expr {
+        ast::Expr::Var(name) => names.push((None, name)),
+        ast::Expr::ObjectVar { object, name } => names.push((Some(object), name)),
+        ast::Expr::Not { operand, .. } => names_in(operand, names),
+        ast::Expr::Binary { lhs, rhs, .. } => {
+            names_in(lhs, names);
+            names_in(rhs, names);
+        }
+        ast::Expr::Group { inner, .. } => names_in(inner, names),
+        ast::Expr::Method(call) => {
+            for arg in &call.args {
+                names_in(arg, names);
+            }
+        }
+        ast::Expr::Str { .. }
+        | ast::Expr::Int { .. }
+        | ast::Expr::Bool { .. }
+        | ast::Expr::Name(_) => {}
+    }
+}
+
 fn new_binding(binding: &ast::Binding, ty: Type, value: Expr) -> Binding {
     Binding {
         name: binding.name.name.clone(),
@@ -1012,7 +1337,8 @@ fn new_binding(binding: &ast::Binding, ty: Type, value: Expr) -> Binding {
         mutable: binding.mutable,
         ty,
         value,
-        object: false,
+        others: Vec::new(),
+        owner: None,
         used: true,
     }
 }

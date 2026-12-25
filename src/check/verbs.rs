@@ -469,7 +469,7 @@ pub struct Response {
 /// has been reported.
 pub fn handler<'a>(
     handler: &'a Handler,
-    owner: &str,
+    (owner, label): (&str, &str),
     class: ManagedClass,
     declared: &Declared,
     seen: &mut HashMap<(&'a str, Option<&'a str>), Span>,
@@ -524,15 +524,13 @@ pub fn handler<'a>(
     let key = (name, second.map(|(second, _)| second.name.as_str()));
     if let Some(&first) = seen.get(&key) {
         diagnostics.push(
-            Diagnostic::error(format!(
-                "object `{owner}` has more than one `{written}` handler"
-            ))
-            .with_span(span)
-            .with_note_at(first, "first handler is here")
-            .with_note(
-                "an object can have one handler for each verb and second object in each of its \
+            Diagnostic::error(format!("{label} has more than one `{written}` handler"))
+                .with_span(span)
+                .with_note_at(first, "first handler is here")
+                .with_note(
+                    "an object can have one handler for each verb and second object in each of its \
                  fragments",
-            ),
+                ),
         );
         return None;
     }
@@ -600,7 +598,7 @@ fn managed(
                 kind.noun()
             ))
             .with_note_at(declared, "declared here"),
-            _ => Diagnostic::error(format!("cannot find object `{}`", name.name)),
+            _ => super::no_object(name),
         },
     };
     diagnostics.push(error.with_span(name.span));

@@ -52,6 +52,16 @@ pub struct Game {
     pub verbs: Vec<Verb>,
     /// The sentences the author adds to `take` and `drop`, in source order.
     pub added: Vec<(Command, Sentence)>,
+    /// The handlers of each trait by itself, which are not part of the game,
+    /// but whose known values are checked, even if no object has it.
+    pub unattached: Vec<Unattached>,
+}
+
+/// A trait's handlers, and their local bindings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unattached {
+    pub body: Vec<Stmt>,
+    pub locals: Vec<Local>,
 }
 
 impl Game {
@@ -887,12 +897,24 @@ pub struct Binding {
     pub ty: Type,
     /// The initializer, which only uses bindings declared before this one.
     pub value: Expr,
-    /// Whether it is an object's own, so its initializer's value must be
-    /// known when the game is compiled.
-    pub object: bool,
+    /// Other first values that an object's traits give it, which must be the
+    /// same as `value`.
+    pub others: Vec<Expr>,
+    /// The object, or the trait, it belongs to, so its initializer's value
+    /// must be known when the game is compiled. `None` for any other
+    /// binding.
+    pub owner: Option<Owner>,
     /// Whether anything refers to it. This is only worked out for an
     /// object's own, which takes no storage if nothing does.
     pub used: bool,
+}
+
+/// The object or trait a binding belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Owner {
+    pub name: String,
+    /// The name in its first declaration.
+    pub span: Span,
 }
 
 /// A binding a statement or expression refers to.

@@ -41,6 +41,16 @@ pub struct Note {
     pub span: Option<Span>,
 }
 
+/// Removes diagnostics that say the same about the same place as an earlier
+/// one, whatever their notes.
+pub(crate) fn dedupe(diagnostics: &mut Vec<Diagnostic>) {
+    let mut seen = std::collections::HashSet::new();
+    diagnostics.retain(|diagnostic| {
+        let at = diagnostic.span.map(|span| (span.start, span.end));
+        seen.insert((at, diagnostic.message.clone()))
+    });
+}
+
 impl Diagnostic {
     pub fn error(message: impl Into<String>) -> Self {
         Diagnostic::new(Severity::Error, message)

@@ -7780,6 +7780,123 @@ mod tests {
         says(&mut game, &[("look", &["true 10 10 10"])]);
     }
 
+    /// Lamps made from traits, one of which has another, and the same game
+    /// written out without them.
+    const LAMP_TRAITS: [&str; 2] = [
+        "trait Prop { location = ego; on look { print(\"Just a prop.\"); } }\n\
+         trait Lamp : Prop { var $lit = false; var $oil = 2;\n\
+             on light { if $lit { print(\"Lit.\"); } else { $lit = true; $oil -= 1;\n\
+                 let $n = self.$oil; print(\"Oil $n.\"); } }\n\
+             on use(self) { print(\"With itself.\"); }\n\
+             on use(rock) { print(\"Sparks.\"); self.move_to(beach); } }\n\
+         trait Bright : Lamp { $oil = 9; on look { print(\"Bright.\"); } }\n\
+         object lantern : Lamp { words = \"lantern\"; name = \"a lantern\"; }\n\
+         object torch : Lamp, Bright { words = \"torch\"; name = \"a torch\"; $lit = true;\n\
+             on use { print(\"Not that.\"); } }\n\
+         object candle : Lamp { words = \"candle\"; name = \"a candle\"; location = beach;\n\
+             on light { default(); $lit = true; } }",
+        "object lantern { var $lit = false; var $oil = 2;\n\
+             words = \"lantern\"; name = \"a lantern\"; location = ego;\n\
+             on light { if $lit { print(\"Lit.\"); } else { $lit = true; $oil -= 1;\n\
+                 let $n = $oil; print(\"Oil $n.\"); } }\n\
+             on use(lantern) { print(\"With itself.\"); }\n\
+             on use(rock) { print(\"Sparks.\"); lantern.move_to(beach); }\n\
+             on look { print(\"Just a prop.\"); } }\n\
+         object torch { var $lit = true; var $oil = 9;\n\
+             words = \"torch\"; name = \"a torch\"; location = ego;\n\
+             on use { print(\"Not that.\"); }\n\
+             on light { if $lit { print(\"Lit.\"); } else { $lit = true; $oil -= 1;\n\
+                 let $n = $oil; print(\"Oil $n.\"); } }\n\
+             on use(torch) { print(\"With itself.\"); }\n\
+             on use(rock) { print(\"Sparks.\"); torch.move_to(beach); }\n\
+             on look { print(\"Bright.\"); } }\n\
+         object candle { var $lit = false;\n\
+             words = \"candle\"; name = \"a candle\"; location = beach;\n\
+             on light { default(); $lit = true; }\n\
+             on use(candle) { print(\"With itself.\"); }\n\
+             on use(rock) { print(\"Sparks.\"); candle.move_to(beach); }\n\
+             on look { print(\"Just a prop.\"); } }",
+    ];
+
+    /// What the games made from `LAMP_TRAITS` have in common.
+    const LAMP_WORLD: &str = "object ego { location = beach; view = v; x = 70; y = 100; }\n\
+        view v { file = \"v.agv\"; }\n\
+        object rock { words = \"rock\"; location = beach; }\n\
+        verb light { grammar = \"light <object>\"; default { print(\"No.\"); } }\n\
+        verb look { grammar = \"look at <object>\"; default { print(\"Nothing.\"); } }\n\
+        verb use { grammar = \"use <object> with <object>\"; default { print(\"No use.\"); } }\n\
+        verb gust { grammar = \"gust\"; default { lantern.$lit = false; torch.$lit = false; } }\n\
+        room beach {}\n";
+
+    #[test]
+    fn traits_give_each_object_its_own() {
+        let mut game = playing(&format!("{LAMP_WORLD}{}", LAMP_TRAITS[0]));
+        game.take();
+        let first = [
+            ("light lantern", &["Oil 1."][..]),
+            ("light lantern", &["Lit."]),
+            ("light torch", &["Lit."]),
+            ("look at lantern", &["Just a prop."]),
+            ("look at torch", &["Bright."]),
+            ("light candle", &["No."]),
+            ("use lantern with lantern", &["With itself."]),
+            ("use torch with lantern", &["Not that."]),
+            ("use lantern with torch", &["No use."]),
+            ("gust", &[]),
+            ("light torch", &["Oil 8."]),
+        ];
+        says(&mut game, &first);
+        let saved = game.save();
+        says(
+            &mut game,
+            &[
+                ("gust", &[]),
+                ("light torch", &["Oil 7."]),
+                ("use torch with rock", &["Sparks."]),
+                ("drop torch", NOT_CARRIED),
+                ("drop lantern", &["Dropped."]),
+            ],
+        );
+        game.restart();
+        game.take();
+        says(&mut game, &first);
+        game.restore(&saved);
+        game.take();
+        says(
+            &mut game,
+            &[
+                ("light torch", &["Lit."]),
+                ("light lantern", &["Oil 0."]),
+                ("drop torch", &["Dropped."]),
+            ],
+        );
+    }
+
+    #[test]
+    fn traits_cost_what_they_give_written_out() {
+        let [traits, written] = LAMP_TRAITS.map(|items| {
+            let text = format!("{LAMP_WORLD}{items}");
+            compile(&text, &[("v.agv", DOT.to_vec())]).unwrap()
+        });
+        // The variables are numbered in another order.
+        let size = |logics: &[Vec<u8>]| logics.iter().map(Vec::len).collect::<Vec<_>>();
+        assert_eq!(size(&traits.logics), size(&written.logics));
+        assert_eq!(traits.words, written.words);
+        assert_eq!(traits.items, written.items);
+    }
+
+    #[test]
+    fn a_trait_that_no_object_has_costs_nothing() {
+        let files = |items: &str| {
+            let text = format!("{LAMP_WORLD}{}{items}", LAMP_TRAITS[1]);
+            let files = compile(&text, &[("v.agv", DOT.to_vec())]).unwrap();
+            (files.logics, files.words, files.items)
+        };
+        let unused = "\ntrait Lamp { var $lit = false; words = \"glim\"; on light { $lit = true;\n\
+                      ego.set_view(v); print(\"Never $lit.\"); } }";
+        assert_eq!(files(unused), files(""));
+    }
+
     #[test]
     fn unused_object_bindings_cost_nothing() {
         let files = |text: &str| {
@@ -9597,6 +9714,7 @@ mod tests {
             managed: Vec::new(),
             verbs: Vec::new(),
             added: Vec::new(),
+            unattached: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         assert_eq!(logics.len(), 2);
@@ -9658,6 +9776,7 @@ mod tests {
             managed: Vec::new(),
             verbs: Vec::new(),
             added: Vec::new(),
+            unattached: Vec::new(),
         };
         assert_eq!(lowered(&game).unwrap().views, [DOT]);
     }
@@ -9681,6 +9800,7 @@ mod tests {
             managed: Vec::new(),
             verbs: Vec::new(),
             added: Vec::new(),
+            unattached: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         let (main, _) = decode(&logics[0]);
@@ -9762,6 +9882,7 @@ mod tests {
             managed: Vec::new(),
             verbs: Vec::new(),
             added: Vec::new(),
+            unattached: Vec::new(),
         };
         errors_and_labels(&game)
     }
@@ -9844,6 +9965,7 @@ mod tests {
             managed: Vec::new(),
             verbs: Vec::new(),
             added: Vec::new(),
+            unattached: Vec::new(),
         };
         // Without a view, only the screen's bounds apply: no horizon.
         assert!(errors_and_labels(&game("0", "0")).is_empty());
@@ -9911,6 +10033,7 @@ mod tests {
             managed: Vec::new(),
             verbs: Vec::new(),
             added: Vec::new(),
+            unattached: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -9952,6 +10075,7 @@ mod tests {
             managed: Vec::new(),
             verbs: Vec::new(),
             added: Vec::new(),
+            unattached: Vec::new(),
         };
         let resources = lowered(&game).unwrap();
         // Used pictures are numbered from 0 in declaration order, then the
@@ -10009,6 +10133,7 @@ mod tests {
             managed: Vec::new(),
             verbs: Vec::new(),
             added: Vec::new(),
+            unattached: Vec::new(),
         };
         let resources = lowered(&game).unwrap();
         assert!(resources.pictures.is_empty());
@@ -10061,6 +10186,7 @@ mod tests {
             managed: Vec::new(),
             verbs: Vec::new(),
             added: Vec::new(),
+            unattached: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         // After the entry block, every cycle: if ego has just walked into
@@ -10102,6 +10228,7 @@ mod tests {
             managed: Vec::new(),
             verbs: Vec::new(),
             added: Vec::new(),
+            unattached: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         assert_eq!(logics.len(), 4);
@@ -10126,6 +10253,7 @@ mod tests {
             managed: Vec::new(),
             verbs: Vec::new(),
             added: Vec::new(),
+            unattached: Vec::new(),
         };
         let (code, messages) = decode(&lowered(&game).unwrap().logics[1]);
         assert_eq!(messages, [b"a", b"b"]);
@@ -10156,6 +10284,7 @@ mod tests {
                 managed: Vec::new(),
                 verbs: Vec::new(),
                 added: Vec::new(),
+                unattached: Vec::new(),
             };
             let errors = lowered(&game).unwrap_err();
             assert_eq!(errors.len(), 1, "{text}");
@@ -10178,6 +10307,7 @@ mod tests {
             managed: Vec::new(),
             verbs: Vec::new(),
             added: Vec::new(),
+            unattached: Vec::new(),
         };
         assert_eq!(lowered(&game).unwrap_err().len(), 2);
     }
@@ -10200,6 +10330,7 @@ mod tests {
             managed: Vec::new(),
             verbs: Vec::new(),
             added: Vec::new(),
+            unattached: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -10229,6 +10360,7 @@ mod tests {
                 managed: Vec::new(),
                 verbs: Vec::new(),
                 added: Vec::new(),
+                unattached: Vec::new(),
             };
             assert!(lowered(&game).is_err(), "{text:?}");
         }
@@ -10251,6 +10383,7 @@ mod tests {
             managed: Vec::new(),
             verbs: Vec::new(),
             added: Vec::new(),
+            unattached: Vec::new(),
         };
         // Without spaces, as the formatter writes the most bytes for those.
         assert!(lowered(&game(&"x".repeat(MAX_MESSAGE_CHARS))).is_ok());
@@ -10307,6 +10440,7 @@ mod tests {
             managed: Vec::new(),
             verbs: Vec::new(),
             added: Vec::new(),
+            unattached: Vec::new(),
         };
         assert!(lowered(&game).is_ok());
     }
@@ -10372,6 +10506,7 @@ mod tests {
             managed: Vec::new(),
             verbs: Vec::new(),
             added: Vec::new(),
+            unattached: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -10398,6 +10533,7 @@ mod tests {
             managed: Vec::new(),
             verbs: Vec::new(),
             added: Vec::new(),
+            unattached: Vec::new(),
         };
         assert_eq!(
             lowered(&game).unwrap_err()[0].message,
