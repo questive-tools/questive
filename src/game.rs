@@ -57,7 +57,12 @@ pub struct Game {
     pub unattached: Vec<Unattached>,
 }
 
-/// A trait's handlers, and their local bindings.
+/// The index of the object `self` is in a trait's handlers by themselves,
+/// which is no object's. It is only used in [`Unattached`].
+pub const ANY_OBJECT: usize = usize::MAX;
+
+/// A trait's handlers, and their local bindings. The object with the index
+/// [`ANY_OBJECT`] is any that has the trait.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unattached {
     pub body: Vec<Stmt>,

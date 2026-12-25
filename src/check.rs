@@ -392,14 +392,18 @@ enum Owner {
 }
 
 /// What a trait's handlers can do with `self`: whatever some object could.
-/// Each object that has the trait is checked for what it lacks.
+/// Each object that has the trait is checked for what it lacks. Its index
+/// stands for no object, so that what uses it is checked in full, and only
+/// ends up in [`Game::unattached`].
 const ANY_OBJECT: ManagedClass = ManagedClass {
-    index: None,
+    index: Some(game::ANY_OBJECT),
     portable: true,
     words: true,
     view: true,
     positioned: true,
 };
+
+const ANY_CLASS: Class = Class::Managed(ANY_OBJECT);
 
 /// Says that a diagnostic about something in trait `source` is about object
 /// `composed`, which has it.
@@ -1520,7 +1524,7 @@ fn check_composed<'a>(
         let ego_views = RefCell::new(Vec::new());
         // What a trait uses by itself is not used by the game.
         let world = if is_trait {
-            scope.set_trait(Some((composed.span, Class::Managed(ANY_OBJECT))));
+            scope.set_trait(Some(composed.span));
             World {
                 names: &names_in_traits,
                 assigned: &assigned,
@@ -5686,6 +5690,25 @@ mod tests {
                 "traits `B` and `C` of trait `D` both have `on use(self)`",
                 "D",
             )],
+        );
+    }
+
+    #[test]
+    fn self_has_types_in_a_trait() {
+        let boolean = ("expected an integer, found a boolean", "self.is_nowhere()");
+        let bad = "trait T { on light { let $n = self.is_nowhere() + 1; } } ";
+        // Once, whether or not an object has the trait.
+        trait_error(bad, &[boolean]);
+        trait_error(
+            &format!("{bad} object a : T {{ words = \"a1\"; }}"),
+            &[boolean],
+        );
+        trait_error(
+            "trait T { on use(self) { if ego.has(self) == 1 {} } var $n = self.is_nowhere() + 1; }",
+            &[
+                boolean,
+                ("`==` cannot compare a boolean with an integer", "=="),
+            ],
         );
     }
 

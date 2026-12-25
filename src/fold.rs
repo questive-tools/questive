@@ -1215,6 +1215,19 @@ mod tests {
             errors("var $g = 1; trait T { var $n = $g; }"),
             [unknown("$n", "$g")]
         );
+        // So is what depends on where `self` is, which is not known.
+        let zero = [("division by zero".to_string(), "0".to_string())];
+        let guarded =
+            format!("{verb} trait T {{ on light {{ if self.is_in(r) {{ let $n = 1 / 0; }} }} }}");
+        assert_eq!(errors(&guarded), zero);
+        let object = "object a : T { words = \"a1\"; }";
+        assert_eq!(errors(&format!("{guarded} {object}")), zero);
+        for items in [
+            "trait T { var $n = self.is_in(r); }",
+            "object a { words = \"a1\"; var $n = self.is_in(r); }",
+        ] {
+            assert_eq!(errors(items), [unknown("$n", "self.is_in(r)")]);
+        }
         // Traits' first values are compared once they are known.
         let traits = "trait L { var $n = 1; } trait A : L { $n = 2; } trait B : L { $n = 1 + 2; }";
         let differ = |of: &str| {

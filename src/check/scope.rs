@@ -467,6 +467,8 @@ impl<'a> Scope<'a> {
         let unready = self.objects.unready.take();
         self.object = Some(composed.name);
         self.source = var.source;
+        let class = self.objects.classes.get(composed.name).copied();
+        self.set_self(Some((composed.span, class.unwrap_or(super::ANY_CLASS))));
         let checked = self.initializer(var.binding, diagnostics);
         let mut values = Vec::new();
         for &(first, source) in &var.firsts {
@@ -485,6 +487,7 @@ impl<'a> Scope<'a> {
             }
         }
         (self.object, self.source) = (None, None);
+        self.set_self(None);
         self.objects.unready = unready;
         let mut decl = Decl::new(var.binding);
         // It may be the other of its name that is meant.
@@ -521,10 +524,16 @@ impl<'a> Scope<'a> {
         self.globals.list[index].used.get()
     }
 
-    /// Starts or ends checking trait `name`, declared at `span`, by itself.
-    /// In its handlers `self` stands for any object that has it.
-    pub(super) fn set_trait(&mut self, declared: Option<(Span, super::Class)>) {
-        self.unattached = declared.is_some();
+    /// Starts checking the handlers of a trait declared at `span` by itself,
+    /// in which `self` stands for any object that has it, or ends it.
+    pub(super) fn set_trait(&mut self, span: Option<Span>) {
+        self.unattached = span.is_some();
+        self.set_self(span.map(|span| (span, super::ANY_CLASS)));
+    }
+
+    /// Says what `self` is in the code checked next: where it is declared,
+    /// and its class.
+    fn set_self(&mut self, declared: Option<(Span, super::Class)>) {
         match declared {
             Some((span, class)) => {
                 self.objects.names.insert("self", (Kind::Object, span));
