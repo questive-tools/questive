@@ -1097,6 +1097,15 @@ mod tests {
     }
 
     #[test]
+    fn object_bindings() {
+        assert_eq!(
+            fmt("object lamp{var $lit=false;let $n=lamp . $m+1;on take{lamp . $lit=!lamp.$lit;}}"),
+            "object lamp {\n    var $lit = false;\n    let $n = lamp.$m + 1;\n    on take {\n        \
+             lamp.$lit = !lamp.$lit;\n    }\n}\n"
+        );
+    }
+
+    #[test]
     fn line_endings_and_trailing_space() {
         assert_eq!(
             fmt("room r {   \r\n  x = 1;  \r\n}\r\n"),

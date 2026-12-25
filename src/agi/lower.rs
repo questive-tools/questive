@@ -7720,6 +7720,84 @@ mod tests {
         }
     }
 
+    /// Two lamps and a crab with state of their own, and a gust of wind.
+    const LAMPS: &str = "object ego { location = beach; view = v; x = 70; y = 100; }\n\
+        view v { file = \"v.agv\"; }\n\
+        let $new = 3;\n\
+        var $oil = 99;\n\
+        verb light { grammar = \"light <object>\"; default { print(\"No.\"); } }\n\
+        verb look { grammar = \"look\"; default {\n\
+            let $lit = lantern.$lit; let $oil = lantern.$oil; let $left = torch.$oil;\n\
+            print(\"$lit $oil $left ${start}\"); } }\n\
+        verb gust { grammar = \"gust\"; default { lantern.$lit = false; crab.$scared += 1; } }\n\
+        object lantern { words = \"lantern\"; location = ego; name = \"a lantern\";\n\
+            var $lit = false; var $oil = $new;\n\
+            on light { if $lit { print(\"Lit.\"); } else { $lit = true; $oil -= 1;\n\
+                print(\"Oil $oil.\"); } } }\n\
+        object torch { words = \"torch\"; location = cove; let $most = 9;\n\
+            var $lit = true; var $oil = $most + 1; var $unused = 5;\n\
+            on light { print(\"Burning: $lit.\"); } }\n\
+        unmanaged object crab { view = v; var $scared = 0; }\n\
+        room beach { east = cove; on enter { let $s = crab.$scared; print(\"Beach $s.\"); } }\n\
+        room cove { west = beach; on enter { lantern.$oil += torch.$most; } }";
+
+    #[test]
+    fn objects_have_state_of_their_own() {
+        const EAST: u8 = 2;
+        const WEST: u8 = 4;
+        // `$start` shows that a global initializer can use an object's.
+        let text = LAMPS.replace("${start}", "$oil") + "\nvar $start = lantern.$oil;";
+        let mut game = playing(&text);
+        assert_eq!(game.printed(), ["Beach 0."]);
+        says(
+            &mut game,
+            &[
+                ("look", &["false 3 10 3"]),
+                ("light lantern", &["Oil 2."]),
+                ("light lantern", &["Lit."]),
+                ("look", &["true 2 10 2"]),
+                ("gust", &[]),
+                ("light lantern", &["Oil 1."]),
+            ],
+        );
+        // It outlasts the room.
+        game.walk(EAST);
+        says(
+            &mut game,
+            &[
+                ("light torch", &["Burning: true."]),
+                ("look", &["true 10 10 10"]),
+            ],
+        );
+        let saved = game.save();
+        game.walk(WEST);
+        assert_eq!(game.printed(), ["Beach 1."]);
+        game.restart();
+        assert_eq!(game.printed(), ["Beach 0."]);
+        says(&mut game, &[("look", &["false 3 10 3"])]);
+        game.restore(&saved);
+        game.take();
+        says(&mut game, &[("look", &["true 10 10 10"])]);
+    }
+
+    #[test]
+    fn unused_object_bindings_cost_nothing() {
+        let files = |text: &str| {
+            let files = compile(text, &[("v.agv", DOT.to_vec())]).unwrap();
+            (files.logics, files.words)
+        };
+        let text = LAMPS.replace("${start}", "");
+        let without = text.replace("var $unused = 5;", "");
+        assert_ne!(text, without);
+        assert_eq!(files(&text), files(&without));
+        // A `let` is its value.
+        let inline = without
+            .replace("let $most = 9;", "")
+            .replace("torch.$most", "9")
+            .replace("$most + 1", "10");
+        assert_eq!(files(&inline), files(&without));
+    }
+
     const UNKNOWN: &[&str] = &["I don't understand that word."];
     const MISUNDERSTOOD: &[&str] = &["I don't understand."];
     const ABSENT: &[&str] = &["You don't see that here."];

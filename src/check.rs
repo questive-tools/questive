@@ -939,12 +939,28 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
         classes: object_index,
         rooms: tree.room_index.clone(),
         ego_drawn,
-        unready: Some("the initializer of a global binding"),
+        unready: GLOBAL_INITIALIZER,
     });
     let mut globals = Vec::new();
     for item in &program.items {
-        if let Item::Binding(binding) = item {
-            globals.extend(scope.global(binding, &mut diagnostics));
+        match item {
+            Item::Binding(binding) => globals.extend(scope.global(binding, &mut diagnostics)),
+            Item::Object(object) if object.name.name == "ego" => {
+                for binding in &object.bindings {
+                    diagnostics.push(ego_binding(binding));
+                }
+            }
+            // Its value must be known, which is checked when it is folded,
+            // so nothing else needs to be said about asking for an object.
+            Item::Object(object) => {
+                scope.set_unready(None);
+                for binding in &object.bindings {
+                    let name = &object.name.name;
+                    globals.extend(scope.object_binding(name, binding, &mut diagnostics));
+                }
+                scope.set_unready(GLOBAL_INITIALIZER);
+            }
+            _ => {}
         }
     }
     scope.set_unready(None);
@@ -979,7 +995,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
     let verbs: Vec<Verb> = verb_decls
         .into_iter()
         .map(|verb| {
-            scope.enter_object();
+            scope.enter_verb();
             let world = World {
                 event: VERB_DEFAULT,
                 ..world
@@ -1420,7 +1436,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                 continue;
             }
         };
-        scope.enter_object();
+        scope.enter_object(&fragments[0].name.name);
         let world = World {
             commanding: true,
             ..world
@@ -1629,6 +1645,9 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
         .iter()
         .position(|room| room.name == start)
         .expect("start room is declared");
+    for (index, binding) in globals.iter_mut().enumerate() {
+        binding.used = !binding.object || scope.used(index);
+    }
     let game = Game {
         rooms,
         areas,
@@ -1703,6 +1722,15 @@ fn declare<'a>(
         }
     }
     names
+}
+
+/// Where an initializer of a global binding is, for [`Objects::unready`].
+const GLOBAL_INITIALIZER: Option<&str> = Some("the initializer of a global binding");
+
+fn ego_binding(binding: &ast::Binding) -> Diagnostic {
+    Diagnostic::error("`ego` cannot have variables of its own")
+        .with_span(binding.name.span)
+        .with_note("declare it outside `ego`, as a global variable, which every handler can use")
 }
 
 /// The bindings among `items`, in order.
@@ -2820,7 +2848,7 @@ fn statement<'a>(
                 var,
                 op: assign.op,
                 value,
-                span: assign.target.span,
+                span: assign.target_span(),
                 op_span: assign.op_span,
             })
         }
@@ -4994,6 +5022,8 @@ mod tests {
                     mutable: false,
                     ty: Type::Int,
                     value: int("5", at("5")),
+                    object: false,
+                    used: true,
                 },
                 Binding {
                     name: "$score".to_string(),
@@ -5010,6 +5040,8 @@ mod tests {
                         op_span: Span::new(36, 37),
                         span: Span::new(29, 39),
                     },
+                    object: false,
+                    used: true,
                 },
             ]
         );
@@ -5075,6 +5107,228 @@ mod tests {
                 (d.message, &text[span.start..span.end], notes)
             })
             .collect()
+    }
+
+    #[test]
+    fn object_bindings() {
+        use crate::game::Var;
+        let text = "let $dim = 2; var $lit = 7;\
+            object lamp { let $most = $dim * 2; var $lit = false; var $spare = 1; words = \"lamp\"; name = \"a lamp\";\
+                on take { $lit = true; if $lit && $left == 0 {} } }\
+            var $left = lamp.$most;\
+            unmanaged object crab { view = v; var $steps = 0; } view v { file = \"v.agv\"; }\
+            object lamp { var $late = 0; on drop { let $lit = $late; $late = $lit + $dim; } }\
+            object ego { location = r; }\
+            room r { on enter { lamp.$lit = !lamp.$lit; crab.$steps += lamp.$most; $lit = 1; } }";
+        let errors = explain(text);
+        // `$left` is declared after the first fragment's handler.
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].0, "cannot find variable `$left`");
+        let game = check_text(&text.replace(" && $left == 0", "")).unwrap();
+        let globals: Vec<_> = game
+            .globals
+            .iter()
+            .map(|b| (b.name.as_str(), b.object, b.used))
+            .collect();
+        assert_eq!(
+            globals,
+            [
+                ("$dim", false, true),
+                ("$lit", false, true),
+                ("$most", true, true),
+                ("$lit", true, true),
+                ("$spare", true, false),
+                ("$left", false, true),
+                ("$steps", true, true),
+                ("$late", true, true),
+            ]
+        );
+        let target = |stmt: &Stmt| match stmt {
+            Stmt::Assign { var, .. } => *var,
+            _ => panic!("expected an assignment"),
+        };
+        // The object's own `$lit` shadows the global one in its handlers,
+        // and nowhere else.
+        let lamp = &game.managed[0];
+        assert_eq!(target(&lamp.on_take.as_ref().unwrap()[0]), Var::Global(3));
+        let entered: Vec<_> = game.rooms[0].on_enter.iter().map(target).collect();
+        assert_eq!(entered, [Var::Global(3), Var::Global(6), Var::Global(1)]);
+    }
+
+    #[test]
+    fn object_binding_visibility() {
+        let on_take = |before: &str, body: &str, after: &str| {
+            format!(
+                "{before} object lamp {{ on take {{ {body} }} words = \"lamp\"; \
+                 name = \"a lamp\"; {after} }} object ego {{ location = r; }} room r {{}}"
+            )
+        };
+        // Before its declaration, a plain name means the global binding.
+        let game = check_text(&on_take("var $n = 1;", "$n = 2;", "var $n = 0;")).unwrap();
+        assert!(!game.globals[1].used);
+        assert_eq!(
+            explain(&on_take("", "$n = 2;", "var $n = 0;"))[0].2,
+            [
+                "`$n` is declared later, here",
+                "a variable can only be used after its declaration"
+            ]
+        );
+        // Naming the object works anywhere.
+        let game = check_text(&on_take("", "lamp.$n = 2;", "var $n = 0;")).unwrap();
+        assert!(game.globals[0].used);
+        // An initializer can use the binding it shadows.
+        check_text(&game_with(
+            "let $n = 1; object lamp { let $n = $n + 1; }",
+            "",
+        ))
+        .unwrap();
+    }
+
+    #[test]
+    fn object_binding_errors() {
+        let lamp = "object lamp { var $lit = false; let $most = 3; }";
+        let one = |items: &str, room: &str| {
+            let text = game_with(items, room);
+            let errors = explain(&text);
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            let (message, at, notes) = errors.into_iter().next().unwrap();
+            (message, at.to_string(), notes.join("; "))
+        };
+        let enter = |body: &str| one(lamp, &format!("on enter {{ {body} }}"));
+        let error =
+            |message: &str, at: &str, notes: &str| (message.into(), at.into(), notes.into());
+        assert_eq!(
+            one(
+                "object lamp { var $lit = false; } object lamp { let $lit = 1; }",
+                ""
+            ),
+            error(
+                "`$lit` is declared more than once",
+                "$lit",
+                "first declared here"
+            )
+        );
+        assert_eq!(
+            enter("lamp.$most = 1;"),
+            error(
+                "cannot assign to `lamp.$most`",
+                "lamp.$most",
+                "it is declared with `let`, so it is immutable; \
+                 declare it with `var` to be able to assign to it"
+            )
+        );
+        assert_eq!(
+            enter("lamp.$lit += 1;"),
+            error(
+                "`+=` takes integers, but `lamp.$lit` is a boolean",
+                "+=",
+                "declared here"
+            )
+        );
+        assert_eq!(
+            enter("lamp.$lit = 1;"),
+            error(
+                "expected a boolean, found an integer",
+                "1",
+                "`lamp.$lit` is a boolean"
+            )
+        );
+        assert_eq!(
+            enter("if lamp.$out {}"),
+            error(
+                "`lamp` has no variable `$out`",
+                "$out",
+                "`lamp` is declared here"
+            )
+        );
+        assert_eq!(
+            one(
+                "object lamp {} var $out = 1;",
+                "on enter { lamp.$out = 1; }"
+            ),
+            error(
+                "`lamp` has no variable `$out`",
+                "$out",
+                "`lamp` is declared here; `$out` is a global variable, used by itself"
+            )
+        );
+        assert_eq!(
+            enter("ego.$lit = true;"),
+            error(
+                "`ego` has no variable `$lit`",
+                "$lit",
+                "`ego` is declared here"
+            )
+        );
+        assert_eq!(
+            enter("r.$lit = true;"),
+            error(
+                "only an object's variable can be used through its name",
+                "r",
+                "declared here"
+            )
+        );
+        assert_eq!(
+            enter("lantern.$lit = true;"),
+            error("cannot find object `lantern`", "lantern", "")
+        );
+        let print = "outside the object, write `lamp.$lit`; to print it, copy it to a `let` first";
+        for body in ["$lit = true;", "print(\"$lit\");", "print(\"lamp.$lit\");"] {
+            assert_eq!(
+                enter(body),
+                error(
+                    "cannot find variable `$lit`",
+                    "$lit",
+                    &format!("a variable `$lit` is declared in object `lamp`; {print}")
+                )
+            );
+        }
+        // Initializers are worked out in source order.
+        assert_eq!(
+            one("object lamp { let $a = lamp.$a; }", ""),
+            error(
+                "cannot use `lamp.$a` here",
+                "lamp.$a",
+                "a variable cannot be used in its own initializer"
+            )
+        );
+        assert_eq!(
+            one("object lamp { let $a = $a; }", ""),
+            error(
+                "cannot find variable `$a`",
+                "$a",
+                "a variable cannot be used in its own initializer"
+            )
+        );
+        assert_eq!(
+            one("let $a = lamp.$b; object lamp { let $b = 1; }", ""),
+            error(
+                "cannot use `lamp.$b` here",
+                "lamp.$b",
+                "`$b` is declared later, here; the first values of global variables and of \
+                 objects' are worked out in the order they are declared"
+            )
+        );
+        // A use of the rejected binding is not explained as if it were there.
+        let text = "object ego { location = r; var $tired = false; } room r { on enter { ego.$tired = true; } }";
+        let errors = explain(text);
+        assert_eq!(errors[1].0, "`ego` has no variable `$tired`");
+        assert_eq!(
+            errors[..1],
+            [(
+                "`ego` cannot have variables of its own".to_string(),
+                "$tired",
+                vec![
+                    "declare it outside `ego`, as a global variable, which every handler can use"
+                        .to_string()
+                ]
+            )]
+        );
+    }
+
+    /// As [`game`], for tests with a `game` of their own.
+    fn game_with(items: &str, room: &str) -> String {
+        game(items, room)
     }
 
     /// A game with `items` at the top level and `room` inside its room.

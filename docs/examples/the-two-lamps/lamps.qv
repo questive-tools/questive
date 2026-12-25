@@ -1,0 +1,128 @@
+// The two lamps: objects with state of their own, and how the rest of the
+// game uses it. It uses the lighthouse keeper's frames and beach picture.
+
+object ego {
+    location = shore;
+    view = keeper_view;
+    x = 80;
+    y = 140;
+}
+
+picture shore_picture {
+    file = "../lighthouse-keeper/art/beach.agp";
+}
+
+// Four loops: right, left, down and up.
+view keeper_view {
+    directory = "../lighthouse-keeper/art/keeper/";
+}
+
+// Each lamp has a $lit of its own, so lighting one leaves the other alone.
+object lantern {
+    name = "a lantern";
+    words = "lantern";
+    location = ego;
+
+    // A let never changes, and takes no room in the game.
+    let $full = 3;
+
+    var $lit = false;
+    var $oil = $full;
+
+    on light {
+        if $lit {
+            print("It is burning already.");
+        } else if $oil == 0 {
+            print("There is no oil left.");
+        } else {
+            $lit = true;
+            $oil -= 1;
+            print("The lantern glows. It has oil for $oil more.");
+        }
+    }
+
+    on fill {
+        $oil = $full;
+        print("You fill the lantern.");
+    }
+}
+
+object torch {
+    name = "a torch";
+    words = "torch";
+    location = ego;
+
+    var $lit = false;
+
+    on light {
+        // Another object's variable is used through its name.
+        if $lit {
+            print("It is burning already.");
+        } else if lantern.$lit {
+            $lit = true;
+            print("You light the torch from the lantern.");
+        } else {
+            print("You have nothing to light it from.");
+        }
+    }
+}
+
+verb light {
+    grammar = "light <held>";
+
+    default {
+        print("It doesn't burn.");
+    }
+}
+
+verb fill {
+    grammar = "fill <held>";
+
+    default {
+        print("It doesn't hold oil.");
+    }
+}
+
+verb wait {
+    grammar = "wait";
+
+    default {
+        print("Time passes.");
+    }
+}
+
+verb look {
+    grammar = "look";
+
+    default {
+        // In a message, a copy: a string can only show a plain name.
+        let $oil = lantern.$oil;
+
+        if lantern.$lit && torch.$lit {
+            print("Two flames light the shore.");
+        } else if lantern.$lit || torch.$lit {
+            print("One flame flickers in the dusk.");
+        } else {
+            print("It is getting dark. The lantern has oil for $oil.");
+        }
+    }
+}
+
+room shore {
+    picture = shore_picture;
+
+    on enter {
+        print("Try light torch, light lantern, look, wait or fill lantern.");
+    }
+
+    // Anything can change an object's variables.
+    on wait {
+        if lantern.$lit || torch.$lit {
+            lantern.$lit = false;
+            torch.$lit = false;
+            print("A gust of wind blows out every flame.");
+        } else {
+            default();
+        }
+    }
+}

@@ -339,12 +339,15 @@ impl<'a> Parser<'a> {
         }
         self.expect(TokenKind::LBrace, "`{`")?;
         let mut properties = Vec::new();
+        let mut bindings = Vec::new();
         let mut handlers = Vec::new();
         while self.peek().kind != TokenKind::RBrace {
             if self.at_keyword("on") {
                 handlers.push(self.handler()?);
+            } else if self.at_keyword("var") || self.at_keyword("let") {
+                bindings.push(self.binding()?);
             } else {
-                let name = self.ident("`on`, a property name or `}`")?;
+                let name = self.ident("`let`, `on`, `var`, a property name or `}`")?;
                 properties.push(self.property(name)?);
             }
         }
@@ -353,6 +356,7 @@ impl<'a> Parser<'a> {
             modifier,
             name,
             properties,
+            bindings,
             handlers,
         })
     }
@@ -607,7 +611,7 @@ impl<'a> Parser<'a> {
     fn stmt(&mut self) -> Result<Stmt, Diagnostic> {
         let token = self.peek();
         if token.kind == TokenKind::Var {
-            return Ok(Stmt::Assign(self.assign()?));
+            return Ok(Stmt::Assign(self.assign(None)?));
         }
         if token.kind == TokenKind::LBrace {
             let body = self.block()?;
@@ -649,6 +653,9 @@ impl<'a> Parser<'a> {
         }
         if next.kind == TokenKind::Dot {
             self.bump();
+            if self.peek().kind == TokenKind::Var {
+                return Ok(Stmt::Assign(self.assign(Some(name))?));
+            }
             let method = self.method()?;
             let (args, close) = self.args()?;
             return Ok(Stmt::Method(MethodCall {
@@ -705,7 +712,9 @@ impl<'a> Parser<'a> {
         })
     }
 
-    fn assign(&mut self) -> Result<Assign, Diagnostic> {
+    /// The rest of an assignment, from the variable's name, to a binding of
+    /// `object` if it is given.
+    fn assign(&mut self, object: Option<Ident>) -> Result<Assign, Diagnostic> {
         let token = self.bump();
         if self.peek().kind == TokenKind::Dot {
             return Err(
@@ -726,6 +735,7 @@ impl<'a> Parser<'a> {
         let value = self.expr()?;
         self.expect(TokenKind::Semi, "`;`")?;
         Ok(Assign {
+            object,
             target,
             op,
             op_span: op_token.span,
@@ -881,6 +891,17 @@ impl<'a> Parser<'a> {
                     return Ok(Expr::Name(name));
                 }
                 self.bump();
+                let token = self.peek();
+                if token.kind == TokenKind::Var {
+                    self.bump();
+                    return Ok(Expr::ObjectVar {
+                        object: name,
+                        name: Ident {
+                            name: self.text(token).to_string(),
+                            span: token.span,
+                        },
+                    });
+                }
                 let method = self.method()?;
                 let open = self.peek().span;
                 self.enter(open)?;
@@ -1005,6 +1026,7 @@ mod tests {
                     value: Expr::Name(ident("hello", 24)),
                     more: Vec::new(),
                 }],
+                bindings: Vec::new(),
                 handlers: Vec::new(),
             })
         );
@@ -1154,7 +1176,7 @@ mod tests {
             ("room r { picture p; }", "expected `=`, found `p`"),
             (
                 "object ego { 1 = 2; }",
-                "expected `on`, a property name or `}`, found an integer literal",
+                "expected `let`, `on`, `var`, a property name or `}`, found an integer literal",
             ),
             (
                 "room r { \"p\" }",
@@ -1189,6 +1211,7 @@ mod tests {
             Expr::Int { digits, .. } => digits.clone(),
             Expr::Bool { value, .. } => value.to_string(),
             Expr::Name(ident) | Expr::Var(ident) => ident.name.clone(),
+            Expr::ObjectVar { object, name } => format!("{}.{}", object.name, name.name),
             Expr::Not { operand, .. } => format!("!{}", show(operand)),
             Expr::Binary { op, lhs, rhs, .. } => {
                 format!("({} {} {})", show(lhs), op.symbol(), show(rhs))
@@ -2046,7 +2069,56 @@ mod tests {
         assert_eq!(call.callee.name, "default");
         assert_eq!(
             parse_text("object o { 1 }").unwrap_err().message,
-            "expected `on`, a property name or `}`, found an integer literal"
+            "expected `let`, `on`, `var`, a property name or `}`, found an integer literal"
+        );
+    }
+
+    #[test]
+    fn object_bindings() {
+        let text = "object lamp { var $lit = false; words = \"lamp\"; let $most = 2 + 1; \
+                    on take { lamp.$lit = !lamp.$lit; lamp.$n += 1; $n = lamp.$n * 2; } }";
+        let program = parse_text(text).unwrap();
+        let Item::Object(lamp) = &program.items[0] else {
+            panic!("expected an object");
+        };
+        let bindings: Vec<_> = lamp
+            .bindings
+            .iter()
+            .map(|b| (b.name.name.as_str(), b.mutable, show(&b.value)))
+            .collect();
+        assert_eq!(
+            bindings,
+            [
+                ("$lit", true, "false".to_string()),
+                ("$most", false, "(2 + 1)".to_string())
+            ]
+        );
+        assert_eq!(lamp.properties.len(), 1);
+        let assigned: Vec<_> = lamp.handlers[0]
+            .body
+            .iter()
+            .map(|stmt| {
+                let Stmt::Assign(assign) = stmt else {
+                    panic!("expected an assignment");
+                };
+                let span = assign.target_span();
+                (&text[span.start..span.end], show(&assign.value))
+            })
+            .collect();
+        assert_eq!(
+            assigned,
+            [
+                ("lamp.$lit", "!lamp.$lit".to_string()),
+                ("lamp.$n", "1".to_string()),
+                ("$n", "(lamp.$n * 2)".to_string())
+            ]
+        );
+        assert_eq!(
+            error_at("room r { on enter { lamp.$lit; } }"),
+            (
+                "expected `=`, `+=`, `-=`, `*=`, `/=` or `%=`, found `;`".to_string(),
+                ";"
+            )
         );
     }
 

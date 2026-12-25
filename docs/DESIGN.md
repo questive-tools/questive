@@ -1141,7 +1141,7 @@ Objects are moved and tested with built-in methods, which follow `show` (see [De
 
 ### Traits and object state
 
-Proposed for M10 (#224), and not implemented yet: objects can have state of their own, and share properties, state and behaviour through *traits*.
+Accepted for M10 (#224): objects can have state of their own, and share properties, state and behaviour through *traits*. State declared in objects is implemented for AGI 2 (see [the AGI backend](agi-backend.md#bindings)), and [the two lamps](examples/the-two-lamps/README.md) is an example. Traits, methods, `self` and the properties traits declare are not implemented yet.
 
 ```text
 trait Lamp {
@@ -1192,6 +1192,8 @@ There are no classes, and no hierarchy of objects. The interpreter facts behind 
 - An object's handlers and methods use its bindings, and its traits', by their plain names. A trait's see its own bindings and those of the traits it has, and not the object's. All of them shadow global bindings.
 - **Where a binding is visible.** One that an object or a trait declares itself is visible from its declaration onwards, as in any scope. One that comes from a trait is visible everywhere in the object or trait that has it, in all of its fragments, wherever the trait is declared and whichever fragment lists it. So a handler can use `$lit` before `trait Lamp` in the source. It also means that adding a trait in a later fragment can change what a name in an earlier one refers to, from a global binding to the trait's, as the traits an object has are worked out over all of its fragments first.
 - **Other handlers name the object:** `lantern.$lit` can be read and assigned wherever a global binding can be. So a room can describe a lit lamp, and a gust of wind can put it out. In a string, copy it to a `let` first.
+- **Order.** As an object can be named before it is declared, so can its bindings: a handler, or the initializer of an area's or a room's binding, can use `lantern.$lit` wherever the lantern is declared. The first values of global bindings and of objects' are worked out in effective declaration order, so there `lantern.$lit` can only be used after its declaration. Otherwise two of them could each need the other's.
+- **`ego` cannot have bindings.** A global one does the same.
 
 **Declaring and having traits.**
 
@@ -1344,7 +1346,7 @@ object lantern {
 - **Complete overrides.** If the object has no handler for the command, the default action runs: `take` moves the object to `ego` and prints `Taken.`, and `drop` drops it and prints `Dropped.`. If it has one, its handlers run instead, and nothing happens implicitly: `on drop` above leaves the lantern carried. A handler may do anything a handler can do, including moving the object elsewhere, removing it, giving it to `ego` or leaving it where it is.
 - **Fragments.** An object may have one `on take` and one `on drop` in each of its fragments, and they all run, in effective declaration order, each with its own local scope, following [Open named declarations](#open-named-declarations), unless one moves `ego` to a room, which ends the command and the handlers after it (see [Moving ego to a room](#moving-ego-to-a-room)). A second handler for the same command in one fragment is a source-located error.
 - **`default();`** runs the default action, as described above, from within an `on take` or `on drop` handler. It does not run the handlers again. It runs the action at most once per command: across all of an object's handlers for it, only the first `default();` that runs does anything, and later ones do nothing. It does not repeat the checks, and acts on the object as it is when `default();` runs: `default();` in `on take` after `candle.remove();` still gives the candle to `ego` and prints `Taken.`, and in `on drop` it drops the object at `ego`'s feet wherever an earlier statement had moved it. Outside an `on take` or `on drop`, it is a source-located error.
-- **Scope.** Objects are top-level declarations, so their handlers see the global bindings declared before them, and not area or room bindings. They run in whichever room the player is in.
+- **Scope.** Objects are top-level declarations, so their handlers see the global bindings declared before them, and the object's own (see [Traits and object state](#traits-and-object-state)), and not area or room bindings. They run in whichever room the player is in.
 - **When commands run.** A command is matched and run once, in a room that is fully entered: after the room's entry, including every initializer and `on enter`, and after the room's other work for that moment. Room and area handlers for commands, and broader action dispatch, are M9 work.
 - **Changing rooms.** A command typed as the room changes is discarded: it does not run in the room being left or in the room being entered, and it is never run twice. On AGI, the interpreter itself clears the typed input when the room changes (see [Changing rooms](research/agi-inventory-input.md#typed-input)). The player sees the new room, and can type the command again.
 

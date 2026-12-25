@@ -1639,3 +1639,76 @@ error: `get <object>` can match the same line as the built-in `get <object>`
 "
     );
 }
+
+#[test]
+fn object_binding_diagnostics() {
+    let text = "object ego { location = r; }\n\
+                var $n = 1;\n\
+                object lamp { var $lit = false; let $most = $n + 1; }\n\
+                room r { on enter { lamp.$most = 1; lamp.$out = 2; print(\"$lit\"); } }\n";
+    let path = source("object_bindings", "game.qv", text.as_bytes());
+    let run = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+            .current_dir(path.parent().unwrap())
+            .args(["game.qv", "-o", "game"])
+            .output()
+            .expect("run qvc");
+        assert_eq!(out.status.code(), Some(1));
+        stderr(&out)
+    };
+    assert_eq!(
+        run(),
+        "\
+error: cannot assign to `lamp.$most`
+ --> game.qv:4:21
+  |
+4 | room r { on enter { lamp.$most = 1; lamp.$out = 2; print(\"$lit\"); } }
+  |                     ^^^^^^^^^^
+note: it is declared with `let`, so it is immutable
+ --> game.qv:3:33
+  |
+3 | object lamp { var $lit = false; let $most = $n + 1; }
+  |                                 ^^^
+  = note: declare it with `var` to be able to assign to it
+
+error: `lamp` has no variable `$out`
+ --> game.qv:4:42
+  |
+4 | room r { on enter { lamp.$most = 1; lamp.$out = 2; print(\"$lit\"); } }
+  |                                          ^^^^
+note: `lamp` is declared here
+ --> game.qv:3:8
+  |
+3 | object lamp { var $lit = false; let $most = $n + 1; }
+  |        ^^^^
+
+error: cannot find variable `$lit`
+ --> game.qv:4:59
+  |
+4 | room r { on enter { lamp.$most = 1; lamp.$out = 2; print(\"$lit\"); } }
+  |                                                           ^^^^
+note: a variable `$lit` is declared in object `lamp`
+ --> game.qv:3:19
+  |
+3 | object lamp { var $lit = false; let $most = $n + 1; }
+  |                   ^^^^
+  = note: outside the object, write `lamp.$lit`; to print it, copy it to a `let` first
+"
+    );
+    std::fs::write(
+        &path,
+        text.replace(" lamp.$most = 1; lamp.$out = 2; print(\"$lit\");", ""),
+    )
+    .unwrap();
+    assert_eq!(
+        run(),
+        "\
+error: the first value of `$most` must be known when the game is compiled
+ --> game.qv:3:45
+  |
+3 | object lamp { var $lit = false; let $most = $n + 1; }
+  |                                             ^^^^^^
+  = note: an object's variables are set before anything else runs; use literals, `let` bindings with known values, and operators on them
+"
+    );
+}
