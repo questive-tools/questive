@@ -1,0 +1,348 @@
+//! Checks the verbs the author declares: their names, and the sentences the
+//! player can type for them.
+
+use std::collections::HashMap;
+
+use crate::ast::{DefaultBlock, Expr, Item, Program, StrPart, VerbDecl};
+use crate::diagnostic::Diagnostic;
+use crate::game::{self, Command, MAX_PLACES, Managed, Part, Sentence};
+use crate::source::Span;
+
+use super::{WORD_NOTE, is_word, listed};
+
+/// The names of events, which `on` uses, so a verb cannot have them.
+const EVENTS: &[&str] = &[
+    "enter", "exit", "draw", "key", "walk_end", "play_end", "touch",
+];
+
+/// The verbs that are already declared.
+const BUILT_IN: &[&str] = &["take", "drop", "inventory"];
+
+/// A verb whose `default` block has not been checked yet.
+pub struct Verb<'a> {
+    pub name: &'a str,
+    pub span: Span,
+    pub sentences: Vec<Sentence>,
+    pub default: &'a DefaultBlock,
+}
+
+/// Checks the program's verbs, in the order of their first declarations,
+/// each with all its fragments. `managed` is the managed objects, whose words
+/// decide which sentences could match the same line. A verb with an error,
+/// which is reported, is left out.
+pub fn check<'a>(
+    program: &'a Program,
+    managed: &[Managed],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<Verb<'a>> {
+    let mut decls: Vec<Vec<&VerbDecl>> = Vec::new();
+    let mut index: HashMap<&str, usize> = HashMap::new();
+    for item in &program.items {
+        let Item::Verb(verb) = item else { continue };
+        let name = verb.name.name.as_str();
+        if let Some(error) = reserved(verb) {
+            diagnostics.push(error);
+            continue;
+        }
+        let at = *index.entry(name).or_insert_with(|| {
+            decls.push(Vec::new());
+            decls.len() - 1
+        });
+        decls[at].push(verb);
+    }
+    let mut verbs = Vec::new();
+    // The sentences without errors of their own, wherever they are declared.
+    let mut all = Vec::new();
+    for fragments in &decls {
+        let name = &fragments[0].name;
+        let sentences = sentences(fragments, diagnostics);
+        let default = default_block(fragments, diagnostics);
+        all.extend(sentences.iter().cloned());
+        if let Some(default) = default {
+            verbs.push(Verb {
+                name: &name.name,
+                span: name.span,
+                sentences,
+                default,
+            });
+        }
+    }
+    all.sort_by_key(|sentence| sentence.span.start);
+    ambiguous(&all, managed, diagnostics);
+    verbs
+}
+
+/// An error for a declaration of a verb whose name it cannot have.
+fn reserved(verb: &VerbDecl) -> Option<Diagnostic> {
+    let name = verb.name.name.as_str();
+    let error = if EVENTS.contains(&name) {
+        Diagnostic::error(format!(
+            "`{name}` is an event, so a verb cannot have its name"
+        ))
+        .with_note(format!("`on {name}` handles the event"))
+    } else if name == "inventory" {
+        Diagnostic::error("`inventory` is built in, and cannot be reopened")
+            .with_note("typing `inventory` or `i` always shows what the player carries")
+    } else if BUILT_IN.contains(&name) {
+        Diagnostic::error(format!("the verb `{name}` is already declared"))
+            .with_note("adding sentences to it is not supported yet")
+    } else {
+        return None;
+    };
+    Some(error.with_span(verb.name.span))
+}
+
+/// The one `default` block of a verb, given its fragments.
+fn default_block<'a>(
+    fragments: &[&'a VerbDecl],
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<&'a DefaultBlock> {
+    let name = &fragments[0].name;
+    let mut blocks = fragments.iter().flat_map(|fragment| &fragment.defaults);
+    let first = blocks.next();
+    if let Some(first) = first {
+        for block in blocks {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "verb `{}` has more than one `default` block",
+                    name.name
+                ))
+                .with_span(block.span)
+                .with_note_at(first.span, "first block is here")
+                .with_note("a verb has one `default`, in whichever of its fragments"),
+            );
+        }
+    } else {
+        diagnostics.push(
+            Diagnostic::error(format!("verb `{}` has no `default` block", name.name))
+                .with_span(name.span)
+                .with_note("`default { ... }` is what the verb does when nothing else responds"),
+        );
+    }
+    first
+}
+
+/// The valid sentences of a verb, given its fragments.
+fn sentences(fragments: &[&VerbDecl], diagnostics: &mut Vec<Diagnostic>) -> Vec<Sentence> {
+    let name = &fragments[0].name;
+    let mut sentences: Vec<Sentence> = Vec::new();
+    let mut given = false;
+    for property in fragments.iter().flat_map(|fragment| &fragment.properties) {
+        if property.name.name != "grammar" {
+            diagnostics.push(
+                Diagnostic::error(format!("verbs have no property `{}`", property.name.name))
+                    .with_span(property.name.span)
+                    .with_note("a verb has a `grammar` and a `default` block"),
+            );
+            continue;
+        }
+        given = true;
+        for value in std::iter::once(&property.value).chain(&property.more) {
+            let sentence = match sentence(value) {
+                Ok(sentence) => sentence,
+                Err(error) => {
+                    diagnostics.push(error);
+                    continue;
+                }
+            };
+            if let Some(first) = sentences.first()
+                && !first.places().eq(sentence.places())
+            {
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "every sentence of `{}` must name the same objects",
+                        name.name
+                    ))
+                    .with_span(sentence.span)
+                    .with_label(format!("this names {}", places(&sentence)))
+                    .with_note_at(first.span, format!("this names {}", places(first)))
+                    .with_note(
+                        "a verb's sentences have the same `<object>` and `<held>`, in the same \
+                         order, so that what responds always means the same thing",
+                    ),
+                );
+                continue;
+            }
+            sentences.push(sentence);
+        }
+    }
+    if !given {
+        diagnostics.push(
+            Diagnostic::error(format!("verb `{}` has no `grammar`", name.name))
+                .with_span(name.span)
+                .with_note(
+                    "`grammar` is the sentences the player can type, such as \
+                     `grammar = \"look at <object>\";`",
+                ),
+        );
+    }
+    sentences
+}
+
+/// The places for objects in a sentence, in prose.
+fn places(sentence: &Sentence) -> String {
+    if sentence.places().next().is_none() {
+        "no object".to_string()
+    } else {
+        let places: Vec<String> = sentence.places().map(|part| format!("`{part}`")).collect();
+        places.join(" then ")
+    }
+}
+
+/// One sentence of a `grammar`.
+fn sentence(value: &Expr) -> Result<Sentence, Diagnostic> {
+    let Expr::Str { parts, span } = value else {
+        return Err(Diagnostic::error("each sentence must be a string literal")
+            .with_span(value.span())
+            .with_note(
+                "`grammar` is a list of string literals, such as \
+                 `grammar = \"look\", \"look around\";`",
+            ));
+    };
+    let mut text = String::new();
+    for part in parts {
+        match part {
+            StrPart::Text(written) => text.push_str(&written.text),
+            StrPart::Var(name) => {
+                return Err(Diagnostic::error("a sentence cannot interpolate a binding")
+                    .with_span(name.span)
+                    .with_note(
+                        "the sentences the player can type are fixed when the game is \
+                             compiled",
+                    ));
+            }
+        }
+    }
+    let error = |message: String| Diagnostic::error(message).with_span(*span);
+    let mut sentence = Vec::new();
+    for word in text.split(' ').filter(|word| !word.is_empty()) {
+        let part = match word {
+            "<object>" => Part::Object,
+            "<held>" => Part::Held,
+            _ if is_word(word) => Part::Word(word.to_ascii_lowercase()),
+            _ if word.starts_with('<') => {
+                return Err(
+                    error(format!("`{word}` is not a place for an object")).with_note(PLACES_NOTE)
+                );
+            }
+            _ => {
+                return Err(error(format!("`{word}` is not a word the player can type"))
+                    .with_note(WORD_NOTE)
+                    .with_note(PLACES_NOTE));
+            }
+        };
+        if let Part::Word(word) = &part
+            && game::IGNORED_WORDS.contains(&word.as_str())
+        {
+            return Err(error(format!(
+                "`{word}` is ignored in commands, so it cannot be in a sentence"
+            ))
+            .with_note(format!(
+                "{} are ignored wherever they appear, so the player can still type them",
+                listed(game::IGNORED_WORDS.iter().copied())
+            )));
+        }
+        sentence.push(part);
+    }
+    let sentence = Sentence {
+        parts: sentence,
+        span: *span,
+    };
+    match sentence.parts.first() {
+        None => Err(error("a sentence cannot be empty".to_string())),
+        Some(Part::Object | Part::Held) => {
+            Err(error("a sentence must start with a word".to_string())
+                .with_note("the player says what to do before what to do it to"))
+        }
+        Some(Part::Word(_)) if sentence.places().count() > MAX_PLACES => Err(error(format!(
+            "a sentence can name at most {MAX_PLACES} objects"
+        ))
+        .with_note(format!("this names {}", sentence.places().count()))),
+        Some(Part::Word(_)) => Ok(sentence),
+    }
+}
+
+const PLACES_NOTE: &str = "`<object>` stands for an object the player names, and `<held>` for one \
+                           that must be carried";
+
+/// Reports each of `sentences`, which are in source order, that could match
+/// the same line as an earlier one or a built-in command.
+fn ambiguous(sentences: &[Sentence], managed: &[Managed], diagnostics: &mut Vec<Diagnostic>) {
+    // Where each object's word is given, and the object's name.
+    let nouns: HashMap<&str, (&str, Span)> = managed
+        .iter()
+        .flat_map(|object| {
+            let name = object.name.as_str();
+            let words = object.words.iter();
+            words.map(move |word| (word.text.as_str(), (name, word.span)))
+        })
+        .collect();
+    let built_in: Vec<Sentence> = game::COMMAND_WORDS
+        .iter()
+        .map(|&(word, command)| {
+            let mut parts = vec![Part::Word(word.to_string())];
+            if command != Command::Inventory {
+                parts.push(Part::Object);
+            }
+            Sentence {
+                parts,
+                span: Span::new(0, 0),
+            }
+        })
+        .collect();
+    // Every sentence starts with a word, so only those with the same first
+    // word can match the same line.
+    let mut earlier: HashMap<&Part, Vec<(&Sentence, bool)>> = HashMap::new();
+    for sentence in &built_in {
+        let same = earlier.entry(&sentence.parts[0]).or_default();
+        same.push((sentence, true));
+    }
+    for sentence in sentences {
+        let same = earlier.entry(&sentence.parts[0]).or_default();
+        let clash = same.iter().find_map(|&(first, built_in)| {
+            Some((first, built_in, overlap(first, sentence, &nouns)?))
+        });
+        if let Some((first, built_in, shared)) = clash {
+            let mut error = Diagnostic::error(if built_in {
+                format!("`{sentence}` can match the same line as the built-in `{first}`")
+            } else {
+                format!("`{sentence}` can match the same line as `{first}`")
+            })
+            .with_span(sentence.span);
+            if !built_in {
+                error = error.with_note_at(first.span, "the first sentence is here");
+            }
+            for word in shared {
+                let (object, span) = nouns[word];
+                error = error.with_note_at(span, format!("`{word}` is a word of `{object}`"));
+            }
+            diagnostics.push(error.with_note("a line the player types can mean only one thing"));
+        }
+        same.push((sentence, false));
+    }
+}
+
+/// Whether some line matches both sentences: if so, the objects' words that
+/// stand in one where the other names an object.
+fn overlap<'a>(
+    a: &'a Sentence,
+    b: &'a Sentence,
+    nouns: &HashMap<&str, (&str, Span)>,
+) -> Option<Vec<&'a str>> {
+    if a.parts.len() != b.parts.len() {
+        return None;
+    }
+    let mut shared = Vec::new();
+    for pair in a.parts.iter().zip(&b.parts) {
+        match pair {
+            (Part::Word(a), Part::Word(b)) if a == b => {}
+            (Part::Word(_), Part::Word(_)) => return None,
+            (Part::Word(word), _) | (_, Part::Word(word)) => {
+                nouns.get(word.as_str())?;
+                shared.push(word.as_str());
+            }
+            _ => {}
+        }
+    }
+    Some(shared)
+}

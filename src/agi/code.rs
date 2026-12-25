@@ -65,6 +65,7 @@ use super::lower::{
     NEW_ROOM_FLAG, PLACE_EGO_FLAG, Piece, STILL_FLAG, check_text, encode, escape, item_room,
 };
 use super::patrol::{Patrol, Walker};
+use super::verbs::Typed;
 use super::{play, walk};
 
 /// The variables Questive may use: all but v0 to v26, which the
@@ -85,7 +86,7 @@ pub const ARRIVAL_X_VAR: u8 = 207;
 pub const ARRIVAL_Y_VAR: u8 = 208;
 pub const ARRIVAL_FLAG: u8 = 203;
 
-/// The logic number of the room an object's `on take` or `on drop` moves
+/// The logic number of the room an object's handler or a verb's `default` moves
 /// `ego` to, in a game that has such a move (see [`commands_move_ego`]),
 /// which is the only kind that reserves it. It is set just before logic 0
 /// calls the room's logic again, which clears it at once and leaves for
@@ -224,10 +225,8 @@ impl EgoUses {
                 uses.stmts(stmts);
             }
         }
-        for object in &game.managed {
-            for stmts in [&object.on_take, &object.on_drop].into_iter().flatten() {
-                uses.stmts(stmts);
-            }
+        for stmts in game.commanded() {
+            uses.stmts(stmts);
         }
         uses.facing |= uses.plays;
         uses
@@ -449,13 +448,7 @@ pub fn places_ego(game: &Game) -> bool {
         .iter()
         .flat_map(|room| room.repeated())
         .chain(game.areas.iter().flat_map(|area| area.repeated()))
-        .chain(
-            game.managed
-                .iter()
-                .flat_map(|object| [&object.on_take, &object.on_drop])
-                .flatten()
-                .map(Vec::as_slice),
-        )
+        .chain(game.commanded())
         .any(|stmts| {
             let mut found = false;
             ego_moves(stmts, &mut |_, placed| found |= placed);
@@ -463,19 +456,15 @@ pub fn places_ego(game: &Game) -> bool {
         })
 }
 
-/// Whether an `on take` or `on drop` of `game` moves `ego` to a room, and
+/// Whether a typed command of `game` can move `ego` to a room, and
 /// so keeps the room in [`DESTINATION_VAR`] until the room's logic leaves
 /// for it.
 pub fn commands_move_ego(game: &Game) -> bool {
-    game.managed
-        .iter()
-        .flat_map(|object| [&object.on_take, &object.on_drop])
-        .flatten()
-        .any(|stmts| {
-            let mut found = false;
-            ego_moves(stmts, &mut |_, _| found = true);
-            found
-        })
+    game.commanded().any(|stmts| {
+        let mut found = false;
+        ego_moves(stmts, &mut |_, _| found = true);
+        found
+    })
 }
 
 /// Calls `found` with the room and whether a position is given of every
@@ -698,6 +687,11 @@ pub struct Storage {
     after_rooms: Pools,
     /// For each managed object, the local bindings of its handlers.
     object_locals: Vec<Vec<Local>>,
+    /// For each verb, those of its `default` block.
+    verb_locals: Vec<Vec<Local>>,
+    /// What the player typed, if the game declares verbs. It comes before
+    /// the bindings.
+    pub typed: Option<Typed>,
     /// What the game does with `ego`.
     uses: EgoUses,
 }
@@ -748,6 +742,10 @@ pub fn allocate(game: &Game, folded: &Folded) -> Result<Storage, Vec<Diagnostic>
             })
         })
         .collect();
+    let typed = (!game.verbs.is_empty()).then(|| {
+        let vars = &mut pools.vars;
+        Typed::new(game, || vars.take().expect("12 variables fit"))
+    });
     let globals = slots(&folded.globals, &mut pools, &mut diagnostics);
     let after_globals = pools;
     // An area with no rooms is never entered, so its bindings never live.
@@ -810,6 +808,12 @@ pub fn allocate(game: &Game, folded: &Folded) -> Result<Storage, Vec<Diagnostic>
                 .iter()
                 .map(|object| object.locals.clone())
                 .collect(),
+            verb_locals: folded
+                .verbs
+                .iter()
+                .map(|verb| verb.locals.clone())
+                .collect(),
+            typed,
         })
     } else {
         Err(diagnostics)
@@ -922,6 +926,8 @@ enum Owner {
     Area(usize),
     /// A managed object, whose handlers run in the main logic.
     Object(usize),
+    /// A verb, whose `default` block does too.
+    Verb(usize),
 }
 
 /// What `default()` runs in an object's handler.
@@ -1509,6 +1515,16 @@ impl<'a> Code<'a> {
         self.owner = owner;
     }
 
+    /// Generates the code of verb `verb`'s `default` block, `stmts`.
+    pub fn verb_default(&mut self, verb: usize, stmts: &[Stmt], out: &mut Vec<Instr>) {
+        let locals = vec![None; self.storage.verb_locals[verb].len()];
+        let locals = std::mem::replace(&mut self.locals, locals);
+        let owner = self.owner.replace(Owner::Verb(verb));
+        self.stmts(stmts, out);
+        self.locals = locals;
+        self.owner = owner;
+    }
+
     /// The room number the interpreter records for an item at `location`.
     fn item_room(&self, location: Location) -> u8 {
         item_room(location, self.rooms)
@@ -1698,18 +1714,20 @@ impl<'a> Code<'a> {
             // handlers are generated in each of its rooms.
             Stmt::Picture { .. } if self.keying => {}
             Stmt::Picture { span, .. } if self.room.is_none() => {
+                let what = match self.owner {
+                    Some(Owner::Verb(_)) => "a verb's `default`",
+                    _ => "an object's `on take` or `on drop`",
+                };
                 self.diagnostics.push(
-                    Diagnostic::error(
-                        "an object's `on take` or `on drop` cannot change the picture on AGI",
-                    )
-                    .with_span(*span)
-                    .with_note(
-                        "the interpreter records every picture change in a buffer of 50 \
+                    Diagnostic::error(format!("{what} cannot change the picture on AGI"))
+                        .with_span(*span)
+                        .with_note(
+                            "the interpreter records every picture change in a buffer of 50 \
                          entries until the player leaves the room, and stops the game when \
-                         it is full; an object's handlers can run any number of times in one \
+                         it is full; a command can be typed any number of times in one \
                          visit",
-                    )
-                    .with_note("this is a limit of the AGI backend, not of the language"),
+                        )
+                        .with_note("this is a limit of the AGI backend, not of the language"),
                 );
             }
             Stmt::Picture { picture, .. } => {
@@ -1914,6 +1932,7 @@ impl<'a> Code<'a> {
             Owner::Room(room) => &self.storage.locals[room][index],
             Owner::Area(area) => &self.storage.area_locals[area][index],
             Owner::Object(object) => &self.storage.object_locals[object][index],
+            Owner::Verb(verb) => &self.storage.verb_locals[verb][index],
         };
         if !local.mutable && matches!(value, Expr::Int { .. } | Expr::Bool { .. }) {
             // Known: its uses have been replaced by its value.
@@ -1955,10 +1974,11 @@ impl<'a> Code<'a> {
             let error = if self.room.is_some() {
                 Diagnostic::error("too many different messages in one room for AGI")
             } else {
-                Diagnostic::error("too many different messages in objects' handlers for AGI")
+                Diagnostic::error("too many different messages in what commands run for AGI")
                     .with_note(
-                        "the messages of every object's `on take` and `on drop` are in the \
-                         main logic, with the built-in commands' responses",
+                        "the messages of every object's `on take` and `on drop`, and of every \
+                         verb's `default`, are in the main logic, with the built-in commands' \
+                         responses",
                     )
             };
             self.diagnostics.push(

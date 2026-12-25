@@ -5,6 +5,8 @@
 //! contents are target-native data that the checker reads but does not
 //! interpret; the target validates them.
 
+use std::fmt;
+
 pub use crate::ast::BinaryOp;
 pub use crate::ast::Written;
 use crate::source::Span;
@@ -44,6 +46,22 @@ pub struct Game {
     pub objects: Vec<Object>,
     /// The managed objects, in the order of their first declarations.
     pub managed: Vec<Managed>,
+    /// The verbs the author declares, in the order of their first
+    /// declarations.
+    pub verbs: Vec<Verb>,
+}
+
+impl Game {
+    /// The statements that typed commands can run: every `on take` and `on
+    /// drop`, and every verb's `default` block.
+    pub fn commanded(&self) -> impl Iterator<Item = &[Stmt]> {
+        self.managed
+            .iter()
+            .flat_map(|object| [&object.on_take, &object.on_drop])
+            .flatten()
+            .chain(self.verbs.iter().map(|verb| &verb.default))
+            .map(Vec::as_slice)
+    }
 }
 
 /// An unmanaged object: decoration, with a view, that handlers can show,
@@ -114,6 +132,76 @@ pub const COMMAND_WORDS: &[(&str, Command)] = &[
 
 /// The words commands ignore wherever they appear.
 pub const IGNORED_WORDS: &[&str] = &["the", "a", "an"];
+
+/// A verb the author declares: sentences the player can type, and what they
+/// do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verb {
+    pub name: String,
+    pub span: Span,
+    /// The sentences, from every fragment. Each names the same objects in the
+    /// same order, and no line matches two sentences of the game, including
+    /// the built-in commands'.
+    pub sentences: Vec<Sentence>,
+    /// The statements of its `default` block, which run when nothing else
+    /// responds.
+    pub default: Vec<Stmt>,
+    /// The bindings declared in the block, in declaration order.
+    pub locals: Vec<Local>,
+}
+
+/// How many objects a sentence can name.
+pub const MAX_PLACES: usize = 2;
+
+/// One sentence of a verb: a whole line, which starts with a word and names
+/// at most two objects.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sentence {
+    pub parts: Vec<Part>,
+    /// The string literal that gives it.
+    pub span: Span,
+}
+
+impl Sentence {
+    /// The places where the player names an object, in order.
+    pub fn places(&self) -> impl Iterator<Item = &Part> {
+        self.parts
+            .iter()
+            .filter(|part| !matches!(part, Part::Word(_)))
+    }
+}
+
+impl fmt::Display for Sentence {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        for (index, part) in self.parts.iter().enumerate() {
+            let space = if index == 0 { "" } else { " " };
+            write!(f, "{space}{part}")?;
+        }
+        Ok(())
+    }
+}
+
+/// A part of a [`Sentence`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Part {
+    /// A word, as for [`Word`], and none of [`IGNORED_WORDS`].
+    Word(String),
+    /// `<object>`: a word of a managed object, which must be in the current
+    /// room or carried.
+    Object,
+    /// `<held>`: a word of a managed object, which must be carried.
+    Held,
+}
+
+impl fmt::Display for Part {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(match self {
+            Part::Word(word) => word,
+            Part::Object => "<object>",
+            Part::Held => "<held>",
+        })
+    }
+}
 
 /// Where a managed object is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

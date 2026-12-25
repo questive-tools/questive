@@ -1,0 +1,117 @@
+// Verbs' defaults at the awkward moments, for check.py: with a shortcut
+// pressed in the same cycle as Enter, and as the room changes.
+
+object ego {
+    location = beach;
+    view = keeper_view;
+    x = 80;
+    y = 140;
+}
+
+picture beach_picture {
+    file = "../../examples/lighthouse-keeper/art/beach.agp";
+}
+
+view keeper_view {
+    directory = "../../examples/lighthouse-keeper/art/keeper/";
+}
+
+object chest {
+    words = "chest", "box";
+    location = beach;
+}
+
+object key {
+    name = "a key";
+    words = "key";
+    location = ego;
+}
+
+object lamp {
+    name = "a lamp";
+    words = "lamp", "light";
+    location = ego;
+}
+
+object gem {
+    name = "a gem";
+    words = "gem";
+    location = cove;
+}
+
+verb look {
+    grammar = "look", "look around";
+
+    default {
+        print("Looked.");
+    }
+}
+
+verb examine {
+    grammar = "examine <object>", "look at <object>", "look <object>";
+
+    default {
+        print("Examined.");
+    }
+}
+
+verb unlock {
+    grammar = "unlock <object> with <held>";
+
+    default {
+        print("Unlocked.");
+    }
+}
+
+verb light {
+    grammar = "light <held>";
+
+    default {
+        print("Lit.");
+    }
+}
+
+verb rest {
+    grammar = "take cover";
+
+    default {
+        print("Safe.");
+    }
+}
+
+verb go {
+    grammar = "go";
+
+    default {
+        ego.move_to(cove, 30, 150);
+    }
+}
+
+room beach {
+    picture = beach_picture;
+
+    on key(F1) {
+        chest.remove();
+    }
+
+    on key(F2) {
+        chest.move_to(beach);
+        key.move_to(cove);
+    }
+
+    on key(F3) {
+        ego.move_to(cove);
+    }
+}
+
+room cove {
+    picture = beach_picture;
+
+    on enter {
+        print("The cove.");
+    }
+
+    on key(F3) {
+        ego.move_to(beach);
+    }
+}

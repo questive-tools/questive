@@ -17,6 +17,7 @@ mod play;
 #[cfg(test)]
 mod sim;
 pub mod v2;
+mod verbs;
 pub mod view;
 mod walk;
 

@@ -1208,7 +1208,9 @@ M8 adds no `look` or `examine`, no author-declared verbs, no indirect objects or
 
 ### Verbs
 
-Accepted for M9 (#209), and not implemented yet. An author declares a verb with the sentences that mean it and what it does by default. Objects, rooms and areas can respond to it in their own way:
+Accepted for M9 (#209), and partly implemented for AGI 2 (see [the AGI backend](agi-backend.md#verbs)): a game can declare verbs, which run their `default`. Handlers for them in objects, rooms and areas, and sentences added to `take` and `drop`, are not implemented yet. [The keeper's chest](examples/the-keepers-chest/README.md) is an example.
+
+An author declares a verb with the sentences that mean it and what it does by default. Objects, rooms and areas can respond to it in their own way:
 
 ```text
 verb look {
@@ -1266,7 +1268,7 @@ The interpreter facts behind this are in [the research](research/agi-verbs.md).
 **Sentences.**
 
 - A sentence is words separated by spaces, and starts with a word. `<object>` stands for an object the player names, and `<held>` for one that must be carried. A sentence has at most two of them, and every sentence of a verb has the same ones in the same order, so that its handlers always mean the same thing.
-- Words follow the rules of an object's `words`. The ignored words, `the`, `a` and `an`, cannot be in a sentence, as the player's are dropped before matching. The target may limit a sentence's length: on AGI, 10 words, and what fits on the input line.
+- Words follow the rules of an object's `words`. The ignored words, `the`, `a` and `an`, cannot be in a sentence, as the player's are dropped before matching. The target may limit a sentence's length: on AGI, 10 words, and what fits on the input line. A sentence that cannot fit, whatever the objects' words, is an error. One that is only too long with some objects, taking the shortest of each one's words, is a warning, so that adding an object with a long word never breaks a verb.
 - A sentence must match the whole line. As for the built-in commands, there are no other forms.
 - **A line can mean only one thing.** Two sentences that could match the same line are a source-located error at the second, with a note at the first. This includes the built-in commands' sentences, and a word that stands where the other sentence has `<object>` or `<held>` if it is also an object's word. If it is not, the two cannot match the same line: `look around` and `look <object>` can both be declared, in either order, when no object has the word `around`, and `look around` then always means the first.
 - **A word can be both a verb's and an object's,** so `light light` can light the light. The words of the built-in commands stay reserved, as they are now.

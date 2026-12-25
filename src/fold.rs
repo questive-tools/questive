@@ -40,6 +40,16 @@ pub struct Folded {
     pub rooms: Vec<FoldedRoom>,
     /// For each managed object, in the same order.
     pub managed: Vec<FoldedManaged>,
+    /// For each verb, in the same order.
+    pub verbs: Vec<FoldedVerb>,
+}
+
+/// A verb's `default` block, folded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoldedVerb {
+    pub default: Vec<Stmt>,
+    /// Its local bindings, unchanged.
+    pub locals: Vec<Local>,
 }
 
 /// A managed object's handlers, folded.
@@ -243,12 +253,25 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
             }
         })
         .collect();
+    // So do verbs' `default` blocks.
+    let verbs = game
+        .verbs
+        .iter()
+        .map(|verb| {
+            folder.enter(&verb.locals);
+            FoldedVerb {
+                default: folder.stmts(&verb.default),
+                locals: verb.locals.clone(),
+            }
+        })
+        .collect();
     if folder.diagnostics.is_empty() {
         Ok(Folded {
             globals,
             areas,
             rooms,
             managed,
+            verbs,
         })
     } else {
         Err(folder.diagnostics)

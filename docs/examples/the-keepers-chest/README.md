@@ -1,0 +1,144 @@
+# The keeper's chest: verbs of your own
+
+An old chest lies on the shore, and the player can look at it, and try to unlock it. This example shows `verb`, which adds commands to a game beyond the built-in `take`, `drop` and `inventory`.
+
+It stands on its own, outside [the tutorial](../../tutorial/README.md), and assumes you can build and play a game as chapter 1 describes, and know objects and their `words` from chapter 9. It uses [the lighthouse keeper](../lighthouse-keeper/README.md)'s frames and beach picture, through `..` in their paths, which are relative to the source file as always.
+
+```sh
+qvc chest.qv -o build
+```
+
+Type `look`, `look at chest`, `light lantern`, and, once you have taken the key, `unlock chest with key`. The chest stays shut: for now a verb does the same whatever it is used on, as objects cannot respond to verbs yet.
+
+## The game
+
+```text
+// The keeper's chest: verbs of the author's own, and what they do by
+// default. It uses the lighthouse keeper's frames and beach picture.
+
+object ego {
+    location = shore;
+    view = keeper_view;
+    x = 80;
+    y = 140;
+}
+
+picture shore_picture {
+    file = "../lighthouse-keeper/art/beach.agp";
+}
+
+// Four loops: right, left, down and up.
+view keeper_view {
+    directory = "../lighthouse-keeper/art/keeper/";
+}
+
+var $lit = false;
+
+// Scenery: with words and a location, but no name, the chest can be named
+// but not carried.
+object chest {
+    words = "chest", "box";
+    location = shore;
+}
+
+object key {
+    name = "a brass key";
+    words = "key";
+    location = shore;
+}
+
+// Its word light is the verb's too: "light light" lights it.
+object lantern {
+    name = "a lantern";
+    words = "lantern", "light";
+    location = ego;
+}
+
+// A verb without an object.
+verb look {
+    grammar = "look", "look around";
+
+    default {
+        print("An old chest lies on the sand, with a brass key beside it.");
+    }
+}
+
+// "look around" still means the verb above, as no object is called around.
+verb examine {
+    grammar = "examine <object>", "look at <object>", "look <object>";
+
+    default {
+        print("You see nothing special about it.");
+    }
+}
+
+// What is lit must be carried.
+verb light {
+    grammar = "light <held>";
+
+    default {
+        if $lit {
+            print("You have a light already.");
+        } else if ego.has(lantern) {
+            $lit = true;
+            print("You strike a match.");
+        } else {
+            print("It is too damp to burn.");
+        }
+    }
+}
+
+// Two objects: the first must be here, and the second must be carried.
+verb unlock {
+    grammar = "unlock <object> with <held>", "open <object> with <held>";
+
+    default {
+        print("That doesn't work.");
+    }
+}
+
+room shore {
+    picture = shore_picture;
+
+    on enter {
+        print("Try look, look at chest, light lantern, or unlock chest with key.");
+    }
+}
+```
+
+## Sentences
+
+A verb's `grammar` is a list of the sentences that mean it. A sentence is a whole line, so `look at chest carefully` is not understood. `<object>` stands for any managed object with `words`, and `<held>` for one the player must carry. Every sentence of a verb names the same objects in the same order, so `look` and `look at <object>` are two verbs, not one.
+
+The player can still add `the`, `a` or `an` anywhere, and type in capitals: `Look at the chest!` is `look at chest`.
+
+Before a verb runs, the game checks that each `<object>` is in the room or carried, and that each `<held>` is carried, and otherwise answers `You don't see that here.` or `You aren't carrying that.`
+
+## The default block
+
+`default` is what the verb does. Its statements are those an object's `on take` can have, with the global bindings, so `light` remembers in `$lit` that the lantern burns.
+
+The chest has `words` but no `name`, so it is scenery: it can be looked at, but `take chest` is answered `You can't take that.`
+
+## One meaning for each line
+
+A line can mean only one thing, and `qvc` checks that no two sentences could match the same one. `look around` and `look <object>` are fine together while no object is called `around`. If the chest had that word, `qvc` would point at the second sentence:
+
+```console
+error: `look <object>` can match the same line as `look around`
+  --> chest.qv:53:55
+   |
+53 |     grammar = "examine <object>", "look at <object>", "look <object>";
+   |                                                       ^^^^^^^^^^^^^^^
+note: the first sentence is here
+  --> chest.qv:44:23
+   |
+44 |     grammar = "look", "look around";
+   |                       ^^^^^^^^^^^^^
+note: `around` is a word of `chest`
+  --> chest.qv:25:22
+   |
+25 |     words = "chest", "around";
+   |                      ^^^^^^^^
+  = note: a line the player types can mean only one thing
+```

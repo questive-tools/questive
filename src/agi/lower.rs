@@ -35,10 +35,12 @@
 //! if (controller(c_restart)) {
 //!     restart.game();            // asks first; runs logic 0 again
 //! }
+//! ...                            // find what was typed, if the game
+//!                                // declares verbs (see `verbs.rs`)
 //! call.v(v0);                    // run the current room's logic
 //! ...                            // if ego has a view: show it standing
 //!                                // while it is not moving (see below)
-//! ...                            // the built-in commands, if any
+//! ...                            // the commands, if any
 //! ...                            // if a view of ego's has `walk_from = 1`:
 //! return();                      // keep cel 0 out of the walk
 //! ```
@@ -116,12 +118,12 @@
 //! needs no `||`. Which areas an exit leaves is known when the game is
 //! compiled: those its room is in and the exit's room is not.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostic::Diagnostic;
 use crate::fold;
 use crate::game::{
-    COMMAND_WORDS, Command, Coordinate, Direction, Expr, Game, IGNORED_WORDS, Key, Location,
+    COMMAND_WORDS, Command, Coordinate, Direction, Expr, Game, IGNORED_WORDS, Key, Location, Part,
     Position, Segment, Stmt, Text, Type,
 };
 use crate::source::Span;
@@ -132,12 +134,12 @@ use super::code::{
 };
 use super::contact::Body;
 use super::logic::{self, Cond, Instr};
-use super::{patrol, play, v2, view, walk};
+use super::{patrol, play, v2, verbs, view, walk};
 
 /// Set by the interpreter during the first cycle after `new.room`.
 pub(super) const NEW_ROOM_FLAG: u8 = 5;
 /// The current room number, set by `new.room`.
-const ROOM_VAR: u8 = 0;
+pub(super) const ROOM_VAR: u8 = 0;
 /// The room number before the last `new.room`, which sets it: 0 when the
 /// game starts or restarts, as the main logic is logic 0.
 const PREVIOUS_ROOM_VAR: u8 = 1;
@@ -211,12 +213,12 @@ fn standard_key(key: Key) -> Option<&'static str> {
 const TAB_KEY: (u8, u8) = (9, 0);
 const INVENTORY_CONTROLLER: u8 = 5;
 /// Set by the interpreter when the player has typed a line this cycle.
-const INPUT_FLAG: u8 = 2;
+pub(super) const INPUT_FLAG: u8 = 2;
 /// Set by the interpreter when `said()` has matched this cycle's line.
-const SAID_FLAG: u8 = 4;
+pub(super) const SAID_FLAG: u8 = 4;
 /// The position of the first word the interpreter did not know in this
 /// cycle's line, counting from 1, or 0.
-const UNKNOWN_WORD_VAR: u8 = 9;
+pub(super) const UNKNOWN_WORD_VAR: u8 = 9;
 /// The built-in commands' responses (see the design's Built-in commands).
 const TAKEN: &str = "Taken.";
 const DROPPED: &str = "Dropped.";
@@ -558,7 +560,7 @@ pub fn warnings(game: &Game, views: &[Option<view::Checked>]) -> Vec<Diagnostic>
         .filter(|&&(view, _)| Some(view) != game.ego_view)
         .map(|&(view, span)| (view, Some(span), false));
     let declared = game.ego_view.map(|view| (view, game.ego_view_span, true));
-    let mut diagnostics = Vec::new();
+    let mut diagnostics = verbs::warnings(game);
     // The views whose loop 0, shown as `ego` walks right, has cels of
     // different widths: how each is described, its widths and where `ego`
     // is given it, if it is not `ego`'s own.
@@ -743,6 +745,11 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                 .with_span(extra.span)
                 .with_note(format!("AGI supports at most {MAX_LOGIC} rooms")),
         );
+        return Err(diagnostics);
+    }
+    let errors = verbs::check_limits(game);
+    if !errors.is_empty() {
+        diagnostics.extend(errors);
         return Err(diagnostics);
     }
     // Unmanaged objects and managed objects with views are animated
@@ -963,16 +970,16 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     let room_numbers = room_numbers(game);
     let start = room_numbers[game.start_room];
     let items = items(game, &room_numbers, &mut diagnostics);
-    let words = vocabulary(game, &mut diagnostics);
+    let vocabulary = Vocabulary::new(game, &mut diagnostics);
     let animated = animated(game, &folded, views, &drawn, &storage);
     check_placed_positions(game, views, &mut diagnostics);
     let mut new_game = vec![
         Instr::Set(STARTED_FLAG),
         Instr::AssignN(SPEED_VAR, NORMAL_SPEED),
     ];
-    // A game with words has commands: it turns input on, and Tab shows the
+    // A game with a vocabulary has commands: it turns input on, and Tab shows the
     // inventory.
-    let commands = !words.is_empty();
+    let commands = !vocabulary.words.is_empty();
     let mut keys: Vec<Instr> = KEYS
         .iter()
         .map(|&((ascii, scan), controller, _)| Instr::SetKey(ascii, scan, controller))
@@ -1052,6 +1059,9 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         .filter_map(|object| Some((object, storage.patrol(&animated, object)?)))
         .collect();
     main.extend(patrol::each_cycle(&patrols));
+    if let Some(typed) = &storage.typed {
+        main.extend(typed.find(game, &vocabulary));
+    }
     main.push(Instr::CallV(ROOM_VAR));
     if ego.is_some() {
         main.extend(standing(uses));
@@ -1085,14 +1095,17 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             .with_walks(&walks_by_view, walks.restarts)
             .with_ego_loops(&ego_loops)
             .with_animated(&animated);
-        main.push(command_block(
+        let commands = Commands {
             game,
-            &folded,
-            &messages,
-            ego.is_some(),
-            &animated,
-            &mut code,
-        ));
+            folded: &folded,
+            messages,
+            ego_drawn: ego.is_some(),
+            animated: &animated,
+        };
+        match &storage.typed {
+            Some(typed) => main.extend(commands.run(typed, &mut code)),
+            None => main.push(commands.block(&mut code)),
+        }
         commands_shown = code.shown().clone();
     }
     if ego.is_some() && remembers_last {
@@ -1110,8 +1123,9 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         Ok(main) => logics.push(main),
         Err(_) => diagnostics.push(
             Diagnostic::error("the main logic is too large for AGI").with_note(
-                "it initializes the global bindings, and runs the built-in commands and every \
-                 object's `on take` and `on drop`, and is limited to 64 KiB",
+                "it initializes the global bindings, matches what the player types, and runs \
+                 the built-in commands, every object's `on take` and `on drop` and every \
+                 verb's `default`, and is limited to 64 KiB",
             ),
         ),
     }
@@ -1665,7 +1679,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             pictures,
             views: view_data,
             items,
-            words,
+            words: vocabulary.words,
         })
     } else {
         Err(diagnostics)
@@ -1685,77 +1699,73 @@ struct Responses {
     not_understood: u8,
 }
 
-/// The built-in commands, which the main logic runs after the room's logic
-/// in a cycle in which the player typed a line. Each object with words has
-/// `take` and `drop`, matched with `said()`, which marks the line matched,
-/// so a line matches one command at most. A line that matches none gets a
-/// response from the position of its first unknown word, if any. An
-/// object with a view that is dropped is drawn at `ego`'s feet, if `ego` is
-/// drawn. Every room has set it up on entry (see [`animated`]), so dropping
-/// it only positions and draws it, which keeps its phase and loads nothing.
-fn command_block(
-    game: &Game,
-    folded: &fold::Folded,
-    messages: &Responses,
+/// What commands do, in the main logic, which runs them after the room's
+/// logic in a cycle in which the player typed a line.
+struct Commands<'a> {
+    game: &'a Game,
+    folded: &'a fold::Folded,
+    messages: Responses,
     ego_drawn: bool,
-    animated: &code::Animated,
-    code: &mut Code,
-) -> Instr {
-    let here = |item| Cond::ObjInRoom(item, ROOM_VAR);
-    let not = |cond| Cond::Not(Box::new(cond));
-    let mut block = Vec::new();
-    let objects = game
-        .managed
-        .iter()
-        .enumerate()
-        .filter(|(_, object)| !object.words.is_empty());
-    for (group, (index, object)) in (FIRST_OBJECT_GROUP..).zip(objects) {
+    animated: &'a code::Animated,
+}
+
+impl Commands<'_> {
+    /// Taking the object with index `index`, which is not yet known to be
+    /// in the room.
+    fn take(&self, index: usize, code: &mut Code) -> Vec<Instr> {
         let item = code::item(index);
-        let portable = object.inventory_name.is_some();
-        let drawn = animated.placed[index].as_ref();
-        // Taking: the player cannot already have an object that is not
-        // portable.
+        let here = Cond::ObjInRoom(item, ROOM_VAR);
+        let portable = self.game.managed[index].inventory_name.is_some();
+        // The player cannot already have an object that is not portable.
         let mut take = Vec::new();
         if portable {
             take.push(Instr::If(
                 Cond::Has(item),
-                vec![Instr::Print(messages.already_have)],
+                vec![Instr::Print(self.messages.already_have)],
             ));
         }
         let mut taking = vec![Instr::If(
-            not(here(item)),
-            vec![Instr::Print(messages.not_here)],
+            not(here.clone()),
+            vec![Instr::Print(self.messages.not_here)],
         )];
         let mut taken = Vec::new();
         if portable {
             let mut action = vec![Instr::Get(item)];
-            if let Some(placed) = drawn {
+            if let Some(placed) = &self.animated.placed[index] {
                 action.push(Instr::Erase(placed.number));
             }
-            action.push(Instr::Print(messages.taken));
-            match &folded.managed[index].on_take {
+            action.push(Instr::Print(self.messages.taken));
+            match &self.folded.managed[index].on_take {
                 Some(stmts) => code.object_handler(index, stmts, action, &mut taken),
                 None => taken = action,
             }
         } else {
-            taken.push(Instr::Print(messages.cannot_take));
+            taken.push(Instr::Print(self.messages.cannot_take));
         }
-        taking.push(Instr::If(here(item), taken));
+        taking.push(Instr::If(here, taken));
         if portable {
             take.push(Instr::If(not(Cond::Has(item)), taking));
         } else {
             take.extend(taking);
         }
-        block.push(Instr::If(Cond::Said(vec![TAKE_GROUP, group]), take));
-        // Dropping, into the room the player is in, and at `ego`'s feet.
+        take
+    }
+
+    /// Dropping the object with index `index`, which may not be carried,
+    /// into the room the player is in. An object with a view is drawn at
+    /// `ego`'s feet, if `ego` is drawn. Every room has set it up on entry
+    /// (see [`animated`]), so dropping it only positions and draws it, which
+    /// keeps its phase and loads nothing.
+    fn drop(&self, index: usize, code: &mut Code) -> Vec<Instr> {
+        let item = code::item(index);
         let mut drop = vec![Instr::If(
             not(Cond::Has(item)),
-            vec![Instr::Print(messages.not_carrying)],
+            vec![Instr::Print(self.messages.not_carrying)],
         )];
-        if portable {
-            let on_drop = &folded.managed[index].on_drop;
+        if self.game.managed[index].inventory_name.is_some() {
+            let on_drop = &self.folded.managed[index].on_drop;
             let mut action = vec![Instr::Put(item, ROOM_VAR)];
-            if let (Some(placed), true) = (drawn, ego_drawn) {
+            if let (Some(placed), true) = (&self.animated.placed[index], self.ego_drawn) {
                 // A handler may have moved the object into the room, and
                 // drawn it, before `default()`.
                 if on_drop.is_some() {
@@ -1764,7 +1774,7 @@ fn command_block(
                 action.push(Instr::GetPosn(EGO, placed.x, placed.y));
                 action.extend(code::draw_placed(placed));
             }
-            action.push(Instr::Print(messages.dropped));
+            action.push(Instr::Print(self.messages.dropped));
             let mut dropped = Vec::new();
             match on_drop {
                 Some(stmts) => code.object_handler(index, stmts, action, &mut dropped),
@@ -1772,21 +1782,95 @@ fn command_block(
             }
             drop.push(Instr::If(Cond::Has(item), dropped));
         }
-        block.push(Instr::If(Cond::Said(vec![DROP_GROUP, group]), drop));
+        drop
     }
-    block.push(Instr::If(
-        Cond::Said(vec![INVENTORY_GROUP]),
-        vec![Instr::Status],
-    ));
-    let unknown = Cond::GreaterN(UNKNOWN_WORD_VAR, 0);
-    block.push(Instr::If(
-        not(Cond::IsSet(SAID_FLAG)),
-        vec![
-            Instr::If(unknown.clone(), vec![Instr::Print(messages.unknown_word)]),
-            Instr::If(not(unknown), vec![Instr::Print(messages.not_understood)]),
-        ],
-    ));
-    Instr::If(Cond::IsSet(INPUT_FLAG), block)
+
+    /// The commands of a game that declares no verbs. Each object with words
+    /// has `take` and `drop`, matched with `said()`, which marks the line
+    /// matched, so a line matches one command at most. A line that matches
+    /// none gets a response from the position of its first unknown word, if
+    /// any.
+    fn block(&self, code: &mut Code) -> Instr {
+        let mut block = Vec::new();
+        for (group, index) in (FIRST_OBJECT_GROUP..).zip(self.named()) {
+            let take = self.take(index, code);
+            block.push(Instr::If(Cond::Said(vec![TAKE_GROUP, group]), take));
+            let drop = self.drop(index, code);
+            block.push(Instr::If(Cond::Said(vec![DROP_GROUP, group]), drop));
+        }
+        block.push(Instr::If(
+            Cond::Said(vec![INVENTORY_GROUP]),
+            vec![Instr::Status],
+        ));
+        let unknown = Cond::GreaterN(UNKNOWN_WORD_VAR, 0);
+        block.push(Instr::If(
+            not(Cond::IsSet(SAID_FLAG)),
+            vec![
+                Instr::If(
+                    unknown.clone(),
+                    vec![Instr::Print(self.messages.unknown_word)],
+                ),
+                Instr::If(
+                    not(unknown),
+                    vec![Instr::Print(self.messages.not_understood)],
+                ),
+            ],
+        ));
+        Instr::If(Cond::IsSet(INPUT_FLAG), block)
+    }
+
+    /// The commands of a game that declares verbs, once [`verbs`] has found
+    /// what was typed.
+    fn run(&self, typed: &verbs::Typed, code: &mut Code) -> Vec<Instr> {
+        let when = |number, body| Instr::If(Cond::EqualN(typed.verb, number), body);
+        let print = |message| vec![Instr::Print(message)];
+        let mut commands = vec![
+            when(verbs::UNKNOWN_WORD, print(self.messages.unknown_word)),
+            when(verbs::NOT_UNDERSTOOD, print(self.messages.not_understood)),
+        ];
+        let named =
+            |index, body| Instr::If(Cond::EqualN(typed.objects[0], code::item(index)), body);
+        let (mut take, mut drop) = (Vec::new(), Vec::new());
+        for index in self.named() {
+            take.push(named(index, self.take(index, code)));
+            drop.push(named(index, self.drop(index, code)));
+        }
+        for (command, body) in [
+            (Command::Take, take),
+            (Command::Drop, drop),
+            (Command::Inventory, vec![Instr::Status]),
+        ] {
+            if !body.is_empty() {
+                commands.push(when(verbs::command_number(command), body));
+            }
+        }
+        for (index, verb) in self.game.verbs.iter().enumerate() {
+            let mut default = Vec::new();
+            code.verb_default(index, &self.folded.verbs[index].default, &mut default);
+            // Every sentence of a verb names the same objects.
+            let places: Vec<_> = verb.sentences[0].places().collect();
+            let checked = typed.check_objects(
+                &places,
+                self.messages.not_here,
+                self.messages.not_carrying,
+                default,
+            );
+            commands.push(when(verbs::number(index), checked));
+        }
+        commands
+    }
+
+    /// The objects the player can name.
+    fn named(&self) -> impl Iterator<Item = usize> {
+        let objects = self.game.managed.iter().enumerate();
+        objects
+            .filter(|(_, object)| !object.words.is_empty())
+            .map(|(index, _)| index)
+    }
+}
+
+fn not(cond: Cond) -> Cond {
+    Cond::Not(Box::new(cond))
 }
 
 /// An object other than `ego` that is drawn: an unmanaged object or a
@@ -1866,8 +1950,8 @@ fn animated(
     animated
 }
 
-/// The handlers of managed objects that can run: those of portable objects
-/// with words, as only they can be taken and dropped.
+/// What typed commands can run: the handlers of portable objects with words,
+/// as only they can be taken and dropped, and verbs' `default` blocks.
 fn live_handlers<'a>(game: &'a Game, folded: &'a fold::Folded) -> impl Iterator<Item = &'a [Stmt]> {
     game.managed
         .iter()
@@ -1875,6 +1959,7 @@ fn live_handlers<'a>(game: &'a Game, folded: &'a fold::Folded) -> impl Iterator<
         .filter(|(object, _)| object.inventory_name.is_some() && !object.words.is_empty())
         .flat_map(|(_, folded)| [&folded.on_take, &folded.on_drop])
         .flatten()
+        .chain(folded.verbs.iter().map(|verb| &verb.default))
         .map(Vec::as_slice)
 }
 
@@ -2035,89 +2120,150 @@ fn item_limits(game: &Game) -> Option<Diagnostic> {
     None
 }
 
-/// The vocabulary, sorted by word, checking each word against the target's
-/// limits. A game in which no object has a `name` or `words` has nothing to
-/// command, and keeps the empty vocabulary of games before M8. Otherwise
-/// the vocabulary always has `a` and `i`, which the parser otherwise
-/// ignores: `a` is ignored and `i` shows the inventory.
-fn vocabulary(game: &Game, diagnostics: &mut Vec<Diagnostic>) -> Vec<(String, u16)> {
-    let commands = game
-        .managed
-        .iter()
-        .any(|object| object.inventory_name.is_some() || !object.words.is_empty());
-    if !commands {
-        return Vec::new();
-    }
-    let mut words: Vec<(String, u16, Option<Span>)> = IGNORED_WORDS
-        .iter()
-        .map(|&word| (word.to_string(), IGNORED_GROUP, None))
-        .chain(COMMAND_WORDS.iter().map(|&(word, command)| {
-            let group = match command {
-                Command::Take => TAKE_GROUP,
-                Command::Drop => DROP_GROUP,
-                Command::Inventory => INVENTORY_GROUP,
-            };
-            (word.to_string(), group, None)
-        }))
-        .collect();
-    let objects = game
-        .managed
-        .iter()
-        .filter(|object| !object.words.is_empty());
-    for (group, object) in (FIRST_OBJECT_GROUP..).zip(objects) {
-        for word in &object.words {
-            if word.text.len() > MAX_WORD_LEN {
-                diagnostics.push(
-                    Diagnostic::error(format!("word `{}` is too long for AGI", word.text))
-                        .with_span(word.span)
-                        .with_note(format!(
-                            "the input line takes 38 characters on ScummVM, and 40 on Sierra's \
+/// The words the player can type.
+pub(super) struct Vocabulary {
+    /// Each word and its group, sorted by word.
+    words: Vec<(String, u16)>,
+}
+
+impl Vocabulary {
+    /// The vocabulary, checking each word against the target's
+    /// limits. A game in which no object has a `name` or `words`, and that
+    /// declares no verb, has nothing to
+    /// command, and keeps the empty vocabulary of games before M8. Otherwise
+    /// the vocabulary always has `a` and `i`, which the parser otherwise
+    /// ignores: `a` is ignored and `i` shows the inventory.
+    ///
+    /// An object's words share a group, and so do a built-in command's, except
+    /// those that are in verbs' sentences too, which each have their own.
+    fn new(game: &Game, diagnostics: &mut Vec<Diagnostic>) -> Self {
+        let commands = !game.verbs.is_empty()
+            || game
+                .managed
+                .iter()
+                .any(|object| object.inventory_name.is_some() || !object.words.is_empty());
+        if !commands {
+            return Vocabulary { words: Vec::new() };
+        }
+        // Each word of the verbs' sentences, and where it is first given.
+        let mut in_sentences: BTreeMap<&str, Span> = BTreeMap::new();
+        for sentence in game.verbs.iter().flat_map(|verb| &verb.sentences) {
+            for part in &sentence.parts {
+                if let Part::Word(word) = part {
+                    in_sentences.entry(word).or_insert(sentence.span);
+                }
+            }
+        }
+        let mut words: Vec<(String, u16, Option<Span>)> = IGNORED_WORDS
+            .iter()
+            .map(|&word| (word.to_string(), IGNORED_GROUP, None))
+            .chain(COMMAND_WORDS.iter().map(|&(word, command)| {
+                let group = match command {
+                    Command::Take => TAKE_GROUP,
+                    Command::Drop => DROP_GROUP,
+                    Command::Inventory => INVENTORY_GROUP,
+                };
+                (word.to_string(), group, None)
+            }))
+            .collect();
+        let objects = game
+            .managed
+            .iter()
+            .filter(|object| !object.words.is_empty());
+        let mut first_own = FIRST_OBJECT_GROUP;
+        for (group, object) in (FIRST_OBJECT_GROUP..).zip(objects) {
+            first_own = group + 1;
+            for word in &object.words {
+                if word.text.len() > MAX_WORD_LEN {
+                    diagnostics.push(
+                        Diagnostic::error(format!("word `{}` is too long for AGI", word.text))
+                            .with_span(word.span)
+                            .with_note(format!(
+                                "the input line takes 38 characters on ScummVM, and 40 on Sierra's \
                              interpreter, so a word must fit after `take ` or `drop `: at most \
                              {MAX_WORD_LEN} characters, and this one has {}",
-                            word.text.len()
+                                word.text.len()
+                            )),
+                    );
+                    // It is left out, so the words encoded are all short.
+                    continue;
+                }
+                words.push((word.text.clone(), group, Some(word.span)));
+            }
+        }
+        // Words in sentences get groups of their own, but not one that has a
+        // meaning of its own in `said()`.
+        let mut own = (first_own..=u16::MAX).filter(|&group| group != verbs::REST_OF_LINE);
+        for (word, group, _) in &mut words {
+            if in_sentences.remove(word.as_str()).is_some() {
+                *group = own.next().expect("few words are built in or objects'");
+            }
+        }
+        for (word, span) in in_sentences {
+            let Some(group) = own.next() else {
+                diagnostics.push(
+                    Diagnostic::error("too many different words for AGI")
+                        .with_span(span)
+                        .with_note(format!(
+                            "each word in a verb's sentences needs a number of its own, and \
+                             there are none left for `{word}`"
                         )),
                 );
-                // It is left out, so the words encoded are all short.
-                continue;
-            }
-            words.push((word.text.clone(), group, Some(word.span)));
-        }
-    }
-    // The checker has made every word unique.
-    words.sort_by(|a, b| a.0.cmp(&b.0));
-    let (words, spans): (Vec<(String, u16)>, Vec<Option<Span>>) = words
-        .into_iter()
-        .map(|(word, group, span)| ((word, group), span))
-        .unzip();
-    // The first entry that does not fit may be a built-in word's. The
-    // built-in words alone fit, so an object's word comes before it, and
-    // the error is at the last of those.
-    let mut size = v2::words_tok_size(&[]);
-    let mut last_object_word = None;
-    for ((entry, span), (word, _)) in v2::word_entries(&words).zip(&spans).zip(&words) {
-        size += entry.len();
-        if span.is_some() {
-            last_object_word = *span;
-        }
-        if size > MAX_WORDS_TOK {
-            let mut diagnostic = Diagnostic::error("too many words for AGI")
-                .with_span(last_object_word.expect("the built-in words alone fit"))
-                .with_note(format!(
-                    "`WORDS.TOK` holds at most {MAX_WORDS_TOK} bytes, as it is indexed with \
-                     16-bit offsets"
-                ));
-            diagnostic = if span.is_some() {
-                diagnostic.with_note("this word does not fit")
-            } else {
-                diagnostic.with_note(format!(
-                    "the built-in word `{word}`, which comes after this word, does not fit"
-                ))
+                // No code is output after an error.
+                return Vocabulary { words: Vec::new() };
             };
-            diagnostics.push(diagnostic.with_note("words are stored in alphabetical order"));
-            break;
+            words.push((word.to_string(), group, Some(span)));
         }
+        // The checker has made every object's word unique.
+        words.sort_by(|a, b| a.0.cmp(&b.0));
+        let (words, spans): (Vec<(String, u16)>, Vec<Option<Span>>) = words
+            .into_iter()
+            .map(|(word, group, span)| ((word, group), span))
+            .unzip();
+        // The first entry that does not fit may be a built-in word's. The
+        // built-in words alone fit, so one the author gives comes before it, and
+        // the error is at the last of those.
+        let mut size = v2::words_tok_size(&[]);
+        let mut last_given = None;
+        for ((entry, span), (word, _)) in v2::word_entries(&words).zip(&spans).zip(&words) {
+            size += entry.len();
+            if span.is_some() {
+                last_given = *span;
+            }
+            if size > MAX_WORDS_TOK {
+                let mut diagnostic = Diagnostic::error("too many words for AGI")
+                    .with_span(last_given.expect("the built-in words alone fit"))
+                    .with_note(format!(
+                        "`WORDS.TOK` holds at most {MAX_WORDS_TOK} bytes, as it is indexed with \
+                     16-bit offsets"
+                    ));
+                diagnostic = if span.is_some() {
+                    diagnostic.with_note("this word does not fit")
+                } else {
+                    diagnostic.with_note(format!(
+                        "the built-in word `{word}`, which comes after this word, does not fit"
+                    ))
+                };
+                diagnostics.push(diagnostic.with_note("words are stored in alphabetical order"));
+                break;
+            }
+        }
+        Vocabulary { words }
     }
-    words
+
+    /// The group of a word, which is in the vocabulary, unless it is too
+    /// long, which has been reported.
+    pub fn group(&self, word: &str) -> u16 {
+        let found = self
+            .words
+            .binary_search_by(|(known, _)| known.as_str().cmp(word));
+        found.map_or(IGNORED_GROUP, |index| self.words[index].1)
+    }
+
+    /// The groups of `words`, each once.
+    pub fn groups<'a>(&self, words: impl IntoIterator<Item = &'a str>) -> BTreeSet<u16> {
+        words.into_iter().map(|word| self.group(word)).collect()
+    }
 }
 
 /// The inventory items, checking each portable object's name.
@@ -7217,6 +7363,476 @@ mod tests {
         assert_eq!(game.most_script, entered);
     }
 
+    /// A game that has settled, with its words.
+    fn playing(text: &str) -> super::super::sim::Machine {
+        let resources = compile(text, &[("v.agv", DOT.to_vec())]).unwrap();
+        let mut game = super::super::sim::Machine::with_items(resources.logics, &resources.items)
+            .with_words(&resources.words);
+        game.settle();
+        game
+    }
+
+    /// Types each line, which does not change rooms, and checks what is
+    /// printed.
+    fn says(game: &mut super::super::sim::Machine, lines: &[(&str, &[&str])]) {
+        for (line, expected) in lines {
+            assert!(!game.type_line(line), "{line}");
+            assert_eq!(game.printed(), *expected, "{line}");
+        }
+    }
+
+    const UNKNOWN: &[&str] = &["I don't understand that word."];
+    const MISUNDERSTOOD: &[&str] = &["I don't understand."];
+    const ABSENT: &[&str] = &["You don't see that here."];
+    const NOT_CARRIED: &[&str] = &["You aren't carrying that."];
+
+    /// `VERBS` with a chest and a rock on the beach, a key and a lamp the
+    /// player carries, and a gem in the cove.
+    const VERBS: &str = "object ego { location = beach; view = v; x = 70; y = 100; }\n\
+        view v { file = \"v.agv\"; }\n\
+        var $looks = 0;\n\
+        object chest { words = \"chest\", \"box\"; location = beach; }\n\
+        object rock { words = \"rock\"; view = v; location = beach; x = 9; y = 90; }\n\
+        object key { name = \"a key\"; words = \"key\"; location = ego; }\n\
+        object lamp { name = \"a lamp\"; words = \"lamp\", \"light\"; location = ego; }\n\
+        object gem { name = \"a gem\"; words = \"gem\"; location = cove; }\n\
+        object ghost { words = \"ghost\"; }\n\
+        verb look { grammar = \"look\", \"look around\";\n\
+            default { let $n = $looks + 1; $looks = $n; print(\"Look $n.\"); } }\n\
+        verb examine { grammar = \"examine <object>\", \"look at <object>\", \"look <object>\";\n\
+            default { print(\"Examined.\"); } }\n\
+        verb unlock { grammar = \"unlock <object> with <held>\", \"open up <object> with <held>\";\n\
+            default { print(\"Unlocked.\"); } }\n\
+        verb put { grammar = \"put <held> on <object>\"; default { print(\"Put.\"); } }\n\
+        verb light { grammar = \"light <held>\"; default { print(\"Lit.\"); } }\n\
+        verb rest { grammar = \"take cover\", \"get in\"; default { print(\"Safe.\"); } }\n\
+        verb go { grammar = \"go\"; default { print(\"Going.\"); ego.move_to(cove, 30, 60); } }\n\
+        verb smash { grammar = \"smash <object>\"; default { rock.move_to(cove, 5, 80); } }\n\
+        room beach { east = cove;\n\
+            on key(F1) { chest.remove(); print(\"Gone.\"); }\n\
+            on key(F2) { chest.move_to(beach); print(\"Back.\"); }\n\
+            on key(F3) { key.move_to(cove); print(\"Stolen.\"); }\n\
+            on key(F4) { key.move_to(ego); print(\"Returned.\"); }\n\
+            on key(F6) { ego.move_to(cove); } }\n\
+        room cove { west = beach; on enter { print(\"The cove.\"); } }";
+
+    #[test]
+    fn verbs_run_their_defaults() {
+        use super::super::sim::Event;
+        let mut game = playing(VERBS);
+        assert!(game.input);
+        says(
+            &mut game,
+            &[
+                ("look", &["Look 1."]),
+                ("Look around!", &["Look 2."]),
+                ("look at the box", &["Examined."]),
+                ("look chest", &["Examined."]),
+                ("examine key", &["Examined."]),
+                ("look gem", ABSENT),
+                ("examine ghost", ABSENT),
+                ("unlock the chest with a key", &["Unlocked."]),
+                ("open up chest with light", &["Unlocked."]),
+                ("unlock chest with rock", NOT_CARRIED),
+                ("unlock chest with gem", NOT_CARRIED),
+                // Every `<object>` is checked before any `<held>`.
+                ("unlock gem with rock", ABSENT),
+                ("put rock on gem", ABSENT),
+                ("put rock on chest", NOT_CARRIED),
+                ("put key on key", &["Put."]),
+                // One word, as a verb and an object.
+                ("light light", &["Lit."]),
+                ("light rock", NOT_CARRIED),
+                ("take cover", &["Safe."]),
+                ("get in", &["Safe."]),
+                // The built-in commands.
+                ("take light", &["You already have that."]),
+                ("get rock", &["You can't take that."]),
+                ("take gem", ABSENT),
+                ("drop key", &["Dropped."]),
+                ("get key", &["Taken."]),
+                // An unknown word comes first, wherever it is.
+                ("examine xyzzy", UNKNOWN),
+                ("xyzzy chest", UNKNOWN),
+                ("look at chest xyzzy", UNKNOWN),
+                ("look at", MISUNDERSTOOD),
+                ("examine", MISUNDERSTOOD),
+                ("examine around", MISUNDERSTOOD),
+                ("examine chest key", MISUNDERSTOOD),
+                ("unlock chest", MISUNDERSTOOD),
+                ("unlock chest key", MISUNDERSTOOD),
+                ("unlock with chest key", MISUNDERSTOOD),
+                ("take in", MISUNDERSTOOD),
+                ("get cover", MISUNDERSTOOD),
+                ("chest", MISUNDERSTOOD),
+                ("the", &[]),
+                ("", &[]),
+            ],
+        );
+        for line in ["i", "inventory"] {
+            assert!(!game.type_line(line));
+            assert_eq!(game.take(), [Event::Inventory(vec![3, 4])], "{line}");
+        }
+        // A command runs once.
+        assert!(!game.type_line("look"));
+        assert!(!game.cycle());
+        assert_eq!(game.printed(), ["Look 3."]);
+        // A `default` can move `ego`, and an object it draws in any room.
+        assert!(!game.type_line("smash chest"));
+        assert!(!game.objects[1].drawn);
+        assert!(game.type_line("go"));
+        game.settle();
+        assert_eq!(game.printed(), ["Going.", "The cove."]);
+        assert_eq!((game.objects[0].x, game.objects[0].y), (30, 60));
+        assert!(game.objects[1].drawn);
+        says(
+            &mut game,
+            &[("examine gem", &["Examined."]), ("look box", ABSENT)],
+        );
+        // Saving and restarting.
+        let saved = game.save();
+        game.restart();
+        game.take();
+        says(&mut game, &[("look", &["Look 1."])]);
+        game.restore(&saved);
+        game.take();
+        says(&mut game, &[("look", &["Look 4."])]);
+    }
+
+    #[test]
+    fn a_shortcut_runs_before_a_command_is_checked() {
+        let mut game = playing(VERBS);
+        let (f1, f2, f3, f4, f6) = (59, 60, 61, 62, 64);
+        for (key, line, expected) in [
+            (f1, "examine chest", ["Gone.", "You don't see that here."]),
+            (f2, "examine chest", ["Back.", "Examined."]),
+            (
+                f3,
+                "unlock chest with key",
+                ["Stolen.", "You aren't carrying that."],
+            ),
+            (f4, "unlock chest with key", ["Returned.", "Unlocked."]),
+            // These are about the line, whatever the shortcut does.
+            (f1, "unlock chest", ["Gone.", "I don't understand."]),
+            (
+                f2,
+                "unlock xyzzy",
+                ["Back.", "I don't understand that word."],
+            ),
+        ] {
+            assert!(!game.press_and_type(key, line), "{line}");
+            assert_eq!(game.printed(), expected, "{line}");
+        }
+        // Leaving the room discards the command, whatever was typed.
+        for line in ["look", "xyzzy", "chest"] {
+            assert!(game.press_and_type(f6, line), "{line}");
+            game.settle();
+            assert!(!game.cycle());
+            assert_eq!(game.printed(), ["The cove."], "{line}");
+            game.walk(4);
+        }
+    }
+
+    #[test]
+    fn a_word_and_an_object_in_the_same_place() {
+        let literal =
+            "verb a { grammar = \"look around\", \"turn over\"; default { print(\"A\"); } }";
+        let object =
+            "verb b { grammar = \"look <object>\", \"turn <object>\"; default { print(\"B\"); } }";
+        let literal2 =
+            "verb c { grammar = \"open <object> with care\"; default { print(\"C\"); } }";
+        let object2 =
+            "verb d { grammar = \"open <object> with <object>\"; default { print(\"D\"); } }";
+        for verbs in [
+            [literal, object, literal2, object2],
+            [object2, literal2, object, literal],
+        ] {
+            let mut game = playing(&format!(
+                "object ego {{ location = r; }} room r {{}}\n\
+                 object key {{ words = \"key\"; location = r; }}\n\
+                 object box {{ words = \"box\"; location = r; }}\n{}",
+                verbs.join("\n")
+            ));
+            says(
+                &mut game,
+                &[
+                    ("look around", &["A"]),
+                    ("look key", &["B"]),
+                    ("look over", MISUNDERSTOOD),
+                    ("turn over", &["A"]),
+                    ("turn box", &["B"]),
+                    ("turn around", MISUNDERSTOOD),
+                    ("open box with care", &["C"]),
+                    ("open box with key", &["D"]),
+                    ("open box with around", MISUNDERSTOOD),
+                    ("open care with key", MISUNDERSTOOD),
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn verbs_without_objects_to_name() {
+        // A verb alone turns input on. A sentence for an object matches
+        // nothing.
+        let mut game = playing(
+            "object ego { location = r; } room r {}\n\
+             verb wait { grammar = \"wait\"; default { print(\"Time passes.\"); } }\n\
+             verb eat { grammar = \"eat <object>\"; default { print(\"Yum.\"); } }",
+        );
+        says(
+            &mut game,
+            &[
+                ("wait", &["Time passes."]),
+                ("eat", MISUNDERSTOOD),
+                ("eat wait", MISUNDERSTOOD),
+                ("take wait", MISUNDERSTOOD),
+                ("eat shoe", UNKNOWN),
+            ],
+        );
+    }
+
+    #[test]
+    fn verbs_words_have_groups_of_their_own() {
+        let resources = compile(VERBS, &[("v.agv", DOT.to_vec())]).unwrap();
+        let group = |word: &str| {
+            let found = resources.words.iter().find(|(known, _)| known == word);
+            found.unwrap_or_else(|| panic!("{word}")).1
+        };
+        assert_eq!(group("the"), 0);
+        // Synonyms share a group unless a sentence uses one of them.
+        assert_eq!(group("chest"), group("box"));
+        assert_ne!(group("lamp"), group("light"));
+        assert_ne!(group("take"), group("get"));
+        assert_eq!(group("i"), group("inventory"));
+        let words = [
+            "chest", "lamp", "light", "take", "get", "drop", "i", "look", "at", "with",
+        ];
+        let groups: BTreeSet<u16> = words.into_iter().map(group).collect();
+        assert_eq!(groups.len(), words.len());
+        assert!(resources.words.is_sorted());
+    }
+
+    #[test]
+    fn verb_limits() {
+        let game = |words: &str, sentence: &str| {
+            let text = format!(
+                "object ego {{ location = r; }} room r {{}}\n\
+                 object o {{ words = {words}; location = r; }}\n\
+                 verb v {{ grammar = \"{sentence}\"; default {{}} }}"
+            );
+            compile(&text, &[]).map(|_| ()).map_err(|errors| {
+                errors
+                    .into_iter()
+                    .map(|error| error.message)
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(game("\"o\"", "v b c d e f g h j <object>"), Ok(()));
+        assert_eq!(
+            game("\"o\"", "v b c d e f g h j k <object>"),
+            Err(vec![
+                "sentence `v b c d e f g h j k <object>` has too many words for AGI".into()
+            ])
+        );
+        // 38 characters, even with the shortest possible word for an object:
+        // whatever words the objects have, those are only warned about.
+        let word = "w".repeat(33);
+        let long = "w".repeat(31);
+        for (sentence, fits) in [
+            (format!("very {word}"), true),
+            (format!("every {word}"), false),
+            (format!("very {long} <object>"), true),
+            (format!("every {long} <object>"), false),
+            ("disassemble <object>".to_string(), true),
+        ] {
+            let expected = if fits {
+                Ok(())
+            } else {
+                Err(vec![format!("sentence `{sentence}` is too long for AGI")])
+            };
+            assert_eq!(game(&format!("\"{word}\""), &sentence), expected);
+        }
+        let many = |count: usize| {
+            let verbs: String = (0..count)
+                .map(|n| format!("verb v{n} {{ grammar = \"v{n}\"; default {{}} }}\n"))
+                .collect();
+            compile(
+                &format!("object ego {{ location = r; }} room r {{}}\n{verbs}"),
+                &[],
+            )
+        };
+        assert!(many(250).is_ok());
+        let errors = many(251).unwrap_err();
+        assert_eq!(errors[0].message, "too many verbs for AGI");
+    }
+
+    /// The `count`th of a series of three-letter words in order, from 0.
+    fn series(count: usize) -> String {
+        let letter = |n: usize| char::from(b"abcdefghijklmnopqrstuvwxyz"[n % 26]);
+        // No word is ignored, as `the` and `an` are.
+        let word: String = [count / 1296, count / 36 % 36, count % 36]
+            .into_iter()
+            .enumerate()
+            .map(|(place, n)| {
+                if place > 0 && n < 10 {
+                    char::from(b'0' + u8::try_from(n).unwrap())
+                } else {
+                    letter(if place > 0 { n - 10 } else { n })
+                }
+            })
+            .collect();
+        if word == "the" {
+            "zzzz".to_string()
+        } else {
+            word
+        }
+    }
+
+    #[test]
+    fn no_word_has_group_9999() {
+        // Sentences of ten words, nine of them their own: about 10,000 words
+        // in all, which fit a logic and `WORDS.TOK`.
+        let words: Vec<String> = (0..10_080).map(series).collect();
+        let sentences: Vec<String> = words
+            .chunks(9)
+            .map(|words| format!("\"v {}\"", words.join(" ")))
+            .collect();
+        let text = format!(
+            "object ego {{ location = r; }} room r {{}}\n\
+             verb v {{ grammar = {}; default {{ print(\"Yes.\"); }} }}",
+            sentences.join(", ")
+        );
+        let resources = compile(&text, &[]).unwrap();
+        let mut groups: Vec<u16> = resources.words.iter().map(|&(_, group)| group).collect();
+        groups.sort_unstable();
+        assert!(groups.last() > Some(&10_000));
+        assert!(!groups.contains(&9999) && !groups.contains(&1));
+        let at = |wanted: u16| {
+            let found = resources.words.iter().find(|(_, group)| *group == wanted);
+            words
+                .iter()
+                .position(|word| *word == found.unwrap().0)
+                .unwrap()
+        };
+        assert_eq!(at(9998) + 1, at(10_000));
+        // The sentences around there match only themselves.
+        let mut game = playing(&text);
+        for sentence in at(9998) / 9 - 1..=at(10_000) / 9 + 1 {
+            let own = &words[sentence * 9..sentence * 9 + 9];
+            says(&mut game, &[(&format!("v {}", own.join(" ")), &["Yes."])]);
+            for place in 0..9 {
+                let mut line = own.to_vec();
+                line[place] = words[0].clone();
+                says(
+                    &mut game,
+                    &[(&format!("v {}", line.join(" ")), MISUNDERSTOOD)],
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_game_can_run_out_of_groups() {
+        // 65,800 different words of four characters, seven to a sentence.
+        let digit = |n: usize| char::from(b"0123456789abcdefghijklmnopqrstuvwxyz"[n % 36]);
+        let word = |n: usize| {
+            let first = digit(10 + n / 46_656);
+            [first, digit(n / 1296), digit(n / 36), digit(n)]
+                .iter()
+                .collect::<String>()
+        };
+        let words: Vec<String> = (0..65_800).map(word).collect();
+        let sentences: Vec<String> = words
+            .chunks(7)
+            .map(|words| format!("\"{}\"", words.join(" ")))
+            .collect();
+        let text = format!(
+            "object ego {{ location = r; }} room r {{}}\n\
+             verb v {{ grammar = {}; default {{}} }}",
+            sentences.join(", ")
+        );
+        let errors = compile(&text, &[]).unwrap_err();
+        assert_eq!(errors[0].message, "too many different words for AGI");
+    }
+
+    #[test]
+    fn long_objects_do_not_break_verbs() {
+        let long = "abcdefghijklmnopqrst";
+        // The warnings for an `unlock` and a `look` sentence, in a game with
+        // a chest, a key and `extra`.
+        let warned = |extra: &str| -> Vec<(String, Vec<String>)> {
+            let text = format!(
+                "object ego {{ location = r; }} room r {{}}\n\
+                 object chest {{ words = \"chest\"; location = r; }}\n\
+                 object key {{ name = \"a key\"; words = \"key\"; location = ego; }}\n{extra}\n\
+                 verb unlock {{ grammar = \"unlock <object> with <held>\"; default {{}} }}\n\
+                 verb look {{ grammar = \"look <object>\"; default {{}} }}"
+            );
+            compile(&text, &[]).expect("the game compiles");
+            let file = crate::source::SourceFile::new("t.qv", text.clone());
+            let program = crate::parser::parse_source(file).unwrap();
+            let mut read = |_, _: &str| Err(std::io::Error::other("no files"));
+            let game = crate::check::check(&program, &mut read).0.unwrap();
+            let warnings = warnings(&game, &[]);
+            assert!(warnings.iter().all(|warning| !warning.is_error()));
+            let notes = |warning: &Diagnostic| {
+                warning
+                    .notes
+                    .iter()
+                    .map(|note| note.message.clone())
+                    .collect()
+            };
+            warnings
+                .iter()
+                .map(|w| (w.message.clone(), notes(w)))
+                .collect()
+        };
+        assert_eq!(warned(""), []);
+        // `unlock` ... `with key` leaves 22 characters for the first object.
+        let scenery = |word: &str| format!("object o {{ words = \"{word}\"; location = r; }}");
+        let portable =
+            |words: &str| format!("object o {{ name = \"o\"; words = {words}; location = r; }}");
+        assert_eq!(warned(&scenery(long)), []);
+        assert_eq!(warned(&portable("\"abcdefghijklmnopqrst\"")), []);
+        let found = warned(&scenery("abcdefghijklmnopqrstuvw"));
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].0,
+            "`unlock <object> with <held>` is too long to type on AGI with some objects"
+        );
+        assert_eq!(
+            found[0].1[0],
+            "`unlock abcdefghijklmnopqrstuvw with key` has 39 characters, and the input line \
+             takes 38 on ScummVM, and 40 on Sierra's interpreter"
+        );
+        // The longest two objects, and a shorter word for one of them.
+        let two = |words: &str| {
+            format!(
+                "{}\n{}",
+                scenery("abcdefghijklmno"),
+                portable(words).replace("object o", "object p")
+            )
+        };
+        assert_eq!(warned(&two("\"qrstuvwxyz\"")).len(), 0);
+        assert_eq!(warned(&two("\"pqrstuvwxyz\"")).len(), 1);
+        assert_eq!(warned(&two("\"pqrstuvwxyz\", \"pq\"")).len(), 0);
+    }
+
+    #[test]
+    fn a_verb_cannot_change_the_picture() {
+        let errors = compile(
+            "object ego { location = r; } room r {} picture p { file = \"p.agp\"; }\n\
+             verb v { grammar = \"v\"; default { picture = p; } }",
+            &[("p.agp", vec![0xFF])],
+        )
+        .unwrap_err();
+        assert_eq!(
+            errors[0].message,
+            "a verb's `default` cannot change the picture on AGI"
+        );
+    }
+
     const HANDLERS: &str = "object ego { location = beach; view = v; x = 70; y = 100; }\n\
         view v { file = \"v.agv\"; }\n\
         var $count = 0;\n\
@@ -7846,7 +8462,7 @@ mod tests {
         let messages: Vec<_> = errors.iter().map(|error| error.message.as_str()).collect();
         assert_eq!(
             messages,
-            ["too many different messages in objects' handlers for AGI"]
+            ["too many different messages in what commands run for AGI"]
         );
         // Each `print` of the same message is 2 bytes of code.
         let errors = compile(
@@ -8256,6 +8872,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         assert_eq!(logics.len(), 2);
@@ -8315,6 +8932,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         assert_eq!(lowered(&game).unwrap().views, [DOT]);
     }
@@ -8336,6 +8954,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         let (main, _) = decode(&logics[0]);
@@ -8415,6 +9034,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         errors_and_labels(&game)
     }
@@ -8495,6 +9115,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         // Without a view, only the screen's bounds apply: no horizon.
         assert!(errors_and_labels(&game("0", "0")).is_empty());
@@ -8560,6 +9181,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -8599,6 +9221,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         let resources = lowered(&game).unwrap();
         // Used pictures are numbered from 0 in declaration order, then the
@@ -8654,6 +9277,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         let resources = lowered(&game).unwrap();
         assert!(resources.pictures.is_empty());
@@ -8704,6 +9328,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         // After the entry block, every cycle: if ego has just walked into
@@ -8743,6 +9368,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         assert_eq!(logics.len(), 4);
@@ -8765,6 +9391,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         let (code, messages) = decode(&lowered(&game).unwrap().logics[1]);
         assert_eq!(messages, [b"a", b"b"]);
@@ -8793,6 +9420,7 @@ mod tests {
                 globals: Vec::new(),
                 objects: Vec::new(),
                 managed: Vec::new(),
+                verbs: Vec::new(),
             };
             let errors = lowered(&game).unwrap_err();
             assert_eq!(errors.len(), 1, "{text}");
@@ -8813,6 +9441,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         assert_eq!(lowered(&game).unwrap_err().len(), 2);
     }
@@ -8833,6 +9462,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -8860,6 +9490,7 @@ mod tests {
                 globals: Vec::new(),
                 objects: Vec::new(),
                 managed: Vec::new(),
+                verbs: Vec::new(),
             };
             assert!(lowered(&game).is_err(), "{text:?}");
         }
@@ -8880,6 +9511,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         // Without spaces, as the formatter writes the most bytes for those.
         assert!(lowered(&game(&"x".repeat(MAX_MESSAGE_CHARS))).is_ok());
@@ -8934,6 +9566,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         assert!(lowered(&game).is_ok());
     }
@@ -8997,6 +9630,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -9021,6 +9655,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         assert_eq!(
             lowered(&game).unwrap_err()[0].message,

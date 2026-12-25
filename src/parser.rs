@@ -39,9 +39,9 @@
 //! operators.
 
 use crate::ast::{
-    AreaDecl, Assign, BinaryOp, Binding, Block, Branch, Call, Expr, Handler, HandlerArgs, Ident,
-    If, Item, MethodCall, Modifier, ObjectDecl, Program, Property, ResourceDecl, RoomDecl, Stmt,
-    Use, With,
+    AreaDecl, Assign, BinaryOp, Binding, Block, Branch, Call, DefaultBlock, Expr, Handler,
+    HandlerArgs, Ident, If, Item, MethodCall, Modifier, ObjectDecl, Program, Property,
+    ResourceDecl, RoomDecl, Stmt, Use, VerbDecl, With,
 };
 use crate::diagnostic::Diagnostic;
 use crate::lexer::{self, Token, TokenKind};
@@ -93,7 +93,10 @@ const MAX_NESTING: usize = 64;
 const MAX_OPERATORS: usize = 256;
 
 /// Declarations from the design that are not implemented yet.
-const UNSUPPORTED_DECLARATIONS: &[&str] = &["class", "verb"];
+const UNSUPPORTED_DECLARATIONS: &[&str] = &["class"];
+
+/// The properties that take a list of values.
+const LISTS: &[&str] = &["words", "grammar"];
 
 /// Words that are never names. Other keywords are recognized by position.
 const RESERVED: &[&str] = &["false", "true", "with"];
@@ -284,6 +287,9 @@ impl<'a> Parser<'a> {
                 "view" if token.kind == TokenKind::Ident => {
                     items.push(Item::View(self.resource("view")?));
                 }
+                "verb" if token.kind == TokenKind::Ident => {
+                    items.push(Item::Verb(self.verb()?));
+                }
                 "area" if token.kind == TokenKind::Ident => {
                     items.push(Item::Area(self.area()?));
                 }
@@ -307,7 +313,7 @@ impl<'a> Parser<'a> {
                 }
                 _ => {
                     return Err(self.unexpected(
-                        "`area`, `let`, `object`, `picture`, `room`, `use`, `var` or `view`",
+                        "`area`, `let`, `object`, `picture`, `room`, `use`, `var`, `verb` or `view`",
                     ));
                 }
             }
@@ -351,6 +357,35 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// `verb NAME { PROPERTY = VALUE; ... default { ... } }`
+    fn verb(&mut self) -> Result<VerbDecl, Diagnostic> {
+        self.bump();
+        let name = self.ident("a verb name")?;
+        self.expect(TokenKind::LBrace, "`{`")?;
+        let mut properties = Vec::new();
+        let mut defaults = Vec::new();
+        while self.peek().kind != TokenKind::RBrace {
+            if self.at_keyword("default") {
+                let span = self.bump().span;
+                let body = self.block()?;
+                defaults.push(DefaultBlock { span, body });
+            } else if self.at_keyword("on") {
+                return Err(Diagnostic::error("a verb cannot have handlers")
+                    .with_span(self.peek().span)
+                    .with_note("what a verb does when nothing responds is its `default` block"));
+            } else {
+                let name = self.ident("`default`, `grammar` or `}`")?;
+                properties.push(self.property(name)?);
+            }
+        }
+        self.bump();
+        Ok(VerbDecl {
+            name,
+            properties,
+            defaults,
+        })
+    }
+
     /// A resource declaration, `KIND NAME { PROPERTY = VALUE; ... }`, where
     /// `kind` is the keyword, such as `picture`.
     fn resource(&mut self, kind: &str) -> Result<ResourceDecl, Diagnostic> {
@@ -378,13 +413,13 @@ impl<'a> Parser<'a> {
         let value = self.expr()?;
         let mut more = Vec::new();
         while self.peek().kind == TokenKind::Comma {
-            if name.name != "words" {
+            if !LISTS.contains(&name.name.as_str()) {
                 return Err(Diagnostic::error(format!(
                     "property `{}` takes one value, not a list",
                     name.name
                 ))
                 .with_span(self.peek().span)
-                .with_note("only `words` takes a list, of values separated by commas"));
+                .with_note("only `words` and a verb's `grammar` take a list, of values separated by commas"));
             }
             self.bump();
             more.push(self.expr()?);
@@ -491,13 +526,15 @@ impl<'a> Parser<'a> {
                 "on" => handlers.push(self.handler()?),
                 "use" => return Err(nested_use(token.span)),
                 "import" => return Err(import(token.span)),
-                "object" | "picture" | "view" => {
+                "object" | "picture" | "view" | "verb" => {
                     return Err(Diagnostic::error(format!(
                         "declaring {} {word} in an area is not supported yet",
                         if word == "object" { "an" } else { "a" }
                     ))
                     .with_span(token.span)
-                    .with_note("objects, pictures and views are declared at the top level"));
+                    .with_note(
+                        "objects, pictures, verbs and views are declared at the top level",
+                    ));
                 }
                 _ if UNSUPPORTED_DECLARATIONS.contains(&word) => {
                     return Err(Diagnostic::error(format!("`{word}` is not supported yet"))
@@ -1100,11 +1137,11 @@ mod tests {
         let cases = [
             (
                 "hello",
-                "expected `area`, `let`, `object`, `picture`, `room`, `use`, `var` or `view`, found `hello`",
+                "expected `area`, `let`, `object`, `picture`, `room`, `use`, `var`, `verb` or `view`, found `hello`",
             ),
             (
                 "\"x\"",
-                "expected `area`, `let`, `object`, `picture`, `room`, `use`, `var` or `view`, found a string literal",
+                "expected `area`, `let`, `object`, `picture`, `room`, `use`, `var`, `verb` or `view`, found a string literal",
             ),
             ("object", "expected an object name, found end of file"),
             ("object ego location", "expected `{`, found `location`"),
@@ -1677,7 +1714,7 @@ mod tests {
             ),
             (
                 "$a = 1;".to_string(),
-                "expected `area`, `let`, `object`, `picture`, `room`, `use`, `var` or `view`, found `$a`",
+                "expected `area`, `let`, `object`, `picture`, `room`, `use`, `var`, `verb` or `view`, found `$a`",
             ),
         ];
         for (text, message) in &cases {
@@ -1884,9 +1921,9 @@ mod tests {
                 "view",
             ),
             (
-                "area a { verb v {} }",
-                "`verb` is not supported yet",
-                "verb",
+                "area a { class C {} }",
+                "`class` is not supported yet",
+                "class",
             ),
             (
                 "area a { north = r; }",
@@ -1915,7 +1952,7 @@ mod tests {
         let error = parse_text("area a { object o {} }").unwrap_err();
         assert_eq!(
             error.notes[0].message,
-            "objects, pictures and views are declared at the top level"
+            "objects, pictures, verbs and views are declared at the top level"
         );
     }
 
@@ -1946,7 +1983,7 @@ mod tests {
             ("var $v = a.b(c;", "expected `,` or `)`, found `;`", ";"),
             (
                 "var $v = a.b();;",
-                "expected `area`, `let`, `object`, `picture`, `room`, `use`, `var` or `view`, found `;`",
+                "expected `area`, `let`, `object`, `picture`, `room`, `use`, `var`, `verb` or `view`, found `;`",
                 ";",
             ),
         ] {
@@ -2051,7 +2088,7 @@ mod tests {
         for (text, message, at) in [
             (
                 "managed room r {}",
-                "expected `area`, `let`, `object`, `picture`, `room`, `use`, `var` or `view`, found `managed`",
+                "expected `area`, `let`, `object`, `picture`, `room`, `use`, `var`, `verb` or `view`, found `managed`",
                 "managed",
             ),
             (
@@ -2070,14 +2107,48 @@ mod tests {
     }
 
     #[test]
+    fn verbs() {
+        let program = parse_text(
+            "verb look { grammar = \"look\", \"look around\"; default { print(\"Sand.\"); } } \
+             verb look { grammar = \"stare\"; } verb default {} object verb {}",
+        )
+        .unwrap();
+        let Item::Verb(look) = &program.items[0] else {
+            panic!("expected a verb");
+        };
+        assert_eq!(look.name.name, "look");
+        assert_eq!(look.properties[0].name.name, "grammar");
+        assert_eq!(look.properties[0].more.len(), 1);
+        assert_eq!(look.defaults[0].span, Span::new(45, 52));
+        assert_eq!(look.defaults[0].body.len(), 1);
+        for (text, message, at) in [
+            ("verb {}", "expected a verb name, found `{`", "{"),
+            (
+                "verb v { 1 }",
+                "expected `default`, `grammar` or `}`, found an integer literal",
+                "1",
+            ),
+            ("verb v { default = 1; }", "expected `{`, found `=`", "="),
+            ("verb v { on take {} }", "a verb cannot have handlers", "on"),
+            (
+                "area a { verb v {} }",
+                "declaring a verb in an area is not supported yet",
+                "verb",
+            ),
+        ] {
+            assert_eq!(error_at(text), (message.into(), at), "{text}");
+        }
+    }
+
+    #[test]
     fn unsupported_declarations() {
         assert_eq!(
             parse_text("object ego : Player {}").unwrap_err().message,
             "superclasses are not supported yet"
         );
         assert_eq!(
-            parse_text("verb take {}").unwrap_err().message,
-            "`verb` is not supported yet"
+            parse_text("class Door {}").unwrap_err().message,
+            "`class` is not supported yet"
         );
         assert_eq!(
             parse_text("on start {}").unwrap_err().message,

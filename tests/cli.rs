@@ -223,7 +223,7 @@ error: an object's `on take` or `on drop` cannot change the picture on AGI
   |
 5 |     on take { picture = p; } }
   |               ^^^^^^^^^^^
-  = note: the interpreter records every picture change in a buffer of 50 entries until the player leaves the room, and stops the game when it is full; an object's handlers can run any number of times in one visit
+  = note: the interpreter records every picture change in a buffer of 50 entries until the player leaves the room, and stops the game when it is full; a command can be typed any number of times in one visit
   = note: this is a limit of the AGI backend, not of the language
 "
     );
@@ -1449,5 +1449,57 @@ fn shared_words_are_reported_across_files() {
     assert!(
         shown.contains("note: given to `shell` here\n --> world/shore.qv:2:13\n"),
         "{shown}"
+    );
+}
+
+#[test]
+fn verb_diagnostics_are_source_located() {
+    let text = "object ego { location = r; }\n\
+                object fair { words = \"around\"; location = r; }\n\
+                verb look { grammar = \"look around\"; default {} }\n\
+                verb examine { grammar = \"look <object>\", \"get <object>\"; default {} }\n\
+                verb wait { grammar = \"wait\"; }\n\
+                room r {}\n";
+    let path = source("verbs", "game.qv", text.as_bytes());
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(path.parent().unwrap())
+        .args(["game.qv", "-o", "game"])
+        .output()
+        .expect("run qvc");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        "\
+error: verb `wait` has no `default` block
+ --> game.qv:5:6
+  |
+5 | verb wait { grammar = \"wait\"; }
+  |      ^^^^
+  = note: `default { ... }` is what the verb does when nothing else responds
+
+error: `look <object>` can match the same line as `look around`
+ --> game.qv:4:26
+  |
+4 | verb examine { grammar = \"look <object>\", \"get <object>\"; default {} }
+  |                          ^^^^^^^^^^^^^^^
+note: the first sentence is here
+ --> game.qv:3:23
+  |
+3 | verb look { grammar = \"look around\"; default {} }
+  |                       ^^^^^^^^^^^^^
+note: `around` is a word of `fair`
+ --> game.qv:2:23
+  |
+2 | object fair { words = \"around\"; location = r; }
+  |                       ^^^^^^^^
+  = note: a line the player types can mean only one thing
+
+error: `get <object>` can match the same line as the built-in `get <object>`
+ --> game.qv:4:43
+  |
+4 | verb examine { grammar = \"look <object>\", \"get <object>\"; default {} }
+  |                                           ^^^^^^^^^^^^^^
+  = note: a line the player types can mean only one thing
+"
     );
 }
