@@ -106,6 +106,10 @@ python3 touches/check.py INTERPRETERDIR            # all eight scripts
 python3 touches/check.py INTERPRETERDIR ring gap   # some of them
 ```
 
+## The crab
+
+[`crab/check.py`](crab/check.py) plays [the example](../../examples/the-crab/README.md) in the same way, and writes its sheets to `target/crab`: `behind` and `front` for the crab passing on either side of the sailor; `hit` for one hit each time it passes, from each side; `walk` for an arrow key held through a fall; and `save` for a game saved before they touch.
+
 ## Cost
 
 [`measure.py`](measure.py) measures the size, memory and speed of a game with and without scripted reactions, patrols and contact, on a stock interpreter only, in about 45 seconds:
