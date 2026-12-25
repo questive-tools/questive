@@ -58,7 +58,7 @@ const MAX_LINE: usize = 38;
 /// The group that matches any word, in `said()`.
 const ANY_WORD: u16 = 1;
 /// The group that matches the rest of the line, even nothing.
-const REST_OF_LINE: u16 = 9999;
+pub const REST_OF_LINE: u16 = 9999;
 /// The room of an item that is carried.
 const CARRIED: u8 = 255;
 

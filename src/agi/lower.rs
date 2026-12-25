@@ -2191,18 +2191,28 @@ impl Vocabulary {
                 words.push((word.text.clone(), group, Some(word.span)));
             }
         }
-        // Words in sentences get groups of their own. A game with enough to run
-        // out of groups, or to reach 9999, has a main logic that is too large.
-        let mut own = first_own;
+        // Words in sentences get groups of their own, but not one that has a
+        // meaning of its own in `said()`.
+        let mut own = (first_own..=u16::MAX).filter(|&group| group != verbs::REST_OF_LINE);
         for (word, group, _) in &mut words {
             if in_sentences.remove(word.as_str()).is_some() {
-                *group = own;
-                own = own.saturating_add(1);
+                *group = own.next().expect("few words are built in or objects'");
             }
         }
         for (word, span) in in_sentences {
-            words.push((word.to_string(), own, Some(span)));
-            own = own.saturating_add(1);
+            let Some(group) = own.next() else {
+                diagnostics.push(
+                    Diagnostic::error("too many different words for AGI")
+                        .with_span(span)
+                        .with_note(format!(
+                            "each word in a verb's sentences needs a number of its own, and \
+                             there are none left for `{word}`"
+                        )),
+                );
+                // No code is output after an error.
+                return Vocabulary { words: Vec::new() };
+            };
+            words.push((word.to_string(), group, Some(span)));
         }
         // The checker has made every object's word unique.
         words.sort_by(|a, b| a.0.cmp(&b.0));
@@ -7655,6 +7665,95 @@ mod tests {
         assert!(many(250).is_ok());
         let errors = many(251).unwrap_err();
         assert_eq!(errors[0].message, "too many verbs for AGI");
+    }
+
+    /// The `count`th of a series of three-letter words in order, from 0.
+    fn series(count: usize) -> String {
+        let letter = |n: usize| char::from(b"abcdefghijklmnopqrstuvwxyz"[n % 26]);
+        // No word is ignored, as `the` and `an` are.
+        let word: String = [count / 1296, count / 36 % 36, count % 36]
+            .into_iter()
+            .enumerate()
+            .map(|(place, n)| {
+                if place > 0 && n < 10 {
+                    char::from(b'0' + u8::try_from(n).unwrap())
+                } else {
+                    letter(if place > 0 { n - 10 } else { n })
+                }
+            })
+            .collect();
+        if word == "the" {
+            "zzzz".to_string()
+        } else {
+            word
+        }
+    }
+
+    #[test]
+    fn no_word_has_group_9999() {
+        // Sentences of ten words, nine of them their own: about 10,000 words
+        // in all, which fit a logic and `WORDS.TOK`.
+        let words: Vec<String> = (0..10_080).map(series).collect();
+        let sentences: Vec<String> = words
+            .chunks(9)
+            .map(|words| format!("\"v {}\"", words.join(" ")))
+            .collect();
+        let text = format!(
+            "object ego {{ location = r; }} room r {{}}\n\
+             verb v {{ grammar = {}; default {{ print(\"Yes.\"); }} }}",
+            sentences.join(", ")
+        );
+        let resources = compile(&text, &[]).unwrap();
+        let mut groups: Vec<u16> = resources.words.iter().map(|&(_, group)| group).collect();
+        groups.sort_unstable();
+        assert!(groups.last() > Some(&10_000));
+        assert!(!groups.contains(&9999) && !groups.contains(&1));
+        let at = |wanted: u16| {
+            let found = resources.words.iter().find(|(_, group)| *group == wanted);
+            words
+                .iter()
+                .position(|word| *word == found.unwrap().0)
+                .unwrap()
+        };
+        assert_eq!(at(9998) + 1, at(10_000));
+        // The sentences around there match only themselves.
+        let mut game = playing(&text);
+        for sentence in at(9998) / 9 - 1..=at(10_000) / 9 + 1 {
+            let own = &words[sentence * 9..sentence * 9 + 9];
+            says(&mut game, &[(&format!("v {}", own.join(" ")), &["Yes."])]);
+            for place in 0..9 {
+                let mut line = own.to_vec();
+                line[place] = words[0].clone();
+                says(
+                    &mut game,
+                    &[(&format!("v {}", line.join(" ")), MISUNDERSTOOD)],
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_game_can_run_out_of_groups() {
+        // 65,800 different words of four characters, seven to a sentence.
+        let digit = |n: usize| char::from(b"0123456789abcdefghijklmnopqrstuvwxyz"[n % 36]);
+        let word = |n: usize| {
+            let first = digit(10 + n / 46_656);
+            [first, digit(n / 1296), digit(n / 36), digit(n)]
+                .iter()
+                .collect::<String>()
+        };
+        let words: Vec<String> = (0..65_800).map(word).collect();
+        let sentences: Vec<String> = words
+            .chunks(7)
+            .map(|words| format!("\"{}\"", words.join(" ")))
+            .collect();
+        let text = format!(
+            "object ego {{ location = r; }} room r {{}}\n\
+             verb v {{ grammar = {}; default {{}} }}",
+            sentences.join(", ")
+        );
+        let errors = compile(&text, &[]).unwrap_err();
+        assert_eq!(errors[0].message, "too many different words for AGI");
     }
 
     #[test]

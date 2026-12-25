@@ -1008,10 +1008,8 @@ impl Machine {
     /// by word, with group 1 matching any word and 9999 the rest of the
     /// line, even nothing. A match sets the said flag.
     fn said_matches(&self, groups: &[u16]) -> bool {
-        let (groups, said) = match groups {
-            [groups @ .., 9999] if groups.len() <= self.said.len() => {
-                (groups, &self.said[..groups.len()])
-            }
+        let (groups, said) = match groups.iter().position(|&group| group == 9999) {
+            Some(rest) if rest <= self.said.len() => (&groups[..rest], &self.said[..rest]),
             _ => (groups, self.said.as_slice()),
         };
         self.flags[INPUT]
