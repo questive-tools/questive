@@ -67,8 +67,9 @@ def show(message):
 RESET_MATCHED = bytes([0x0D, 4])
 
 
-def write_game(folder, commands, messages, words, items):
-    """Writes a game that runs `commands` in logic 0 when a line is typed."""
+def write_game(folder, commands, messages, words, items, logics=()):
+    """Writes a game that runs `commands` in logic 0 when a line is typed.
+    `logics` are the code and messages of logic 2 and those after it."""
     start = (bytes([0x0C, 200]) + assign(10, 2) + b"\x78"  # accept.input
              + bytes([0x12, 1]))  # new.room
     entry = (assign(200, 0) + bytes([0x18, 200, 0x19, 200]) + b"\x1a")
@@ -85,7 +86,8 @@ def write_game(folder, commands, messages, words, items):
                 + end.to_bytes(2, "little") + table + xor(text))
 
     volume, files = b"", {"VIEWDIR": b"", "SNDDIR": b""}
-    for name, resources in (("LOGDIR", [logic(code, messages), logic(b"\0", [])]),
+    for name, resources in (("LOGDIR", [logic(code, messages), logic(b"\0", []),
+                                        *(logic(*other) for other in logics)]),
                             ("PICDIR", [bytes([0xF0, 0, 0xF8, 0, 0, 0xFF])])):
         files[name] = b""
         for resource in resources:
