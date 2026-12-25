@@ -288,6 +288,12 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
             }
         })
         .collect();
+    for unattached in &game.unattached {
+        folder.enter(&unattached.locals);
+        folder.stmts(&unattached.body);
+    }
+    // What a trait gives several objects has the same errors in each.
+    crate::diagnostic::dedupe(&mut folder.diagnostics);
     if folder.diagnostics.is_empty() {
         Ok(Folded {
             globals,
@@ -299,6 +305,18 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
     } else {
         Err(folder.diagnostics)
     }
+}
+
+/// Reports a first value of an object's binding `name` that is not known.
+fn unknown_first(name: &str, value: &Expr) -> Diagnostic {
+    Diagnostic::error(format!(
+        "the first value of `{name}` must be known when the game is compiled"
+    ))
+    .with_span(value.span())
+    .with_note(
+        "an object's variables are set before anything else runs; use literals, \
+         `let` bindings with known values, and operators on them",
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -340,18 +358,38 @@ impl Folder {
         let errors = self.diagnostics.len();
         let value = self.expr(&binding.value);
         let known = self.limits.known(&value);
-        if binding.object && known.is_none() && self.diagnostics.len() == errors {
-            self.diagnostics.push(
-                Diagnostic::error(format!(
-                    "the first value of `{}` must be known when the game is compiled",
-                    binding.name
-                ))
-                .with_span(binding.value.span())
-                .with_note(
-                    "an object's variables are set before anything else runs; use literals, \
-                     `let` bindings with known values, and operators on them",
-                ),
-            );
+        if let Some(owner) = &binding.owner {
+            if known.is_none() && self.diagnostics.len() == errors {
+                self.diagnostics
+                    .push(unknown_first(&binding.name, &binding.value));
+            }
+            for other in &binding.others {
+                let errors = self.diagnostics.len();
+                let value = self.expr(other);
+                let value = self.limits.known(&value);
+                if self.diagnostics.len() > errors || known.is_none() {
+                    continue;
+                }
+                if value.is_none() {
+                    self.diagnostics.push(unknown_first(&binding.name, other));
+                } else if value != known {
+                    self.diagnostics.push(
+                        Diagnostic::error(format!(
+                            "the traits of `{}` give `{}` different first values",
+                            owner.name, binding.name
+                        ))
+                        .with_span(owner.span)
+                        .with_note_at(binding.value.span(), "one is given here")
+                        .with_note_at(other.span(), "another is given here")
+                        .with_note(format!(
+                            "give `{}` a first value of its own, as in `{} = VALUE;`, which \
+                             replaces both",
+                            owner.name, binding.name
+                        )),
+                    );
+                    break;
+                }
+            }
         }
         let known = known.filter(|_| !binding.mutable);
         // Built field by field, so that the original initializer is not
@@ -363,7 +401,8 @@ impl Folder {
                 mutable: binding.mutable,
                 ty: binding.ty,
                 value,
-                object: binding.object,
+                others: Vec::new(),
+                owner: binding.owner.clone(),
                 used: binding.used,
             },
             known,
@@ -1162,6 +1201,62 @@ mod tests {
             ),
             [unknown("$c", "crab.x()")]
         );
+        // What several objects get from a trait is reported once, and a trait
+        // that none has is checked too.
+        let verb = "verb light { grammar = \"light <object>\"; default {} }";
+        assert_eq!(
+            errors(&format!(
+                "{verb} trait T {{ var $n = 1; on light {{ $n = 1 / 0; }} }} \
+                 object a : T {{ words = \"a1\"; }} object b : T {{ words = \"b1\"; }}"
+            )),
+            [("division by zero".to_string(), "0".to_string())]
+        );
+        assert_eq!(
+            errors("var $g = 1; trait T { var $n = $g; }"),
+            [unknown("$n", "$g")]
+        );
+        // So is what depends on where `self` is, which is not known.
+        let zero = [("division by zero".to_string(), "0".to_string())];
+        let guarded =
+            format!("{verb} trait T {{ on light {{ if self.is_in(r) {{ let $n = 1 / 0; }} }} }}");
+        assert_eq!(errors(&guarded), zero);
+        let object = "object a : T { words = \"a1\"; }";
+        assert_eq!(errors(&format!("{guarded} {object}")), zero);
+        for items in [
+            "trait T { var $n = self.is_in(r); }",
+            "object a { words = \"a1\"; var $n = self.is_in(r); }",
+        ] {
+            assert_eq!(errors(items), [unknown("$n", "self.is_in(r)")]);
+        }
+        // Traits' first values are compared once they are known.
+        let traits = "trait L { var $n = 1; } trait A : L { $n = 2; } trait B : L { $n = 1 + 2; }";
+        let differ = |of: &str| {
+            let message = format!("the traits of `{of}` give `$n` different first values");
+            [(message, of.to_string())]
+        };
+        assert_eq!(
+            errors(&format!("{traits} object a : A, B {{}}")),
+            differ("a")
+        );
+        assert_eq!(
+            errors(&format!("{traits} trait C : A, B {{}} object a : C {{}}")),
+            differ("C")
+        );
+        for (items, first) in [
+            ("object a : A, B { $n = 7; }", "7"),
+            ("object a : A, L {}", "2"),
+            ("trait C : L { $n = 4 - 2; } object a : A, C {}", "2"),
+            ("trait C : L {} object a : C, A {}", "2"),
+            ("object a : L {}", "1"),
+        ] {
+            let (_, result) = super::tests::folded(&format!("{traits} {items}"), "");
+            let folded = result.unwrap();
+            let owned = |b: &&Binding| b.owner.as_ref().is_some_and(|owner| owner.name == "a");
+            let Expr::Int { digits, .. } = &folded.globals.iter().find(owned).unwrap().value else {
+                panic!("expected an integer");
+            };
+            assert_eq!(digits, first, "{items}");
+        }
         // A value that is known, but not one the target has, is one error.
         assert_eq!(errors("object lamp { var $c = 200 + 100; }").len(), 1);
     }

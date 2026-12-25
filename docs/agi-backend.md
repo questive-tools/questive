@@ -992,6 +992,17 @@ A test game, not part of the repository, on chapter 8's beach and cove in an are
 - A gull whose `on drop` moves it into the room before `default()` was drawn at `ego`'s feet with "Dropped.".
 - After saving, restarting and restoring, the inventory listed the crab, the stone and the lantern. Walking to the cove and back printed the area binding's value unchanged, so the handlers' locals had not overwritten it.
 
+## Traits
+
+Traits (see [the design](DESIGN.md#traits-and-object-state)) are settled before any code is generated, by `src/check/traits.rs`, so nothing in the game files says that an object has one. An object is checked and compiled as if everything its traits give it were written in it, with `self` as its name:
+
+- each of its traits' bindings that is used takes a variable or a flag for each object (see [Bindings](#bindings));
+- each handler is compiled once for each object that has it, in logic 0, where its messages count once however many objects print them.
+
+A test compiles the same lamps with traits and written out, and the logics have the same sizes. [The measurements](research/agi-traits.md#cost-for-each-object) say what an object costs. A trait that no object has adds nothing.
+
+[The night watch](examples/the-night-watch/README.md) was played on interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, with objects that share a trait's handlers, replace one, and start with another first value, and with restarting and restoring. The two gave the same responses.
+
 ## Keyboard shortcuts
 
 Each key a game handles with `on key` (see [the design](DESIGN.md#keyboard-shortcuts)) is mapped once, in logic 0's new game block with the standard controls' keys, and not again after a restart, which keeps the interpreter's key map. A function key has no ASCII code: F*N* has scan code 58 + *N*, and is mapped to controller 10 + *N*, so F1 to F10 use controllers 11 to 20, after the standard controls' 1 to 5. The interpreter translates a mapped key into a controller event, so it is never typed into the input line (see [Shortcut keys on AGI 2](research/agi-shortcut-keys.md)).

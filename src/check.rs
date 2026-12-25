@@ -10,6 +10,7 @@
 //! contents are left to the target to validate.
 
 mod scope;
+mod traits;
 mod verbs;
 
 use std::cell::{Cell, RefCell};
@@ -24,14 +25,16 @@ use crate::diagnostic::Diagnostic;
 use crate::game::{
     self, Area, Branch, Command, CommandHandler, Coordinate, Direction, EgoQuery, Exit, Frames,
     Game, Handled, Key, KeyHandler, Location, Managed, Object, Palette, Position, Resource, Room,
-    Segment, Stmt, Text, Type, Verb, VerbHandler, Word,
+    Segment, Stmt, Text, Type, Unattached, Verb, VerbHandler, Word,
 };
 use crate::source::Span;
 use scope::Scope;
+use traits::{Composed, Composition};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Object,
+    Trait,
     Room,
     Area,
     Picture,
@@ -42,6 +45,7 @@ impl Kind {
     fn noun(self) -> &'static str {
         match self {
             Kind::Object => "object",
+            Kind::Trait => "trait",
             Kind::Room => "room",
             Kind::Area => "area",
             Kind::Picture => "picture",
@@ -58,7 +62,7 @@ impl Kind {
     fn article(self) -> &'static str {
         match self {
             Kind::Object | Kind::Area => "an",
-            Kind::Room | Kind::Picture | Kind::View => "a",
+            Kind::Trait | Kind::Room | Kind::Picture | Kind::View => "a",
         }
     }
 }
@@ -306,6 +310,7 @@ impl<'a> Tree<'a> {
                 // Loading a program replaces its imports by the files
                 // they import, so the checker never sees one.
                 Item::Object(_)
+                | Item::Trait(_)
                 | Item::Picture(_)
                 | Item::View(_)
                 | Item::Verb(_)
@@ -379,9 +384,50 @@ impl Handlers {
 enum Owner {
     Ego,
     Unmanaged,
+    /// A trait, checked by itself.
+    Trait,
     /// A managed object, and its index in [`Game::managed`], if it has no
     /// errors.
     Managed(Option<usize>),
+}
+
+/// What a trait's handlers can do with `self`: whatever some object could.
+/// Each object that has the trait is checked for what it lacks. Its index
+/// stands for no object, so that what uses it is checked in full, and only
+/// ends up in [`Game::unattached`].
+const ANY_OBJECT: ManagedClass = ManagedClass {
+    index: Some(game::ANY_OBJECT),
+    portable: true,
+    words: true,
+    view: true,
+    positioned: true,
+};
+
+const ANY_CLASS: Class = Class::Managed(ANY_OBJECT);
+
+/// Says that a diagnostic about something in trait `source` is about object
+/// `composed`, which has it.
+fn given(found: Diagnostic, composed: &Composed, source: &str) -> Diagnostic {
+    found.with_note_at(
+        composed.span,
+        format!(
+            "this is for object `{}`, which has trait `{source}`",
+            composed.name
+        ),
+    )
+}
+
+/// An error for a name used as an object's, which is not declared.
+#[cold]
+#[inline(never)]
+fn no_object(name: &Ident) -> Diagnostic {
+    let error =
+        Diagnostic::error(format!("cannot find object `{}`", name.name)).with_span(name.span);
+    if name.name == "self" {
+        error.with_note("`self` can only be used in an object or a trait")
+    } else {
+        error
+    }
 }
 
 /// Reports a handler of `ego` or of an unmanaged object, which the player
@@ -570,9 +616,7 @@ fn walking_object(
                 kind.noun()
             ))
             .with_note_at(declared, "declared here"),
-        None => {
-            Diagnostic::error(format!("cannot find object `{}`", name.name)).with_span(name.span)
-        }
+        None => no_object(name),
     };
     diagnostics.push(error);
     None
@@ -792,7 +836,22 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
     let mut diagnostics = Vec::new();
     let tree = Tree::new(program, &mut diagnostics);
     let names = declare(program, &tree, &mut diagnostics);
+    let composition = traits::compose(program, &names, &mut diagnostics);
+    let (game, mut diagnostics) =
+        check_composed(program, &tree, names, &composition, read, diagnostics);
+    // What a trait gives several objects has the same errors in each.
+    crate::diagnostic::dedupe(&mut diagnostics);
+    (game, diagnostics)
+}
 
+fn check_composed<'a>(
+    program: &'a Program,
+    tree: &'a Tree<'a>,
+    names: Names<'a>,
+    composition: &'a Composition<'a>,
+    read: &mut dyn Files,
+    mut diagnostics: Vec<Diagnostic>,
+) -> (Option<Game>, Vec<Diagnostic>) {
     // Resources by kind. A duplicate name keeps the first declaration's
     // index; the duplicate itself has already been reported.
     let mut pictures = Resources::default();
@@ -809,7 +868,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
         .iter()
         .map(|room| room.fragments.as_slice())
         .collect();
-    let mut scope = Scope::new(program, &area_decls, &room_decls);
+    let mut scope = Scope::new(program, composition, &area_decls, &room_decls);
     for item in &program.items {
         match item {
             Item::Picture(decl) => pictures.add(decl, Kind::Picture, read, &mut diagnostics),
@@ -817,26 +876,21 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
             Item::Verb(_)
             | Item::Binding(_)
             | Item::Object(_)
+            | Item::Trait(_)
             | Item::Room(_)
             | Item::Area(_)
             | Item::Use(_) => {}
         }
     }
 
-    // Objects by name, each with its fragments, in the order of their first
-    // declarations.
-    let mut object_decls: Vec<Vec<&ObjectDecl>> = Vec::new();
-    let mut object_names: HashMap<&str, usize> = HashMap::new();
-    for item in &program.items {
-        let Item::Object(object) = item else { continue };
-        let index = *object_names
-            .entry(object.name.name.as_str())
-            .or_insert_with(|| {
-                object_decls.push(Vec::new());
-                object_decls.len() - 1
-            });
-        object_decls[index].push(object);
-    }
+    // Objects, each with its own fragments and what its traits give it, in
+    // the order of their first declarations.
+    let decls = |composed: &'a Composed<'a>| -> Vec<&'a ObjectDecl> {
+        let fragments = composed.fragments.iter();
+        fragments.map(|fragment| &fragment.decl).collect()
+    };
+    let object_decls: Vec<Vec<&ObjectDecl>> = composition.objects.iter().map(decls).collect();
+    let trait_decls: Vec<Vec<&ObjectDecl>> = composition.traits.iter().map(decls).collect();
     // Whether `ego` is drawn, for the objects that can be dropped at its
     // feet.
     let ego_drawn = object_decls
@@ -851,11 +905,16 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
     let mut object_index = HashMap::new();
     // What each object is, for checking its handlers once the global
     // bindings are known.
-    let mut owners = Vec::new();
-    for fragments in &object_decls {
+    let mut owners: Vec<(&[&ObjectDecl], &Composed, Owner)> = Vec::new();
+    // Traits come first, so that an error in one is reported there.
+    for (fragments, composed) in trait_decls.iter().zip(&composition.traits) {
+        check_trait(fragments, &names, &tree.room_index, &mut diagnostics);
+        owners.push((fragments, composed, Owner::Trait));
+    }
+    for (fragments, composed) in object_decls.iter().zip(&composition.objects) {
         let name = fragments[0].name.name.as_str();
         if name == "ego" {
-            owners.push((fragments.as_slice(), Owner::Ego));
+            owners.push((fragments, composed, Owner::Ego));
             for modifier in fragments.iter().filter_map(|fragment| fragment.modifier) {
                 diagnostics.push(
                     Diagnostic::error(format!("`ego` cannot be declared `{}`", modifier.word()))
@@ -877,7 +936,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                 managed.push(checked);
                 managed.len() - 1
             });
-            owners.push((fragments.as_slice(), Owner::Managed(index)));
+            owners.push((fragments, composed, Owner::Managed(index)));
             let has = |name: &str| {
                 fragments
                     .iter()
@@ -895,8 +954,8 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                 }),
             );
         } else {
-            owners.push((fragments.as_slice(), Owner::Unmanaged));
-            let checked = check_object(fragments, &names, &mut views, &mut diagnostics);
+            owners.push((fragments, composed, Owner::Unmanaged));
+            let checked = check_object(fragments, composed, &names, &mut views, &mut diagnostics);
             let index = checked.map(|checked| {
                 objects.push(checked);
                 objects.len() - 1
@@ -910,15 +969,24 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
     for object in &managed {
         for word in &object.words {
             match named.get(word.text.as_str()) {
-                Some(&(first, span)) => diagnostics.push(
-                    Diagnostic::error(format!(
+                Some(&(first, span)) => diagnostics.push({
+                    let error = Diagnostic::error(format!(
                         "word `{}` already names object `{}`",
                         word.text, first.name
-                    ))
-                    .with_span(word.span)
-                    .with_note_at(span, format!("given to `{}` here", first.name))
-                    .with_note("one word cannot name two objects, without regard to case"),
-                ),
+                    ));
+                    let error = if span == word.span {
+                        // The trait's word cannot be both objects'.
+                        error.with_span(object.span).with_note_at(
+                            span,
+                            "a trait of both gives them this word; give each `words` of its own",
+                        )
+                    } else {
+                        error
+                            .with_span(word.span)
+                            .with_note_at(span, format!("given to `{}` here", first.name))
+                    };
+                    error.with_note("one word cannot name two objects, without regard to case")
+                }),
                 None => {
                     named.insert(&word.text, (object, word.span));
                 }
@@ -939,28 +1007,13 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
         classes: object_index,
         rooms: tree.room_index.clone(),
         ego_drawn,
-        unready: GLOBAL_INITIALIZER,
+        unready: Some("the initializer of a global binding"),
     });
-    let mut globals = Vec::new();
-    for item in &program.items {
-        match item {
-            Item::Binding(binding) => globals.extend(scope.global(binding, &mut diagnostics)),
-            Item::Object(object) if object.name.name == "ego" => {
-                for binding in &object.bindings {
-                    diagnostics.push(ego_binding(binding));
-                }
-            }
-            // Its value must be known, which is checked when it is folded,
-            // so nothing else needs to be said about asking for an object.
-            Item::Object(object) => {
-                scope.set_unready(None);
-                for binding in &object.bindings {
-                    let name = &object.name.name;
-                    globals.extend(scope.object_binding(name, binding, &mut diagnostics));
-                }
-                scope.set_unready(GLOBAL_INITIALIZER);
-            }
-            _ => {}
+    let mut globals = scope.globals(program, composition, &mut diagnostics);
+    for fragment in ego.into_iter().flatten() {
+        let firsts = fragment.firsts.iter().map(|first| &first.name);
+        for name in fragment.bindings.iter().map(|b| &b.name).chain(firsts) {
+            diagnostics.push(ego_binding(name));
         }
     }
     scope.set_unready(None);
@@ -1426,16 +1479,62 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
     // Objects are top-level declarations, so their handlers see the global
     // bindings declared before them, and run in whichever room the player
     // is in.
-    for (fragments, owner) in owners {
+    let names_in_traits = {
+        let mut names = names.clone();
+        names.insert("self", (Kind::Object, Span::new(0, 0)));
+        names
+    };
+    let mut unattached = Vec::new();
+    // Where the traits' handlers have errors, which are not reported again
+    // for each object.
+    let mut trait_errors: Vec<Span> = Vec::new();
+    for (fragments, composed, owner) in owners {
         let index = match owner {
             Owner::Managed(index) => index,
+            Owner::Trait => None,
             Owner::Ego | Owner::Unmanaged => {
-                for handler in fragments.iter().flat_map(|fragment| &fragment.handlers) {
-                    diagnostics.push(not_commanded(fragments[0], handler, owner, &declared));
+                for fragment in &composed.fragments {
+                    for handler in &fragment.decl.handlers {
+                        let error = not_commanded(fragments[0], handler, owner, &declared);
+                        let error = match fragment.source {
+                            Some(_) if trait_errors.iter().any(|&at| Some(at) == error.span) => {
+                                continue;
+                            }
+                            Some(source) => {
+                                let at = error.span.expect("a handler");
+                                error
+                                    .with_span(composed.span)
+                                    .with_note_at(at, format!("trait `{source}` gives it one here"))
+                            }
+                            None => error,
+                        };
+                        diagnostics.push(error);
+                    }
                 }
                 continue;
             }
         };
+        let is_trait = composed.is_trait;
+        let label = format!(
+            "{} `{}`",
+            if is_trait { "trait" } else { "object" },
+            composed.name
+        );
+        let assigned = vec![Cell::new(false); if is_trait { assigned.len() } else { 0 }];
+        let ego_views = RefCell::new(Vec::new());
+        // What a trait uses by itself is not used by the game.
+        let world = if is_trait {
+            scope.set_trait(Some(composed.span));
+            World {
+                names: &names_in_traits,
+                assigned: &assigned,
+                ego_views: &ego_views,
+                ..world
+            }
+        } else {
+            world
+        };
+        let checked_before = diagnostics.len();
         scope.enter_object(&fragments[0].name.name);
         let world = World {
             commanding: true,
@@ -1449,7 +1548,9 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
         };
         // Only a portable object, which the player can name, is taken and
         // dropped.
-        let never = if !has("name") {
+        let never = if is_trait {
+            None
+        } else if !has("name") {
             Some("only an object with a `name` can be taken and dropped")
         } else if !has("words") {
             Some("the player names an object in a command with one of its `words`")
@@ -1460,7 +1561,9 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
         let mut on_drop: Option<Handlers> = None;
         // By verb and second object, in the order they are first written.
         let mut on_verb: Vec<(usize, Option<usize>, Handlers)> = Vec::new();
-        for fragment in fragments {
+        for (&fragment, from) in fragments.iter().zip(&composed.fragments) {
+            scope.set_source(from.source);
+            let before = diagnostics.len();
             let mut handlers: [Option<Span>; 2] = Default::default();
             let mut verbs_seen = HashMap::new();
             for handler in &fragment.handlers {
@@ -1479,14 +1582,14 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                     continue;
                 }
                 if declared.declares(event) {
-                    let owner = &fragments[0].name.name;
-                    let class = match scope.objects().classes[owner.as_str()] {
-                        Class::Managed(class) => class,
-                        Class::Unmanaged(_) => unreachable!("a managed object"),
+                    let class = match scope.objects().classes.get(composed.name) {
+                        Some(&Class::Managed(class)) => class,
+                        Some(Class::Unmanaged(_)) => unreachable!("a managed object"),
+                        None => ANY_OBJECT,
                     };
                     let Some(response) = verbs::handler(
                         handler,
-                        owner,
+                        (composed.name, &label),
                         class,
                         &declared,
                         &mut verbs_seen,
@@ -1530,8 +1633,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                 if let Some(first) = handlers[slot] {
                     diagnostics.push(
                         Diagnostic::error(format!(
-                            "object `{}` has more than one `on {event}` handler",
-                            fragments[0].name.name
+                            "{label} has more than one `on {event}` handler"
                         ))
                         .with_span(handler_span)
                         .with_note_at(first, "first handler is here")
@@ -1564,6 +1666,32 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                     .0
                     .push(body);
             }
+            // Say which object an error in a trait is about, unless the
+            // trait has it by itself.
+            if let Some(source) = from.source {
+                let found = diagnostics.split_off(before);
+                diagnostics.extend(
+                    found
+                        .into_iter()
+                        .filter(|found| {
+                            !found.is_error()
+                                || !trait_errors.iter().any(|&at| Some(at) == found.span)
+                        })
+                        .map(|found| given(found, composed, source)),
+                );
+            }
+        }
+        if is_trait {
+            scope.set_trait(None);
+            let errors = diagnostics[checked_before..].iter();
+            trait_errors.extend(errors.filter(|d| d.is_error()).filter_map(|d| d.span));
+            let bodies = [on_take, on_drop].into_iter().flatten();
+            let bodies = bodies.chain(on_verb.into_iter().map(|(_, _, handlers)| handlers));
+            unattached.push(Unattached {
+                body: bodies.flat_map(Handlers::into_stmts).collect(),
+                locals: scope.locals(),
+            });
+            continue;
         }
         if let Some(index) = index {
             let object = &mut managed[index];
@@ -1616,6 +1744,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                 (decl, Kind::View, &views.list[next_view - 1])
             }
             Item::Object(_)
+            | Item::Trait(_)
             | Item::Room(_)
             | Item::Verb(_)
             | Item::Binding(_)
@@ -1646,7 +1775,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
         .position(|room| room.name == start)
         .expect("start room is declared");
     for (index, binding) in globals.iter_mut().enumerate() {
-        binding.used = !binding.object || scope.used(index);
+        binding.used = binding.owner.is_none() || scope.used(index);
     }
     let game = Game {
         rooms,
@@ -1663,6 +1792,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
         managed,
         verbs,
         added,
+        unattached,
     };
     diagnostics.extend(verbs::unreachable(&game));
     (Some(game), diagnostics)
@@ -1681,6 +1811,7 @@ fn declare<'a>(
         .iter()
         .filter_map(|item| match item {
             Item::Object(object) => Some((Kind::Object, &object.name)),
+            Item::Trait(decl) => Some((Kind::Trait, &decl.name)),
             Item::Picture(picture) => Some((Kind::Picture, &picture.name)),
             Item::View(view) => Some((Kind::View, &view.name)),
             Item::Room(_) | Item::Area(_) | Item::Verb(_) | Item::Binding(_) | Item::Use(_) => None,
@@ -1700,6 +1831,18 @@ fn declare<'a>(
     declarations.sort_by_key(|(_, name)| name.span.start);
     let mut names = HashMap::new();
     for (kind, name) in declarations {
+        if name.name == "self" {
+            diagnostics.push(
+                Diagnostic::error(format!(
+                    "{} {} cannot be called `self`",
+                    kind.article(),
+                    kind.noun()
+                ))
+                .with_span(name.span)
+                .with_note("`self` is the object that a handler belongs to"),
+            );
+            continue;
+        }
         match names.get(name.name.as_str()) {
             // Another fragment of an object.
             Some(&(first_kind, _)) if first_kind == kind && !kind.is_resource() => {}
@@ -1724,12 +1867,9 @@ fn declare<'a>(
     names
 }
 
-/// Where an initializer of a global binding is, for [`Objects::unready`].
-const GLOBAL_INITIALIZER: Option<&str> = Some("the initializer of a global binding");
-
-fn ego_binding(binding: &ast::Binding) -> Diagnostic {
+fn ego_binding(name: &Ident) -> Diagnostic {
     Diagnostic::error("`ego` cannot have variables of its own")
-        .with_span(binding.name.span)
+        .with_span(name.span)
         .with_note("declare it outside `ego`, as a global variable, which every handler can use")
 }
 
@@ -1738,6 +1878,7 @@ fn ast_bindings(items: &[Item]) -> impl Iterator<Item = &ast::Binding> {
     items.iter().filter_map(|item| match item {
         Item::Binding(binding) => Some(binding),
         Item::Object(_)
+        | Item::Trait(_)
         | Item::Room(_)
         | Item::Picture(_)
         | Item::View(_)
@@ -1862,6 +2003,48 @@ fn classify(fragments: &[&ObjectDecl], diagnostics: &mut Vec<Diagnostic>) -> boo
 /// The properties only a managed object can have.
 const MANAGED_PROPERTIES: &[&str] = &["location", "name", "words", "x", "y"];
 
+/// Checks the properties of a trait, given its own fragments: that each is
+/// one an object can have, with a value it can have. What they must be
+/// together is up to each object that has the trait.
+fn check_trait(
+    fragments: &[&ObjectDecl],
+    names: &Names,
+    rooms: &HashMap<&str, usize>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let mut given: HashMap<&str, &Property> = HashMap::new();
+    for property in fragments.iter().flat_map(|fragment| &fragment.properties) {
+        let name = property.name.name.as_str();
+        let error = match name {
+            "location" => starting_location(&property.value, names, rooms).err(),
+            "name" => inventory_name(property).err(),
+            "words" => {
+                // It reports its errors itself.
+                let _ = object_words(property, diagnostics);
+                None
+            }
+            "view" => resolve(&property.value, "view", Kind::View, names).err(),
+            "x" | "y" => coordinate(property).err(),
+            _ => Some(unsupported_property(property)),
+        };
+        diagnostics.extend(error);
+        match given.get(name) {
+            Some(first) => diagnostics.push(repeated(property, first)),
+            None => {
+                given.insert(name, property);
+            }
+        }
+    }
+}
+
+fn unsupported_property(property: &Property) -> Diagnostic {
+    Diagnostic::error(format!(
+        "property `{}` is not supported on managed objects yet",
+        property.name.name
+    ))
+    .with_span(property.name.span)
+}
+
 /// Checks a managed object, given its fragments: its starting `location`,
 /// a room or `ego`, its inventory `name`, and its `view`, which is marked
 /// as used, position, `x` and `y`, and `words`.
@@ -1888,13 +2071,8 @@ fn check_managed(
             "view" => &mut view,
             "x" => &mut x,
             "y" => &mut y,
-            other => {
-                diagnostics.push(
-                    Diagnostic::error(format!(
-                        "property `{other}` is not supported on managed objects yet"
-                    ))
-                    .with_span(property.name.span),
-                );
+            _ => {
+                diagnostics.push(unsupported_property(property));
                 continue;
             }
         };
@@ -2202,30 +2380,42 @@ fn starting_location(
 /// its required `view`, which is marked as used.
 fn check_object(
     fragments: &[&ObjectDecl],
+    composed: &Composed,
     names: &Names,
     views: &mut Resources,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Object> {
     let object = fragments[0];
     let mut view: Option<&Property> = None;
-    for property in fragments.iter().flat_map(|fragment| &fragment.properties) {
+    let sources = composed.fragments.iter().flat_map(|fragment| {
+        let properties = fragment.decl.properties.iter();
+        properties.map(|property| (property, fragment.source))
+    });
+    for (property, source) in sources {
         if MANAGED_PROPERTIES.contains(&property.name.name.as_str()) {
-            diagnostics.push(
-                Diagnostic::error(format!(
-                    "unmanaged object `{}` cannot have `{}`",
-                    object.name.name, property.name.name
-                ))
-                .with_span(property.name.span)
-                .with_note_at(
-                    object
-                        .modifier
-                        .map_or(object.name.span, |modifier| modifier.span),
-                    "declared unmanaged here",
-                )
-                .with_note(
-                    "only managed objects have a location, a name, words and a position; \
-                     an unmanaged object is decoration that `show` displays",
+            let error = Diagnostic::error(format!(
+                "unmanaged object `{}` cannot have `{}`",
+                object.name.name, property.name.name
+            ));
+            let error = match source {
+                Some(source) => error.with_span(object.name.span).with_note_at(
+                    property.name.span,
+                    format!("trait `{source}` gives it one here"),
                 ),
+                None => error.with_span(property.name.span),
+            };
+            diagnostics.push(
+                error
+                    .with_note_at(
+                        object
+                            .modifier
+                            .map_or(object.name.span, |modifier| modifier.span),
+                        "declared unmanaged here",
+                    )
+                    .with_note(
+                        "only managed objects have a location, a name, words and a position; \
+                     an unmanaged object is decoration that `show` displays",
+                    ),
             );
         } else if property.name.name != "view" {
             diagnostics.push(
@@ -3138,10 +3328,7 @@ fn managed_object(
             None
         }
         None => {
-            diagnostics.push(
-                Diagnostic::error(format!("cannot find object `{}`", name.name))
-                    .with_span(name.span),
-            );
+            diagnostics.push(no_object(name));
             None
         }
     }
@@ -4009,10 +4196,7 @@ fn method_statement(
             return None;
         }
         None => {
-            diagnostics.push(
-                Diagnostic::error(format!("cannot find object `{}`", receiver.name))
-                    .with_span(receiver.span),
-            );
+            diagnostics.push(no_object(receiver));
             return None;
         }
     };
@@ -5022,7 +5206,8 @@ mod tests {
                     mutable: false,
                     ty: Type::Int,
                     value: int("5", at("5")),
-                    object: false,
+                    others: Vec::new(),
+                    owner: None,
                     used: true,
                 },
                 Binding {
@@ -5040,7 +5225,8 @@ mod tests {
                         op_span: Span::new(36, 37),
                         span: Span::new(29, 39),
                     },
-                    object: false,
+                    others: Vec::new(),
+                    owner: None,
                     used: true,
                 },
             ]
@@ -5128,7 +5314,7 @@ mod tests {
         let globals: Vec<_> = game
             .globals
             .iter()
-            .map(|b| (b.name.as_str(), b.object, b.used))
+            .map(|b| (b.name.as_str(), b.owner.is_some(), b.used))
             .collect();
         assert_eq!(
             globals,
@@ -5323,6 +5509,388 @@ mod tests {
                         .to_string()
                 ]
             )]
+        );
+    }
+
+    /// A trait for the tests below, and verbs.
+    const LAMP: &str = "verb light { grammar = \"light <object>\"; default {} } \
+                        verb use { grammar = \"use <object> with <object>\"; default {} } \
+                        trait Lamp { var $lit = false; on light { $lit = true; } } ";
+
+    /// The errors for `items`, after `LAMP`: each message, and the text it is
+    /// at.
+    fn trait_errors(items: &str) -> Vec<(String, String)> {
+        let text = game_with(&format!("{LAMP}{items}"), "");
+        explain(&text)
+            .into_iter()
+            .map(|(message, at, _)| (message, at.to_string()))
+            .collect()
+    }
+
+    /// Checks that `items`, after `LAMP`, have exactly these errors.
+    fn trait_error(items: &str, expected: &[(&str, &str)]) {
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|(message, at)| (message.to_string(), at.to_string()))
+            .collect();
+        assert_eq!(trait_errors(items), expected, "{items}");
+    }
+
+    #[test]
+    fn traits_listed() {
+        trait_error(
+            "object a : Lmap { $lit = true; } object b : r {}",
+            &[
+                ("cannot find trait `Lmap`", "Lmap"),
+                ("`r` is a room, not a trait", "r"),
+            ],
+        );
+        trait_error(
+            "object a : Lamp { words = \"a1\"; } object a : Lamp {}",
+            &[("object `a` lists trait `Lamp` more than once", "Lamp")],
+        );
+        // Each circle is reported once.
+        trait_error(
+            "trait A : B {} trait B : C {} trait C : A, D {} trait D : D {}",
+            &[
+                ("trait `C` cannot have itself", "A"),
+                ("trait `D` cannot have itself", "D"),
+            ],
+        );
+        let ego = "trait T {} object ego : T { location = r; $lit = true; } room r {}";
+        let errors: Vec<_> = explain(ego).into_iter().map(|error| error.0).collect();
+        assert_eq!(
+            errors,
+            [
+                "`ego` cannot have traits yet",
+                "`ego` cannot have variables of its own"
+            ]
+        );
+        trait_error(
+            "trait r {}",
+            &[
+                ("`r` is declared more than once", "r"),
+                ("`location` must name a room", "r"),
+            ],
+        );
+    }
+
+    #[test]
+    fn self_is_reserved() {
+        for (declaration, kind) in [
+            ("object self {}", "an object"),
+            ("trait self {}", "a trait"),
+            ("room self {}", "a room"),
+            ("area self {}", "an area"),
+        ] {
+            trait_error(
+                declaration,
+                &[(&format!("{kind} cannot be called `self`"), "self")],
+            );
+        }
+        // Verbs and bindings have names of their own.
+        check_text(&game_with(
+            "var $self = 1; verb self { grammar = \"self\"; default {} }",
+            "",
+        ))
+        .unwrap();
+        let text = game_with("", "on enter { self.move_to(ego); }");
+        assert_eq!(
+            explain(&text),
+            [(
+                "cannot find object `self`".to_string(),
+                "self",
+                vec!["`self` can only be used in an object or a trait".to_string()]
+            )]
+        );
+    }
+
+    #[test]
+    fn traits_that_disagree() {
+        let both = "traits `Lamp` and `B` of object `a` both have `on light`";
+        trait_error(
+            "trait B { on light {} } object a : Lamp, B { words = \"a1\"; }",
+            &[(both, "a")],
+        );
+        // An object's own handler settles it, and so does another trait's
+        // that replaces one of them on purpose.
+        for settled in [
+            "trait B { on light {} } object a : Lamp, B { words = \"a1\"; on light {} }",
+            "trait B : Lamp { on light {} } object a : Lamp, B { words = \"a1\"; }",
+            "trait B : Lamp { on light {} } trait C : Lamp {} \
+             object a : B, C { words = \"a1\"; }",
+            "trait B { location = r; } trait C { location = r; } object a : B, C {}",
+            "trait B { words = \"a1\", \"b1\"; } trait C { words = \"a1\", \"b1\"; } \
+             object a : B, C {}",
+        ] {
+            assert!(
+                check_text(&game_with(&format!("{LAMP}{settled}"), "")).is_ok(),
+                "{settled}"
+            );
+        }
+        // It is reported for the trait that has both, and not again for what
+        // has that trait.
+        trait_error(
+            "trait B { on light {} } trait C : Lamp, B {} object a : C { words = \"a1\"; }",
+            &[(
+                "traits `Lamp` and `B` of trait `C` both have `on light`",
+                "C",
+            )],
+        );
+        trait_error(
+            "trait B { location = r; } trait C { location = ego; } object a : B, C {}",
+            &[(
+                "traits `B` and `C` of object `a` give `location` different values",
+                "a",
+            )],
+        );
+        // `self` as a second object is the object.
+        trait_error(
+            "trait B { on use(self) {} } trait C { on use(a) {} } \
+             object a : B, C { words = \"a1\"; }",
+            &[(
+                "traits `B` and `C` of object `a` both have `on use(a)`",
+                "a",
+            )],
+        );
+    }
+
+    #[test]
+    fn traits_that_disagree_about_self() {
+        // `on use(self)` and `on use(a)` are only the same in the object, so
+        // a trait that has both is no error, but the object is.
+        let disagree = |one: &str, other: &str| {
+            format!("traits `{one}` and `{other}` of object `a` both have `on use(a)`")
+        };
+        let given = "trait B { on use(self) {} } trait C { on use(a) {} } ";
+        for (traits, one, other) in [
+            ("trait D : B, C {}", "B", "C"),
+            ("trait D : C, B {}", "C", "B"),
+            ("trait D : E {} trait E : B, C {}", "B", "C"),
+        ] {
+            trait_error(
+                &format!("{given}{traits} object a : D {{ words = \"a1\"; }}"),
+                &[(&disagree(one, other), "a")],
+            );
+        }
+        // Another object with the trait has two different handlers, and the
+        // object can settle it.
+        let settled = format!(
+            "{LAMP}{given}trait D : B, C {{}} object b : D {{ words = \"b1\"; }} \
+             object a : D {{ words = \"a1\"; on use(self) {{}} }}"
+        );
+        let game = check_text(&game_with(&settled, "")).unwrap();
+        let handlers: Vec<_> = game.managed.iter().map(|o| o.on_verb.len()).collect();
+        assert_eq!(handlers, [2, 1]);
+        // What the trait does report is not repeated.
+        trait_error(
+            "trait B { on use(self) {} } trait C { on use(self) {} } trait D : B, C {} \
+             object a : D { words = \"a1\"; }",
+            &[(
+                "traits `B` and `C` of trait `D` both have `on use(self)`",
+                "D",
+            )],
+        );
+    }
+
+    #[test]
+    fn self_has_types_in_a_trait() {
+        let boolean = ("expected an integer, found a boolean", "self.is_nowhere()");
+        let bad = "trait T { on light { let $n = self.is_nowhere() + 1; } } ";
+        // Once, whether or not an object has the trait.
+        trait_error(bad, &[boolean]);
+        trait_error(
+            &format!("{bad} object a : T {{ words = \"a1\"; }}"),
+            &[boolean],
+        );
+        trait_error(
+            "trait T { on use(self) { if ego.has(self) == 1 {} } var $n = self.is_nowhere() + 1; }",
+            &[
+                boolean,
+                ("`==` cannot compare a boolean with an integer", "=="),
+            ],
+        );
+    }
+
+    #[test]
+    fn traits_bindings() {
+        trait_error(
+            "trait B { let $lit = 1; } object a : Lamp, B { words = \"a1\"; }",
+            &[("object `a` gets two different variables called `$lit`", "a")],
+        );
+        trait_error(
+            "object a : Lamp { words = \"a1\"; var $lit = 1; }",
+            &[("object `a` already has a `$lit`, from trait `Lamp`", "$lit")],
+        );
+        trait_error(
+            "trait T { let $k = 1; var $n = 1; } \
+             object a : T { var $m = 1; $k = 2; $m = 3; $q = 4; $n = true; $n = 5; }",
+            &[
+                ("cannot give `$k` another value", "$k"),
+                ("object `a` declares `$m` itself, with a first value", "$m"),
+                ("no trait gives `$q` to object `a`", "$q"),
+                ("`$n` is given more than one first value", "$n"),
+                ("expected an integer, found a boolean", "true"),
+            ],
+        );
+        // A trait does not see what is only in an object that has it.
+        trait_error(
+            "trait T { on light { $own = 1; self.$own = 1; } } \
+             object a : T { words = \"a1\"; var $own = 0; }",
+            &[
+                ("cannot find variable `$own`", "$own"),
+                ("`self` has no variable `$own`", "$own"),
+            ],
+        );
+        trait_error(
+            "trait T { var $n = 1; } object a : T { let $k = $n; $n = $k; }",
+            &[("cannot use `$n` here", "$n")],
+        );
+        let text = game_with(LAMP, "on enter { Lamp.$lit = true; $lit = true; }");
+        let errors: Vec<_> = explain(&text).into_iter().map(|error| error.0).collect();
+        assert_eq!(
+            errors,
+            [
+                "only an object's variable can be used through its name",
+                "cannot find variable `$lit`"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_traits_bindings_are_seen_everywhere() {
+        use crate::game::Var;
+        // The object, and its use of the bindings, come before the trait,
+        // which is listed in a later fragment, and `$lit` is not the global.
+        let text = game_with(
+            "verb light { grammar = \"light <object>\"; default {} } var $lit = 5; \
+             object a { words = \"a1\"; let $more = $most + 1; on light { $lit = $n == $more; } } \
+             object a : Lamp { $n = $more; } let $two = 2; \
+             trait Lamp { let $most = $two; var $n = 0; var $lit = false; }",
+            "",
+        );
+        let game = check_text(&text).unwrap();
+        let names: Vec<_> = game
+            .globals
+            .iter()
+            .map(|b| {
+                (
+                    b.name.as_str(),
+                    b.owner.as_ref().map(|o| o.name.as_str()),
+                    b.used,
+                )
+            })
+            .collect();
+        // Each comes after what it needs, and the trait's own are not used.
+        assert_eq!(
+            names,
+            [
+                ("$lit", None, true),
+                ("$two", None, true),
+                ("$most", Some("a"), true),
+                ("$more", Some("a"), true),
+                ("$n", Some("a"), true),
+                ("$lit", Some("a"), true),
+                ("$most", Some("Lamp"), false),
+                ("$n", Some("Lamp"), false),
+                ("$lit", Some("Lamp"), false),
+            ]
+        );
+        let handler = &game.managed[0].on_verb[0];
+        let Stmt::Assign { var, .. } = &handler.body[0] else {
+            panic!("expected an assignment");
+        };
+        assert_eq!(*var, Var::Global(5));
+    }
+
+    #[test]
+    fn what_a_traits_handlers_see() {
+        use crate::game::Var;
+        // `$n` is the global one in the trait, though the object has its
+        // own, and `$t` comes from the trait's trait, declared after it.
+        let text = game_with(
+            "verb light { grammar = \"light <object>\"; default {} } var $n = 0; var $t = 0; \
+             trait U : T { on light { $n = 1; $t = 1; } } trait T { var $t = 0; } \
+             object a : U { words = \"a1\"; var $n = 0; on take { $n = 1; } name = \"a\"; }",
+            "",
+        );
+        let game = check_text(&text).unwrap();
+        let assigned = |body: &[Stmt]| -> Vec<(String, Option<String>)> {
+            body.iter()
+                .map(|stmt| match stmt {
+                    Stmt::Assign {
+                        var: Var::Global(index),
+                        ..
+                    } => {
+                        let binding = &game.globals[*index];
+                        let owner = binding.owner.as_ref().map(|owner| owner.name.clone());
+                        (binding.name.clone(), owner)
+                    }
+                    _ => panic!("expected an assignment"),
+                })
+                .collect()
+        };
+        let a = Some("a".to_string());
+        let object = &game.managed[0];
+        assert_eq!(
+            assigned(&object.on_verb[0].body),
+            [("$n".to_string(), None), ("$t".to_string(), a.clone())]
+        );
+        assert_eq!(
+            assigned(object.on_take.as_ref().unwrap()),
+            [("$n".to_string(), a)]
+        );
+    }
+
+    #[test]
+    fn traits_are_checked_by_themselves() {
+        // Once each, even if several objects have the trait, or none do.
+        let bad = "trait T { colour = 1; location = nowhere; var $n = 1; \
+                   on light { $n = true; self.fly(); } on enter {} on use(self, r) {} }";
+        let expected = [
+            (
+                "property `colour` is not supported on managed objects yet",
+                "colour",
+            ),
+            ("cannot find room `nowhere`", "nowhere"),
+            ("expected an integer, found a boolean", "true"),
+            ("cannot find method `fly`", "fly"),
+            ("unknown event or verb `enter`", "enter"),
+            ("`on use` takes one object", "(self, r)"),
+        ];
+        trait_error(bad, &expected);
+        // Whether an object can do what its trait does is checked for each.
+        let text = game_with(
+            &format!(
+                "{LAMP}trait T {{ on light {{ self.move_to(ego); }} }} \
+                 object a : T {{ words = \"a1\"; name = \"a\"; }} object b : T {{ words = \"b1\"; }}"
+            ),
+            "",
+        );
+        let errors = explain(&text);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(
+            errors[0].0,
+            "object `b` cannot be carried, as it has no `name`"
+        );
+        assert_eq!(
+            errors[0].2.last().unwrap(),
+            "this is for object `b`, which has trait `T`"
+        );
+        trait_error(
+            "trait P { location = r; } view v { file = \"v.agv\"; } \
+             unmanaged object c : Lamp, P { view = v; }",
+            &[
+                ("unmanaged object `c` cannot have `location`", "c"),
+                (
+                    "unmanaged object `c` cannot have an `on light` handler",
+                    "c",
+                ),
+            ],
+        );
+        trait_error(
+            "trait W { words = \"w1\"; } object a : W {} object b : W {}",
+            &[("word `w1` already names object `a`", "b")],
         );
     }
 

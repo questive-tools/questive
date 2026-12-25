@@ -39,8 +39,8 @@
 //! operators.
 
 use crate::ast::{
-    AreaDecl, Assign, BinaryOp, Binding, Block, Branch, Call, DefaultBlock, Expr, Handler,
-    HandlerArgs, Ident, If, Item, MethodCall, Modifier, ObjectDecl, Program, Property,
+    AreaDecl, Assign, BinaryOp, Binding, Block, Branch, Call, DefaultBlock, Expr, FirstValue,
+    Handler, HandlerArgs, Ident, If, Item, MethodCall, Modifier, ObjectDecl, Program, Property,
     ResourceDecl, RoomDecl, Stmt, Use, VerbDecl, With,
 };
 use crate::diagnostic::Diagnostic;
@@ -92,8 +92,8 @@ const MAX_NESTING: usize = 64;
 /// such as `1 + 2 + 3` nest in the tree, so this bounds its depth too.
 const MAX_OPERATORS: usize = 256;
 
-/// Declarations from the design that are not implemented yet.
-const UNSUPPORTED_DECLARATIONS: &[&str] = &["class"];
+/// Declarations of other languages, which `trait` stands in for.
+const OTHER_DECLARATIONS: &[&str] = &["class"];
 
 /// The properties that take a list of values.
 const LISTS: &[&str] = &["words", "grammar"];
@@ -109,6 +109,13 @@ fn nested_use(span: Span) -> Diagnostic {
     Diagnostic::error("`use` is only allowed at the top level of a file")
         .with_span(span)
         .with_note("an imported file's declarations are placed where it is first imported")
+}
+
+/// An error for a declaration that `trait` stands in for.
+fn other_declaration(word: &str, span: Span) -> Diagnostic {
+    Diagnostic::error(format!("`{word}` is not a Questive declaration"))
+        .with_span(span)
+        .with_note("objects share what they have in common with `trait`")
 }
 
 /// An error for `import`, which Questive spells `use`.
@@ -278,6 +285,11 @@ impl<'a> Parser<'a> {
                 "object" if token.kind == TokenKind::Ident => {
                     items.push(Item::Object(self.object()?));
                 }
+                "trait" if token.kind == TokenKind::Ident => {
+                    self.bump();
+                    let name = self.ident("a trait name")?;
+                    items.push(Item::Trait(self.members(None, name)?));
+                }
                 "room" if token.kind == TokenKind::Ident => {
                     items.push(Item::Room(self.room()?));
                 }
@@ -307,13 +319,12 @@ impl<'a> Parser<'a> {
                             .with_note("`on` handlers must be inside a room or an area"),
                     );
                 }
-                _ if token.kind == TokenKind::Ident && UNSUPPORTED_DECLARATIONS.contains(&word) => {
-                    return Err(Diagnostic::error(format!("`{word}` is not supported yet"))
-                        .with_span(token.span));
+                _ if token.kind == TokenKind::Ident && OTHER_DECLARATIONS.contains(&word) => {
+                    return Err(other_declaration(word, token.span));
                 }
                 _ => {
                     return Err(self.unexpected(
-                        "`area`, `let`, `object`, `picture`, `room`, `use`, `var`, `verb` or `view`",
+                        "`area`, `let`, `object`, `picture`, `room`, `trait`, `use`, `var`, `verb` or `view`",
                     ));
                 }
             }
@@ -332,13 +343,29 @@ impl<'a> Parser<'a> {
         };
         self.bump();
         let name = self.ident("an object name")?;
+        self.members(modifier, name)
+    }
+
+    /// The rest of an object or a trait, after its name.
+    fn members(
+        &mut self,
+        modifier: Option<Modifier>,
+        name: Ident,
+    ) -> Result<ObjectDecl, Diagnostic> {
+        let mut traits = Vec::new();
         if self.peek().kind == TokenKind::Colon {
-            return Err(
-                Diagnostic::error("superclasses are not supported yet").with_span(self.peek().span)
-            );
+            self.bump();
+            traits.push(self.ident("a trait name")?);
+            while self.peek().kind == TokenKind::Comma {
+                self.bump();
+                traits.push(self.ident("a trait name")?);
+            }
+            self.expect(TokenKind::LBrace, "`,` or `{`")?;
+        } else {
+            self.expect(TokenKind::LBrace, "`:` or `{`")?;
         }
-        self.expect(TokenKind::LBrace, "`{`")?;
         let mut properties = Vec::new();
+        let mut firsts = Vec::new();
         let mut bindings = Vec::new();
         let mut handlers = Vec::new();
         while self.peek().kind != TokenKind::RBrace {
@@ -346,6 +373,8 @@ impl<'a> Parser<'a> {
                 handlers.push(self.handler()?);
             } else if self.at_keyword("var") || self.at_keyword("let") {
                 bindings.push(self.binding()?);
+            } else if self.peek().kind == TokenKind::Var {
+                firsts.push(self.first_value()?);
             } else {
                 let name = self.ident("`let`, `on`, `var`, a property name or `}`")?;
                 properties.push(self.property(name)?);
@@ -355,10 +384,43 @@ impl<'a> Parser<'a> {
         Ok(ObjectDecl {
             modifier,
             name,
+            traits,
             properties,
+            firsts,
             bindings,
             handlers,
         })
+    }
+
+    /// `$NAME = VALUE;` directly in an object or a trait.
+    fn first_value(&mut self) -> Result<FirstValue, Diagnostic> {
+        let token = self.bump();
+        if self.peek().kind != TokenKind::Eq {
+            return Err(self.unexpected("`=`").with_note(
+                "this gives the first value of a variable that a trait declares; \
+                 what happens as the game runs goes in a handler",
+            ));
+        }
+        self.bump();
+        let value = self.expr()?;
+        self.expect(TokenKind::Semi, "`;`")?;
+        Ok(FirstValue {
+            name: Ident {
+                name: self.text(token).to_string(),
+                span: token.span,
+            },
+            value,
+        })
+    }
+
+    /// An error for a room or an area, `kind`, that lists traits.
+    fn no_traits(&self, kind: &str) -> Result<(), Diagnostic> {
+        if self.peek().kind != TokenKind::Colon {
+            return Ok(());
+        }
+        Err(Diagnostic::error(format!("{kind} cannot have traits yet"))
+            .with_span(self.peek().span)
+            .with_note("only objects and other traits can"))
     }
 
     /// `verb NAME { PROPERTY = VALUE; ... default { ... } }`
@@ -435,6 +497,7 @@ impl<'a> Parser<'a> {
     fn room(&mut self) -> Result<RoomDecl, Diagnostic> {
         self.bump();
         let name = self.ident("a room name")?;
+        self.no_traits("a room")?;
         self.expect(TokenKind::LBrace, "`{`")?;
         let mut properties = Vec::new();
         let mut bindings = Vec::new();
@@ -505,6 +568,7 @@ impl<'a> Parser<'a> {
         let keyword = self.bump();
         self.enter(keyword.span)?;
         let name = self.ident("an area name")?;
+        self.no_traits("an area")?;
         self.expect(TokenKind::LBrace, "`{`")?;
         let mut items = Vec::new();
         let mut handlers = Vec::new();
@@ -530,19 +594,18 @@ impl<'a> Parser<'a> {
                 "on" => handlers.push(self.handler()?),
                 "use" => return Err(nested_use(token.span)),
                 "import" => return Err(import(token.span)),
-                "object" | "picture" | "view" | "verb" => {
+                "object" | "picture" | "trait" | "view" | "verb" => {
                     return Err(Diagnostic::error(format!(
                         "declaring {} {word} in an area is not supported yet",
                         if word == "object" { "an" } else { "a" }
                     ))
                     .with_span(token.span)
                     .with_note(
-                        "objects, pictures, verbs and views are declared at the top level",
+                        "objects, pictures, traits, verbs and views are declared at the top level",
                     ));
                 }
-                _ if UNSUPPORTED_DECLARATIONS.contains(&word) => {
-                    return Err(Diagnostic::error(format!("`{word}` is not supported yet"))
-                        .with_span(token.span));
+                _ if OTHER_DECLARATIONS.contains(&word) => {
+                    return Err(other_declaration(word, token.span));
                 }
                 _ => return Err(self.unexpected("`area`, `let`, `on`, `room`, `var` or `}`")),
             }
@@ -1026,7 +1089,9 @@ mod tests {
                     value: Expr::Name(ident("hello", 24)),
                     more: Vec::new(),
                 }],
+                traits: Vec::new(),
                 bindings: Vec::new(),
+                firsts: Vec::new(),
                 handlers: Vec::new(),
             })
         );
@@ -1159,14 +1224,17 @@ mod tests {
         let cases = [
             (
                 "hello",
-                "expected `area`, `let`, `object`, `picture`, `room`, `use`, `var`, `verb` or `view`, found `hello`",
+                "expected `area`, `let`, `object`, `picture`, `room`, `trait`, `use`, `var`, `verb` or `view`, found `hello`",
             ),
             (
                 "\"x\"",
-                "expected `area`, `let`, `object`, `picture`, `room`, `use`, `var`, `verb` or `view`, found a string literal",
+                "expected `area`, `let`, `object`, `picture`, `room`, `trait`, `use`, `var`, `verb` or `view`, found a string literal",
             ),
             ("object", "expected an object name, found end of file"),
-            ("object ego location", "expected `{`, found `location`"),
+            (
+                "object ego location",
+                "expected `:` or `{`, found `location`",
+            ),
             (
                 "object ego { location hello; }",
                 "expected `=`, found `hello`",
@@ -1737,7 +1805,7 @@ mod tests {
             ),
             (
                 "$a = 1;".to_string(),
-                "expected `area`, `let`, `object`, `picture`, `room`, `use`, `var`, `verb` or `view`, found `$a`",
+                "expected `area`, `let`, `object`, `picture`, `room`, `trait`, `use`, `var`, `verb` or `view`, found `$a`",
             ),
         ];
         for (text, message) in &cases {
@@ -1945,7 +2013,7 @@ mod tests {
             ),
             (
                 "area a { class C {} }",
-                "`class` is not supported yet",
+                "`class` is not a Questive declaration",
                 "class",
             ),
             (
@@ -1975,7 +2043,7 @@ mod tests {
         let error = parse_text("area a { object o {} }").unwrap_err();
         assert_eq!(
             error.notes[0].message,
-            "objects, pictures, verbs and views are declared at the top level"
+            "objects, pictures, traits, verbs and views are declared at the top level"
         );
     }
 
@@ -2006,7 +2074,7 @@ mod tests {
             ("var $v = a.b(c;", "expected `,` or `)`, found `;`", ";"),
             (
                 "var $v = a.b();;",
-                "expected `area`, `let`, `object`, `picture`, `room`, `use`, `var`, `verb` or `view`, found `;`",
+                "expected `area`, `let`, `object`, `picture`, `room`, `trait`, `use`, `var`, `verb` or `view`, found `;`",
                 ";",
             ),
         ] {
@@ -2160,7 +2228,7 @@ mod tests {
         for (text, message, at) in [
             (
                 "managed room r {}",
-                "expected `area`, `let`, `object`, `picture`, `room`, `use`, `var`, `verb` or `view`, found `managed`",
+                "expected `area`, `let`, `object`, `picture`, `room`, `trait`, `use`, `var`, `verb` or `view`, found `managed`",
                 "managed",
             ),
             (
@@ -2213,14 +2281,55 @@ mod tests {
     }
 
     #[test]
+    fn traits() {
+        let program = parse_text(
+            "trait Lamp : Thing { var $lit = false; words = \"lamp\"; on light {} }\n\
+             object torch : Lamp, Prop { $lit = !false; location = r; } trait Empty {}",
+        )
+        .unwrap();
+        let [Item::Trait(lamp), Item::Object(torch), Item::Trait(empty)] = &program.items[..]
+        else {
+            panic!("unexpected items: {:?}", program.items);
+        };
+        let names = |decl: &ObjectDecl| -> Vec<String> {
+            decl.traits.iter().map(|name| name.name.clone()).collect()
+        };
+        assert_eq!(names(lamp), ["Thing"]);
+        assert_eq!(names(torch), ["Lamp", "Prop"]);
+        assert!(names(empty).is_empty());
+        assert_eq!(
+            (
+                lamp.bindings.len(),
+                lamp.properties.len(),
+                lamp.handlers.len()
+            ),
+            (1, 1, 1)
+        );
+        assert_eq!(torch.firsts[0].name.name, "$lit");
+        assert_eq!(show(&torch.firsts[0].value), "!false");
+        // `trait` is only a keyword where a declaration starts.
+        parse_text("object trait : trait {}").unwrap();
+        for (text, message, at) in [
+            ("object o : {}", "expected a trait name, found `{`", "{"),
+            ("object o : A B {}", "expected `,` or `{`, found `B`", "B"),
+            ("object o { $a += 1; }", "expected `=`, found `+=`", "+="),
+            ("room r : A {}", "a room cannot have traits yet", ":"),
+            ("area a : A {}", "an area cannot have traits yet", ":"),
+            (
+                "area a { trait T {} }",
+                "declaring a trait in an area is not supported yet",
+                "trait",
+            ),
+        ] {
+            assert_eq!(error_at(text), (message.to_string(), at), "{text}");
+        }
+    }
+
+    #[test]
     fn unsupported_declarations() {
         assert_eq!(
-            parse_text("object ego : Player {}").unwrap_err().message,
-            "superclasses are not supported yet"
-        );
-        assert_eq!(
             parse_text("class Door {}").unwrap_err().message,
-            "`class` is not supported yet"
+            "`class` is not a Questive declaration"
         );
         assert_eq!(
             parse_text("on start {}").unwrap_err().message,

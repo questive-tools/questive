@@ -381,7 +381,7 @@ mod tests {
             .map(|item| match item {
                 Item::Room(room) => room.name.name.as_str(),
                 Item::Area(area) => area.name.name.as_str(),
-                Item::Object(object) => object.name.name.as_str(),
+                Item::Object(decl) | Item::Trait(decl) => decl.name.name.as_str(),
                 Item::Verb(verb) => verb.name.name.as_str(),
                 Item::Picture(decl) | Item::View(decl) => decl.name.name.as_str(),
                 Item::Binding(binding) => binding.name.name.as_str(),

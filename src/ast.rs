@@ -10,6 +10,9 @@ pub struct Program {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
     Object(ObjectDecl),
+    /// `trait NAME { ... }`, which holds what an object can, and never has a
+    /// modifier.
+    Trait(ObjectDecl),
     Room(RoomDecl),
     Area(AreaDecl),
     Picture(ResourceDecl),
@@ -39,18 +42,32 @@ pub struct Ident {
     pub span: Span,
 }
 
-/// `[managed | unmanaged] object NAME { PROPERTY = VALUE; ... BINDING ... on EVENT { ... } ... }`
+/// `[managed | unmanaged] object NAME [: TRAIT, ...] { PROPERTY = VALUE; ...
+/// BINDING ... $NAME = VALUE; ... on EVENT { ... } ... }`
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObjectDecl {
     /// `managed` or `unmanaged`, if written.
     pub modifier: Option<Modifier>,
     pub name: Ident,
+    /// The traits it lists, in order.
+    pub traits: Vec<Ident>,
     pub properties: Vec<Property>,
     /// The object's own bindings, in order.
     pub bindings: Vec<Binding>,
+    /// The first values it gives its traits' bindings, in order.
+    pub firsts: Vec<FirstValue>,
     /// The `on take` and `on drop` handlers, or any other event, which the
     /// checker reports.
     pub handlers: Vec<Handler>,
+}
+
+/// `$NAME = VALUE;` directly in an object or a trait: another first value
+/// for a binding one of its traits declares.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FirstValue {
+    /// The binding's name, including its `$`.
+    pub name: Ident,
+    pub value: Expr,
 }
 
 /// The `managed` or `unmanaged` before `object`.

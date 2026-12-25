@@ -1,0 +1,127 @@
+// The night watch: traits, which give several objects the same properties,
+// variables and behaviour. It uses the lighthouse keeper's frames and beach
+// picture.
+
+object ego {
+    location = shore;
+    view = keeper_view;
+    x = 80;
+    y = 140;
+}
+
+picture shore_picture {
+    file = "../lighthouse-keeper/art/beach.agp";
+}
+
+// Four loops: right, left, down and up.
+view keeper_view {
+    directory = "../lighthouse-keeper/art/keeper/";
+}
+
+// What the keeper starts with. A trait is not in the game itself: it is what
+// the objects that have it have in common.
+trait Kit {
+    location = ego;
+
+    on examine {
+        print("It is part of the keeper's kit.");
+    }
+}
+
+// Every lamp is part of the kit, and has a $lit and an $oil of its own.
+trait Lamp : Kit {
+    var $lit = false;
+    var $oil = 2;
+
+    on light {
+        if $lit {
+            print("It is burning already.");
+        } else if $oil == 0 {
+            print("It has burnt out.");
+        } else {
+            $lit = true;
+            $oil -= 1;
+            print("It glows.");
+        }
+    }
+
+    // self is whichever object this is for.
+    on leave {
+        self.move_to(shore);
+        print("You set it down in the sand.");
+    }
+}
+
+// This one needs only its names.
+object lantern : Lamp {
+    name = "a lantern";
+    words = "lantern";
+}
+
+// This one is burning when the game starts, and has its own on examine,
+// which replaces the one from Kit.
+object torch : Lamp {
+    name = "a torch";
+    words = "torch";
+    $lit = true;
+
+    on examine {
+        if $lit {
+            print("It crackles.");
+        } else {
+            print("It smells of pitch.");
+        }
+    }
+}
+
+// Part of the kit, but no lamp.
+object whistle : Kit {
+    name = "a whistle";
+    words = "whistle";
+}
+
+verb examine {
+    grammar = "examine <object>", "look at <object>";
+
+    default {
+        print("You see nothing special about it.");
+    }
+}
+
+verb light {
+    grammar = "light <held>";
+
+    default {
+        print("It doesn't burn.");
+    }
+}
+
+verb leave {
+    grammar = "leave <held>";
+
+    default {
+        print("Better keep it.");
+    }
+}
+
+verb wait {
+    grammar = "wait";
+
+    default {
+        if lantern.$lit || torch.$lit {
+            lantern.$lit = false;
+            torch.$lit = false;
+            print("A gust of wind blows out every flame.");
+        } else {
+            print("The night is dark.");
+        }
+    }
+}
+
+room shore {
+    picture = shore_picture;
+
+    on enter {
+        print("Try examine, light and leave with the lantern, torch or whistle, and wait.");
+    }
+}
