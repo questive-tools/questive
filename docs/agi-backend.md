@@ -60,7 +60,7 @@ if (controller(c4)) {
 if (controller(c5)) {   // in a game with commands
     status();           // the inventory screen
 }
-...                     // find what was typed, in a game with verbs (see Verbs)
+...                     // find what was typed, in some games (see Verbs)
 call.v(v0);             // v0 is the current room
 ...                     // the commands (see Built-in commands and Verbs)
 return();
@@ -878,7 +878,7 @@ The words the player can type are in `WORDS.TOK`, laid out as [WORDS.TOK](resear
 | An object's `words` | 5 for the first object with words, then one more for each, in declaration order |
 | Each word of the sentences of the game's [verbs](#verbs), including one that is also in a row above | One of its own, after those |
 
-Groups 1 and 9999 have meanings of their own in `said()`, so they are not used. A game that declares no verbs, and in which no managed object has a `name` or `words`, has nothing to command, and keeps the empty vocabulary of games before M8, so the tutorials' files are unchanged. Every other game lists `a` and `i`, which the parser skips when they are not listed, and has the [built-in commands](#built-in-commands). A word has at most 33 characters, so that `take ` or `drop ` and the word fit on the input line of every interpreter: 2.936 takes 40 characters, but ScummVM 2026.1.0 only 38 (see [WORDS.TOK](research/agi-inventory-input.md#wordstok)).
+Groups 1 and 9999 have meanings of their own in `said()`, so they are not used. A game that declares no verbs, has no handler for a command in a room or an area, and in which no managed object has a `name` or `words`, has nothing to command, and keeps the empty vocabulary of games before M8, so the tutorials' files are unchanged. Every other game lists `a` and `i`, which the parser skips when they are not listed, and has the [built-in commands](#built-in-commands). A word has at most 33 characters, so that `take ` or `drop ` and the word fit on the input line of every interpreter: 2.936 takes 40 characters, but ScummVM 2026.1.0 only 38 (see [WORDS.TOK](research/agi-inventory-input.md#wordstok)).
 
 A game with words was run on interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0: both loaded its `WORDS.TOK` and played as without words. The probe that established the layout read the same encoding on both (see [the probe](research/agi-inventory-input.md#the-probe)), and `cargo test` checks that `qvc` writes the bytes the probe wrote for the same vocabulary.
 
@@ -1079,7 +1079,7 @@ The test comes first so that a command typed in the cycle the room is entered, w
 
 ## Verbs
 
-A game that declares a [verb](DESIGN.md#verbs) matches what the player types in another way, described in [the research](research/agi-verbs.md): one `said()` for each verb and object would take the slowest machines too long. Logic 0 first finds the objects, whatever the sentence, and then the sentence, whatever the objects. A game without verbs has the code of [Built-in commands](#built-in-commands), unchanged.
+A game that declares a [verb](DESIGN.md#verbs) matches what the player types in another way, described in [the research](research/agi-verbs.md): one `said()` for each verb and object would take the slowest machines too long. Logic 0 first finds the objects, whatever the sentence, and then the sentence, whatever the objects. A game without verbs, and without handlers for commands in rooms and areas, has the code of [Built-in commands](#built-in-commands), unchanged.
 
 Before it calls the room's logic, logic 0 keeps the command and its objects in variables. Here `vV` is the command, `vA` and `vB` its objects, and `vP2` and `vP4` the objects named by the 2nd and 4th words of the line, one for each place where any sentence has an object:
 
@@ -1115,7 +1115,32 @@ if (isset(f2)) {                    // with f2 clear, discards a command
 
 Group 1 matches any word, so the variables are tested first: the interpreter does not run a test after one that fails, and `look <object>` cannot mark `look around` matched. The order of the sentences therefore does not matter, as no line matches two of them.
 
-After the room's logic, logic 0 runs the command. `take` and `drop` run the same code as in a game without verbs, chosen by `vA` rather than by `said()`. A verb checks where its objects are, and then runs what responds, an object's handler or its `default` block:
+**In rooms and areas**, a handler for a command needs the room's bindings, so it runs in the room's logic, after its shortcuts' handlers, which come last otherwise. In each room, `qvc` knows which handler that is for each command: the room's, or else the innermost area's. It responds only if the first object has no handler of its own, for the second object or for any. Logic 0 finds that out once, for every room, with the rest of the line, and keeps it in a flag, `fO`, which only a game with such handlers has:
+
+```text
+reset(fO);
+if (equaln(vV, 6)) {                // for each command a room or area handles
+    if (equaln(vA, CHEST) && equaln(vB, KEY)) {
+        set(fO);                    // the chest has an on unlock(key)
+    }
+    ...
+}
+```
+
+An object without a `name` counts as having its own `take` and `drop`, as the player cannot carry it. A handler that can never respond has no code, and `qvc` warns about it: one for which every object that could be named has its own, or an area's in which every room has a more specific one. The room's logic makes the checks that logic 0 would, but prints nothing if one fails: it leaves the command, and logic 0 gives the response.
+
+```text
+if (equaln(vV, 6) && !isset(fO)) {
+    get.room.v(vA, vR);
+    ...                             // the checks, without responses
+            assignn(vV, 0);         // so that logic 0 does nothing more
+            ...                     // the room's on unlock
+}
+```
+
+`default()` there runs a verb's `default` block as it does in an object's handler. For `take` and `drop`, the object is only known when the game runs, so it uses `get.v` and `put.v`, and then a test for each object with a view that could be the one named, to erase or draw it.
+
+After the room's logic, logic 0 runs any command that is left. `take` and `drop` run the same code as in a game without verbs, chosen by `vA` rather than by `said()`. A verb checks where its objects are, and then runs what responds, an object's handler or its `default` block:
 
 ```text
 if (equaln(vV, 6)) {                // unlock <object> with <held>
@@ -1157,13 +1182,16 @@ An object's handlers for a second object come before its handler for any, so the
 
 What a `default` block's statements do is the same as in [an object's handlers](#object-handlers): it runs in whichever room the player is in, its locals come after every room's bindings, and it cannot change the picture.
 
-Three games were typed at on interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, with [`check.py`](research/agi-verbs/check.py): [`commands.qv`](research/agi-verbs/commands.qv), [`responses.qv`](research/agi-verbs/responses.qv) and [the keeper's chest](examples/the-keepers-chest/README.md). Both interpreters gave the same responses, which were those of the design, for:
+Four games were typed at on interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, with [`check.py`](research/agi-verbs/check.py): [`commands.qv`](research/agi-verbs/commands.qv), [`responses.qv`](research/agi-verbs/responses.qv), [`rooms.qv`](research/agi-verbs/rooms.qv) and [the keeper's chest](examples/the-keepers-chest/README.md). Both interpreters gave the same responses, which were those of the design, for:
 
 - sentences of one to four words, with a word that is both a verb's and an object's (`light light`), a word where another sentence has an object (`look around`), and a sentence that starts with a built-in command's word (`take cover`);
 - objects that are elsewhere or not carried, including when both are wrong, unknown words, incomplete sentences, and `take`, `get`, `drop` and `i`;
 - a shortcut pressed with Enter that removes the object, puts it back or takes the key away, which the command then sees, and one that leaves the room, which discards the command;
 - a `default` and an object's handler that move `ego` to another room;
 - an object with handlers for two second objects and one for any, in two fragments, with `default()` twice in one of them, which ran once, and with local bindings in the handler and the `default` block, which kept their values;
+- handlers in a room, in the area it is in and in one nested in that, for commands with no object, one and two, where the object, then the room, then the innermost area responded, with bindings of the area, the room, the handler and the `default` block;
+- `take` in an area and `drop` in a room, after the usual checks, whose `default()` took the object that was named, erased it, and drew it at `ego`'s feet;
+- a room's handler that moves `ego` to another room, which has its own handlers: the command did not run again there;
 - a handler whose `default()` stops the walk a hold waits for, and which then starts another: the player had no control until that one ended.
 
 Whether a shortcut and a line were read in one cycle cannot be seen on the screen. The lowering tests, which run the generated code in a simulator, check that case, and saving, restoring and restarting. Nothing with verbs has been run on physical hardware yet.
@@ -1181,7 +1209,7 @@ These produce compilation errors:
 - More than 256 pictures used, counting the black picture `qvc` adds for rooms that do not declare one (pictures 0 to 255). Picture assignments can use pictures no room declares, so there can be more pictures than rooms.
 - More than 255 distinct messages in one room, or in logic 0, which holds the built-in commands' responses and the messages of every object's handlers for commands and of every verb's `default`.
 - A room whose logic exceeds 64 KiB, or a logic 0 that does, with the global bindings' initializers, the code that matches what the player types, the built-in commands, the objects' handlers and the verbs' `default` blocks.
-- A picture change in an object's handler for a command (see [Object handlers](#object-handlers)), in a verb's `default` block, or in an `on key` handler (see [Keyboard shortcuts](#keyboard-shortcuts)) or an `on walk_end`, `on play_end` or `on touch` handler (see [Scripted walks](#scripted-walks) and [Contact](#contact)).
+- A picture change in an object's, a room's or an area's handler for a command (see [Object handlers](#object-handlers)), in a verb's `default` block, or in an `on key` handler (see [Keyboard shortcuts](#keyboard-shortcuts)) or an `on walk_end`, `on play_end` or `on touch` handler (see [Scripted walks](#scripted-walks) and [Contact](#contact)).
 - An `on key` handler for F5, F7 or F9, the standard controls' keys (see [Keyboard shortcuts](#keyboard-shortcuts)).
 - A position given to `ego.move_to` that some cel `ego` can arrive with would not fit at, on the screen and below the horizon (see [Moving ego to a room](#moving-ego-to-a-room)).
 - Game data larger than one volume file (1 MiB). Splitting data across volumes is not supported yet.

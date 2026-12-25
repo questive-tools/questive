@@ -158,11 +158,15 @@ pub enum Instr {
     SetKey(u8, u8, u8),
     /// `get(iN)`: moves inventory item N to room 255, carried.
     Get(u8),
+    /// `get.v(vITEM)`: as `get`, for the item a variable names.
+    GetV(u8),
     /// `drop(iN)`: moves inventory item N to room 0, nowhere.
     Drop(u8),
     /// `put(iN, vM)`: moves inventory item N to the room numbered by
     /// variable M.
     Put(u8, u8),
+    /// `put.v(vITEM, vROOM)`: as `put`, for the item a variable names.
+    PutV(u8, u8),
     /// `get.room.v(vN, vM)`: the room of the inventory item numbered by
     /// variable N, 255 if it is carried, into variable M.
     GetRoomV(u8, u8),
@@ -300,8 +304,10 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
                 out.extend([0x79, *ascii, *scan, *controller]);
             }
             Instr::Get(item) => out.extend([0x5C, *item]),
+            Instr::GetV(item) => out.extend([0x5D, *item]),
             Instr::Drop(item) => out.extend([0x5E, *item]),
             Instr::Put(item, var) => out.extend([0x5F, *item, *var]),
+            Instr::PutV(item, var) => out.extend([0x60, *item, *var]),
             Instr::GetRoomV(item, room) => out.extend([0x61, *item, *room]),
             Instr::SaveGame => out.push(0x7D),
             Instr::RestoreGame => out.push(0x7E),

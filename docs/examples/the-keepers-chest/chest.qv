@@ -1,6 +1,6 @@
 // The keeper's chest: verbs of the author's own, what they do by default,
-// and how objects respond to them. It uses the lighthouse keeper's frames
-// and beach picture.
+// and how objects and rooms respond to them. It uses the lighthouse keeper's
+// frames and beach picture.
 
 object ego {
     location = shore;
@@ -82,7 +82,7 @@ verb look {
     grammar = "look", "look around";
 
     default {
-        print("An old chest lies on the sand, with a brass key beside it.");
+        print("You see nothing special.");
     }
 }
 
@@ -118,5 +118,20 @@ room shore {
 
     on enter {
         print("Try look, look at chest, light lantern, or unlock chest with key.");
+    }
+
+    // What there is to see is the room's to say.
+    on look {
+        if key.is_in(shore) {
+            print("An old chest lies on the sand, with a brass key beside it.");
+        } else {
+            print("An old chest lies on the sand.");
+        }
+    }
+
+    // For anything that has no on drop of its own.
+    on drop {
+        default();
+        print("It sinks a little into the sand.");
     }
 }

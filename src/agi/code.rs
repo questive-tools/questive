@@ -65,7 +65,7 @@ use super::lower::{
     NEW_ROOM_FLAG, PLACE_EGO_FLAG, Piece, STILL_FLAG, check_text, encode, escape, item_room,
 };
 use super::patrol::{Patrol, Walker};
-use super::verbs::Typed;
+use super::verbs::{self, Typed};
 use super::{play, walk};
 
 /// The variables Questive may use: all but v0 to v26, which the
@@ -689,7 +689,8 @@ pub struct Storage {
     object_locals: Vec<Vec<Local>>,
     /// For each verb, those of its `default` block.
     verb_locals: Vec<Vec<Local>>,
-    /// What the player typed, if the game declares verbs. It comes before
+    /// What the player typed, if it is found first (see
+    /// [`verbs::finds_first`]). It comes before
     /// the bindings.
     pub typed: Option<Typed>,
     /// What the game does with `ego`.
@@ -742,9 +743,12 @@ pub fn allocate(game: &Game, folded: &Folded) -> Result<Storage, Vec<Diagnostic>
             })
         })
         .collect();
-    let typed = (!game.verbs.is_empty()).then(|| {
+    let typed = verbs::finds_first(game).then(|| {
+        let own = game
+            .rooms_respond()
+            .then(|| pools.flags.take().expect("a flag fits"));
         let vars = &mut pools.vars;
-        Typed::new(game, || vars.take().expect("12 variables fit"))
+        Typed::new(game, || vars.take().expect("12 variables fit"), own)
     });
     let globals = slots(&folded.globals, &mut pools, &mut diagnostics);
     let after_globals = pools;
@@ -891,7 +895,7 @@ fn defaults(stmts: &[Stmt]) -> usize {
 }
 
 /// The first `default()` in `stmts`.
-fn first_default(stmts: &[Stmt]) -> Option<Span> {
+pub fn first_default(stmts: &[Stmt]) -> Option<Span> {
     stmts.iter().find_map(|stmt| match stmt {
         Stmt::Default { span } => Some(*span),
         Stmt::If {
@@ -930,7 +934,7 @@ enum Owner {
     Verb(usize),
 }
 
-/// What `default()` runs in an object's handler.
+/// What `default()` runs in a handler for a command.
 struct DefaultAction<'a> {
     /// The command's default action.
     action: Action<'a>,
@@ -985,7 +989,8 @@ pub struct Code<'a> {
     /// only chooses the picture the room will be shown with.
     drawing: bool,
     /// Whether the code is an `on key`, `on walk_end`, `on play_end` or `on
-    /// touch` handler, which cannot change the picture.
+    /// touch` handler, or one of a room or an area for a command, which cannot
+    /// change the picture.
     keying: bool,
     /// Where `ego` is about to be put, for its position before the room has
     /// set it up.
@@ -1002,7 +1007,7 @@ pub struct Code<'a> {
     /// Whether the code may run because of such a block in the main logic,
     /// which only the running game knows.
     commanded: bool,
-    /// What `default()` runs, in an object's handler.
+    /// What `default()` runs, in a handler for a command.
     default: Option<DefaultAction<'a>>,
     /// Whether a local binding in scope did not fit. No code is output
     /// after an error, so the statements that could use it, up to the end
@@ -1495,6 +1500,38 @@ impl<'a> Code<'a> {
             vec![None; self.storage.object_locals[object].len()],
         );
         let owner = self.owner.replace(Owner::Object(object));
+        self.responding(stmts, action, out);
+        self.locals = locals;
+        self.owner = owner;
+    }
+
+    /// Generates the code of `stmts`, the handlers for a command of area
+    /// `area` or, for `None`, the room, in which `default()` runs `action`,
+    /// once.
+    pub fn command_handler(
+        &mut self,
+        area: Option<usize>,
+        stmts: &[Stmt],
+        action: Action<'a>,
+        out: &mut Vec<Instr>,
+    ) {
+        self.keying = true;
+        let around = area.map(|area| {
+            let locals = vec![None; self.storage.area_locals[area].len()];
+            (
+                std::mem::replace(&mut self.locals, locals),
+                self.owner.replace(Owner::Area(area)),
+            )
+        });
+        self.responding(stmts, action, out);
+        if let Some((locals, owner)) = around {
+            (self.locals, self.owner) = (locals, owner);
+        }
+        self.keying = false;
+    }
+
+    /// Generates `stmts`, in which `default()` runs `action`, once.
+    fn responding(&mut self, stmts: &[Stmt], action: Action<'a>, out: &mut Vec<Instr>) {
         let pools = self.pools;
         let mut once = None;
         if defaults(stmts) > 1 {
@@ -1521,8 +1558,13 @@ impl<'a> Code<'a> {
         self.stmts(stmts, out);
         self.default = None;
         self.pools = pools;
-        self.locals = locals;
-        self.owner = owner;
+    }
+
+    /// The number of the message `text`, one of the built-in commands'
+    /// responses, for a `default()` at `span`.
+    pub fn response(&mut self, text: &str, span: Span) -> u8 {
+        // No code is output after an error.
+        self.message(text.as_bytes().to_vec(), span).unwrap_or(0)
     }
 
     /// Generates the code of verb `verb`'s `default` block, `stmts`.
@@ -1723,7 +1765,11 @@ impl<'a> Code<'a> {
                             [stmts @ .., Stmt::EndHandler { .. }] => stmts,
                             stmts => stmts,
                         };
+                        // Its picture changes are reported where it runs on
+                        // its own.
+                        let keying = std::mem::replace(&mut self.keying, true);
                         self.verb_default(verb, stmts, &mut code);
+                        self.keying = keying;
                     }
                 }
                 match once {
@@ -1741,17 +1787,7 @@ impl<'a> Code<'a> {
                     Some(Owner::Verb(_)) => "a verb's `default`",
                     _ => "an object's handler for a command",
                 };
-                self.diagnostics.push(
-                    Diagnostic::error(format!("{what} cannot change the picture on AGI"))
-                        .with_span(*span)
-                        .with_note(
-                            "the interpreter records every picture change in a buffer of 50 \
-                         entries until the player leaves the room, and stops the game when \
-                         it is full; a command can be typed any number of times in one \
-                         visit",
-                        )
-                        .with_note("this is a limit of the AGI backend, not of the language"),
-                );
+                self.diagnostics.push(command_picture(what, *span));
             }
             Stmt::Picture { picture, .. } => {
                 let number = self.pictures[*picture].expect("an assigned picture is used");
@@ -2575,6 +2611,18 @@ pub fn draw_placed(placed: &Placed) -> [Instr; 3] {
         Instr::Draw(placed.number),
         Instr::GetPosn(placed.number, placed.x, placed.y),
     ]
+}
+
+/// An error for a picture change at `span` in `what`, which a command runs.
+pub fn command_picture(what: &str, span: Span) -> Diagnostic {
+    Diagnostic::error(format!("{what} cannot change the picture on AGI"))
+        .with_span(span)
+        .with_note(
+            "the interpreter records every picture change in a buffer of 50 entries until the \
+             player leaves the room, and stops the game when it is full; a command can be typed \
+             any number of times in one visit",
+        )
+        .with_note("this is a limit of the AGI backend, not of the language")
 }
 
 /// A coordinate given to `show`, which folding has made a literal, and

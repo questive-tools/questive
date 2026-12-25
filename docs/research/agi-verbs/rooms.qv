@@ -1,0 +1,172 @@
+// Which of a room, the areas it is in, and an object responds, for check.py,
+// with objects that are drawn, and shortcuts that move them in the same cycle
+// as Enter.
+
+object ego {
+    location = beach;
+    view = keeper_view;
+    x = 80;
+    y = 140;
+}
+
+picture beach_picture {
+    file = "../../examples/lighthouse-keeper/art/beach.agp";
+}
+
+view keeper_view {
+    directory = "../../examples/lighthouse-keeper/art/keeper/";
+}
+
+view shell_view {
+    file = "../../tutorial/09-a-light-to-carry/art/shell.agv";
+}
+
+view crab_view {
+    file = "../../tutorial/09-a-light-to-carry/art/crab.agv";
+}
+
+object shell {
+    name = "a shell";
+    words = "shell";
+    location = beach;
+    view = shell_view;
+    x = 50;
+    y = 150;
+}
+
+object crab {
+    name = "a crab";
+    words = "crab";
+    location = beach;
+    view = crab_view;
+    x = 110;
+    y = 155;
+}
+
+object ring {
+    name = "a ring";
+    words = "ring";
+    location = ego;
+
+    on examine {
+        print("Gold.");
+    }
+
+    on drop {
+        print("Stuck.");
+    }
+}
+
+object rock {
+    words = "rock";
+    location = beach;
+
+    on hit(ring) {
+        print("Clink.");
+    }
+}
+
+verb look {
+    grammar = "look";
+
+    default {
+        print("Nothing.");
+    }
+}
+
+verb examine {
+    grammar = "examine <object>";
+
+    default {
+        print("Plain.");
+    }
+}
+
+verb hit {
+    grammar = "hit <object> with <held>";
+
+    default {
+        var $d = 3;
+        print("Thud $d.");
+    }
+}
+
+verb leave {
+    grammar = "leave";
+
+    default {
+        print("How?");
+    }
+}
+
+area island {
+    var $looks = 0;
+
+    on look {
+        $looks += 1;
+        print("Island $looks.");
+    }
+
+    // Never runs, as qvc warns: the beach has its own, and so do the caves,
+    // which must come first in the cave.
+    on examine {
+        print("Island.");
+    }
+
+    on take {
+        print("Yours.");
+        default();
+    }
+
+    area caves {
+        on examine {
+            print("Caves.");
+        }
+
+        room cave {
+            picture = beach_picture;
+
+            on enter {
+                print("The cave.");
+            }
+
+            on look {
+                print("Dark.");
+            }
+        }
+    }
+
+    room beach {
+        let $forty = 40;
+        picture = beach_picture;
+
+        on key(F1) {
+            crab.remove();
+        }
+
+        on key(F2) {
+            ring.move_to(cave);
+        }
+
+        on examine {
+            print("Beach.");
+            default();
+        }
+
+        on hit {
+            var $x = $forty + 2;
+            default();
+            print("Hit $x.");
+            default();
+        }
+
+        on drop {
+            default();
+            print("Sand.");
+        }
+
+        on leave {
+            ego.move_to(cave);
+        }
+    }
+}

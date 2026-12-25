@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Types at commands.qv, responses.qv and the keeper's chest example, off screen
-on ScummVM and on a stock interpreter.
+"""Types at commands.qv, responses.qv, rooms.qv and the keeper's chest example,
+off screen on ScummVM and on a stock interpreter.
 
     python3 check.py INTERPRETERDIR [SCRIPT...]
 
 Compiles the games with target/debug/qvc, plays each script on both
 interpreters at once, and writes sheets of screenshots to target/commands,
-target/responses and target/chest: SCRIPT-scummvm.png and SCRIPT-dosbox.png. INTERPRETERDIR and the
-programs needed are as for ../agi-scripted-motion/run.py.
+target/responses, target/rooms and target/chest: SCRIPT-scummvm.png and
+SCRIPT-dosbox.png. INTERPRETERDIR and the programs needed are as for
+../agi-scripted-motion/run.py.
+
+Run it with nothing else going on: on a busy machine, a shortcut and Enter that
+are pressed together may be read in different cycles, and get other responses.
 """
 import os
 import subprocess
@@ -56,16 +60,33 @@ RESPONSES = {
     "hold": typed("ask") + " p u s h space r o c k Return "
             + typed("ask", "poke rock", "ask") + " 7 " + typed("ask"),
 }
+ROOMS = {
+    "rooms": typed("examine ring") + " " + typed("examine rock") + " shot Return .4 "
+             + typed("look", "look", "hit rock with ring") + " "
+             # The default runs once, and the bindings of both are kept.
+             + typed("hit crab with ring") + " shot Return .4 "
+             + typed("examine crab", key="F1") + " " + typed("hit rock with ring", key="F2") + " "
+             # The cave's area, and no command run twice.
+             + typed("take shell") + " shot Return .4 " + typed("leave") + " shot "
+             + typed("look", "examine ring", "examine shell", "examine rock", "leave"),
+    # What was named is taken and dropped, and drawn at ego's feet.
+    "carry": typed("take rock", "drop shell", "take shell") + " shot Return .4 shot "
+             + typed("take shell", "take crab") + " shot Return .4 shot "
+             + typed("drop shell") + " shot Return .4 shot " + typed("drop ring") + " "
+             + typed("drop crab") + " shot Return .4 shot",
+}
 CHEST = {
     "chest": ".5 shot Return .4 " + typed(
         "look", "look at chest", "take chest", "examine light", "light light",
         "light lantern", "unlock chest with key", "unlock chest with lantern", "take key",
-        "open box with key", "open box with key", "look at chest", "light key")
-        + " " + typed("examine lantern") + " shot Return",
+        "open box with key", "open box with key", "look at chest", "light key",
+        "look", "drop key")
+        + " shot Return .4 " + typed("examine lantern") + " shot Return",
 }
 GAMES = {
     "commands": (COMMANDS, HERE + "/commands.qv"),
     "responses": (RESPONSES, HERE + "/responses.qv"),
+    "rooms": (ROOMS, HERE + "/rooms.qv"),
     "chest": (CHEST, HERE + "/../../examples/the-keepers-chest/chest.qv"),
 }
 

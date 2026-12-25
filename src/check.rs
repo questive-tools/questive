@@ -22,9 +22,9 @@ use crate::ast::{
 };
 use crate::diagnostic::Diagnostic;
 use crate::game::{
-    self, Area, Branch, Coordinate, Direction, EgoQuery, Exit, Frames, Game, Key, KeyHandler,
-    Location, Managed, Object, Palette, Position, Resource, Room, Segment, Stmt, Text, Type, Verb,
-    VerbHandler, Word,
+    self, Area, Branch, Command, CommandHandler, Coordinate, Direction, EgoQuery, Exit, Frames,
+    Game, Handled, Key, KeyHandler, Location, Managed, Object, Palette, Position, Resource, Room,
+    Segment, Stmt, Text, Type, Verb, VerbHandler, Word,
 };
 use crate::source::Span;
 use scope::Scope;
@@ -126,7 +126,7 @@ struct World<'a> {
     /// Whether the statements are in a room's `on draw`, which prepares
     /// the room before it is shown, and so cannot print or show anything.
     drawing: bool,
-    /// Whether the statements are in an object's handler for a command,
+    /// Whether the statements are in a handler for a command,
     /// where `default()` runs the command's default action.
     commanding: bool,
     /// The event of the handler the statements are in, such as `"enter"`,
@@ -139,7 +139,7 @@ struct World<'a> {
 
 /// [`World::event`] in a verb's `default` block.
 const VERB_DEFAULT: &str = "default";
-/// [`World::event`] in an object's handler for a verb.
+/// [`World::event`] in a handler for a verb.
 const VERB_HANDLER: &str = "verb";
 
 /// Reads resource files and lists directories of frames, given the span of
@@ -752,6 +752,38 @@ impl KeyHandlers {
     }
 }
 
+/// A room's or an area's handlers for commands, in the order each command is
+/// first handled.
+#[derive(Default)]
+struct CommandHandlers(Vec<(Handled, Span, Handlers)>);
+
+impl CommandHandlers {
+    /// Adds a fragment's handler for `command`, at `span`, with its checked
+    /// `body`.
+    fn add(&mut self, command: Handled, span: Span, mut body: Vec<Stmt>, verbs: &[Verb]) {
+        if let Handled::Verb(verb) = command {
+            end_after_default(&mut body, &verbs[verb].default);
+        }
+        let at = self.0.iter().position(|&(handled, ..)| handled == command);
+        let at = at.unwrap_or_else(|| {
+            self.0.push((command, span, Handlers::default()));
+            self.0.len() - 1
+        });
+        self.0[at].2.0.push(body);
+    }
+
+    fn into_handlers(self) -> Vec<CommandHandler> {
+        self.0
+            .into_iter()
+            .map(|(command, span, handlers)| CommandHandler {
+                command,
+                span,
+                body: handlers.into_stmts(),
+            })
+            .collect()
+    }
+}
+
 const START_NOTE: &str = "the game starts in the room named by `ego`'s `location` property";
 
 /// Checks a parsed program, reading resource files with `read`. The game is
@@ -937,6 +969,27 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
         }
     };
 
+    // Verbs are top-level declarations, so their `default` blocks see the
+    // global bindings declared before them. They come before every
+    // handler that can run them.
+    let verbs: Vec<Verb> = verb_decls
+        .into_iter()
+        .map(|verb| {
+            scope.enter_object();
+            let world = World {
+                event: VERB_DEFAULT,
+                ..world
+            };
+            Verb {
+                name: verb.name.to_string(),
+                span: verb.span,
+                sentences: verb.sentences,
+                default: handler_body(&verb.default.body, &mut scope, &world, &mut diagnostics),
+                locals: scope.locals(),
+            }
+        })
+        .collect();
+
     // Areas are checked before rooms, and each area before the areas
     // nested in it, which can use its bindings.
     let areas: Vec<Area> = tree
@@ -962,12 +1015,14 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
             let mut on_end: [Vec<Vec<Stmt>>; 2] = Default::default();
             let mut on_object_walk_end = Vec::new();
             let mut on_touch = Vec::new();
+            let mut on_command = CommandHandlers::default();
             let owner = format!("area `{}`", decl.name.name);
             for fragment in &area.fragments {
                 let mut handlers: [Option<Span>; 2] = Default::default();
                 let mut keys = HashMap::new();
                 let mut ends_seen = HashMap::new();
                 let mut touches_seen = HashMap::new();
+                let mut commands_seen = HashMap::new();
                 for handler in &fragment.handlers {
                     let handler_span = handler.on.to(handler.event.span);
                     let event = handler.event.name.as_str();
@@ -1027,6 +1082,31 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                         }
                         continue;
                     }
+                    if declared.responds(event) {
+                        let command = verbs::room_handler(
+                            handler,
+                            &owner,
+                            &declared,
+                            &mut commands_seen,
+                            &mut diagnostics,
+                        );
+                        if let Some(command) = command {
+                            let world = World {
+                                commanding: true,
+                                event: match command {
+                                    Some(Handled::BuiltIn(Command::Take)) => "take",
+                                    Some(Handled::BuiltIn(_)) => "drop",
+                                    _ => VERB_HANDLER,
+                                },
+                                ..world
+                            };
+                            let body = handler_body(&handler.body, &mut scope, &world, &mut diagnostics);
+                            if let Some(command) = command {
+                                on_command.add(command, handler_span, body, &verbs);
+                            }
+                        }
+                        continue;
+                    }
                     no_args(handler, &mut diagnostics);
                     let slot = match event {
                         "enter" => 0,
@@ -1041,17 +1121,13 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                             );
                             continue;
                         }
-                        _ if declared.responds(event) => {
-                            diagnostics.push(verbs::not_in_rooms(handler));
-                            continue;
-                        }
                         _ => {
                             diagnostics.push(
                                 Diagnostic::error(format!("unknown event or verb `{event}`"))
                                     .with_span(handler.event.span)
                                     .with_note(
                                         "areas have `on enter`, `on exit`, `on key`, `on walk_end`, \
-                                         `on play_end` and `on touch` handlers",
+                                         `on play_end` and `on touch` handlers, and one for each command",
                                     ),
                             );
                             continue;
@@ -1091,6 +1167,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                 on_play_end,
                 on_object_walk_end,
                 on_touch,
+                on_command: on_command.into_handlers(),
                 locals: scope.locals(),
             }
         })
@@ -1173,12 +1250,14 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
             let mut on_end: [Vec<Vec<Stmt>>; 2] = Default::default();
             let mut on_object_walk_end = Vec::new();
             let mut on_touch = Vec::new();
+            let mut on_command = CommandHandlers::default();
             let owner = format!("room `{}`", room.name.name);
             for fragment in &merged.fragments {
                 let mut handlers: [Option<Span>; 2] = Default::default();
                 let mut keys = HashMap::new();
                 let mut ends_seen = HashMap::new();
                 let mut touches_seen = HashMap::new();
+                let mut commands_seen = HashMap::new();
                 for handler in &fragment.handlers {
                     let handler_span = handler.on.to(handler.event.span);
                     let event = handler.event.name.as_str();
@@ -1238,21 +1317,42 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                         }
                         continue;
                     }
+                    if declared.responds(event) {
+                        let command = verbs::room_handler(
+                            handler,
+                            &owner,
+                            &declared,
+                            &mut commands_seen,
+                            &mut diagnostics,
+                        );
+                        if let Some(command) = command {
+                            let world = World {
+                                commanding: true,
+                                event: match command {
+                                    Some(Handled::BuiltIn(Command::Take)) => "take",
+                                    Some(Handled::BuiltIn(_)) => "drop",
+                                    _ => VERB_HANDLER,
+                                },
+                                ..world
+                            };
+                            let body = handler_body(&handler.body, &mut scope, &world, &mut diagnostics);
+                            if let Some(command) = command {
+                                on_command.add(command, handler_span, body, &verbs);
+                            }
+                        }
+                        continue;
+                    }
                     no_args(handler, &mut diagnostics);
                     let slot = match event {
                         "enter" => 0,
                         "draw" => 1,
-                        _ if declared.responds(event) => {
-                            diagnostics.push(verbs::not_in_rooms(handler));
-                            continue;
-                        }
                         _ => {
                             diagnostics.push(
                                 Diagnostic::error(format!("unknown event or verb `{event}`"))
                                     .with_span(handler.event.span)
                                     .with_note(
                                         "rooms have `on enter`, `on draw`, `on key`, `on walk_end`, \
-                                         `on play_end` and `on touch` handlers",
+                                         `on play_end` and `on touch` handlers, and one for each command",
                                     ),
                             );
                             continue;
@@ -1298,27 +1398,8 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                 on_play_end,
                 on_object_walk_end,
                 on_touch,
+                on_command: on_command.into_handlers(),
                 locals,
-            }
-        })
-        .collect();
-    // Verbs are top-level declarations, so their `default` blocks see the
-    // global bindings declared before them. They come before the objects'
-    // handlers, which can run them.
-    let verbs: Vec<Verb> = verb_decls
-        .into_iter()
-        .map(|verb| {
-            scope.enter_object();
-            let world = World {
-                event: VERB_DEFAULT,
-                ..world
-            };
-            Verb {
-                name: verb.name.to_string(),
-                span: verb.span,
-                sentences: verb.sentences,
-                default: handler_body(&verb.default.body, &mut scope, &world, &mut diagnostics),
-                locals: scope.locals(),
             }
         })
         .collect();
@@ -1544,24 +1625,23 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
         .iter()
         .position(|room| room.name == start)
         .expect("start room is declared");
-    (
-        Some(Game {
-            rooms,
-            areas,
-            pictures: pictures.list,
-            views: views.list,
-            start_room,
-            ego_view: ego.view,
-            ego_view_span: ego.view_span,
-            ego_views,
-            ego_position: ego.position,
-            globals,
-            objects,
-            managed,
-            verbs,
-        }),
-        diagnostics,
-    )
+    let game = Game {
+        rooms,
+        areas,
+        pictures: pictures.list,
+        views: views.list,
+        start_room,
+        ego_view: ego.view,
+        ego_view_span: ego.view_span,
+        ego_views,
+        ego_position: ego.position,
+        globals,
+        objects,
+        managed,
+        verbs,
+    };
+    diagnostics.extend(verbs::unreachable(&game));
+    (Some(game), diagnostics)
 }
 
 /// Collects named declarations, wherever they are, reporting names declared
@@ -2844,14 +2924,11 @@ fn call_statement(
         }
         "default" => {
             diagnostics.push(
-                Diagnostic::error(
-                    "`default` can only be used in an object's handler for a command",
-                )
-                .with_span(call.callee.span)
-                .with_note(
-                    "`default()` runs the default action of the command an object's \
-                         handler is for",
-                ),
+                Diagnostic::error("`default` can only be used in a handler for a command")
+                    .with_span(call.callee.span)
+                    .with_note(
+                        "`default()` runs the default action of the command the handler is for",
+                    ),
             );
             return None;
         }
@@ -5847,7 +5924,7 @@ mod tests {
                 "unknown event or verb `leave`",
                 "leave",
                 &[
-                    "areas have `on enter`, `on exit`, `on key`, `on walk_end`, `on play_end` and `on touch` handlers"
+                    "areas have `on enter`, `on exit`, `on key`, `on walk_end`, `on play_end` and `on touch` handlers, and one for each command"
                 ]
             )]
         );
@@ -6291,9 +6368,9 @@ mod tests {
             .collect();
         let expected = [
             (
-                "`default` can only be used in an object's handler for a command",
+                "`default` can only be used in a handler for a command",
                 "default",
-                "`default()` runs the default action of the command an object's handler is for",
+                "`default()` runs the default action of the command the handler is for",
             ),
             (
                 "`ego` cannot have an `on take` handler",
@@ -8681,7 +8758,7 @@ mod tests {
                 "unknown event or verb `look`",
                 "look",
                 &[
-                    "rooms have `on enter`, `on draw`, `on key`, `on walk_end`, `on play_end` and `on touch` handlers"
+                    "rooms have `on enter`, `on draw`, `on key`, `on walk_end`, `on play_end` and `on touch` handlers, and one for each command"
                 ]
             )]
         );
@@ -8691,7 +8768,7 @@ mod tests {
                 "unknown event or verb `look`",
                 "look",
                 &[
-                    "areas have `on enter`, `on exit`, `on key`, `on walk_end`, `on play_end` and `on touch` handlers"
+                    "areas have `on enter`, `on exit`, `on key`, `on walk_end`, `on play_end` and `on touch` handlers, and one for each command"
                 ]
             )]
         );
@@ -8958,12 +9035,25 @@ mod tests {
                 "`inventory` is built in, and cannot be handled",
             ),
             (
-                "area a { on examine {} }",
-                "`on examine` is not supported in rooms and areas yet",
+                "area a { on examine {} on examine {} }",
+                "area `a` has more than one `on examine` handler",
             ),
             (
-                "room hello { on take {} }",
-                "`on take` is not supported in rooms and areas yet",
+                "room hello { on take {} on take {} on drop {} }",
+                "room `hello` has more than one `on take` handler",
+            ),
+            (
+                "room hello { on unlock(key) {} }",
+                "`on unlock` takes no argument in a room or an area",
+            ),
+            (
+                "area a { on take(key) {} on inventory {} }",
+                "`on take` takes no argument in a room or an area|\
+                 `inventory` is built in, and cannot be handled",
+            ),
+            (
+                "verb bad { grammar = \"bad\"; } room hello { on bad { print(1); } }",
+                "verb `bad` has no `default` block|`print` requires a string literal",
             ),
             ("room hello { on open {} }", "unknown event or verb `open`"),
             (
@@ -9035,5 +9125,178 @@ mod tests {
         assert_eq!(end(0, 0), Some(Stmt::EndHandler { stops: true }));
         assert_eq!(end(0, 1), None);
         assert_eq!(end(1, 0), Some(Stmt::EndHandler { stops: true }));
+    }
+
+    #[test]
+    fn rooms_and_areas_respond_to_commands() {
+        use game::{Command, Handled};
+        let game = check_text(
+            "object ego { location = r; }\n\
+             area a { var $a = 1; on look { $a += 1; default(); } on take { default(); }\n\
+                 room r { var $r = 1; on wave { $r += 1; } on drop {} on look {} } room s {} }\n\
+             verb look { grammar = \"look\"; default {} }\n\
+             area a { room r { on look { $r += $a; } } }\n\
+             verb wave { grammar = \"wave <held>\"; default {} }\n\
+             object hat { name = \"hat\"; words = \"hat\"; location = r; }",
+        )
+        .unwrap();
+        let handled = |handlers: &[CommandHandler]| {
+            let command = |handler: &CommandHandler| handler.command;
+            handlers.iter().map(command).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            handled(&game.areas[0].on_command),
+            [Handled::Verb(0), Handled::BuiltIn(Command::Take)]
+        );
+        // Both fragments' `on look` are one, where the first is.
+        assert_eq!(
+            handled(&game.rooms[0].on_command),
+            [
+                Handled::Verb(1),
+                Handled::BuiltIn(Command::Drop),
+                Handled::Verb(0)
+            ]
+        );
+        assert_eq!(game.rooms[0].on_command[2].body.len(), 2);
+        assert_eq!(game.rooms[0].repeated().count(), 3);
+    }
+
+    #[test]
+    fn room_and_area_handlers_that_never_run() {
+        const OWN: &str = "every object it could be for has a handler of its own";
+        const NONE: &str = "the game has no object this command could be for";
+        const NESTED: &str = "every room in the area has a more specific `on examine`, its own or \
+                              that of an area nested in this one";
+        let verbs = "object ego { location = r; }\n\
+            verb look { grammar = \"look\"; default {} }\n\
+            verb examine { grammar = \"examine <object>\"; default {} }\n\
+            verb wave { grammar = \"wave <held>\"; default {} }\n\
+            verb open { grammar = \"open <object> with <held>\"; default {} }\n";
+        // A portable object, one that is not, and one that cannot be named.
+        let hat = |handlers: &str| {
+            format!("object hat {{ name = \"hat\"; words = \"hat\"; location = r; {handlers} }}\n")
+        };
+        let box_ = |handlers: &str| {
+            format!("object box {{ words = \"box\"; location = r; {handlers} }}\n")
+        };
+        let mist = "object mist { location = r; }\n";
+        let examine = "on examine {}";
+        for (text, expected) in [
+            // Each object that can be named has its own.
+            (
+                [
+                    &hat(examine),
+                    &box_(examine),
+                    mist,
+                    "room r { on examine {} }",
+                ]
+                .concat(),
+                vec![("`on examine` in room `r` never runs", OWN)],
+            ),
+            (
+                [&hat(examine), &box_(""), mist, "room r { on examine {} }"].concat(),
+                vec![],
+            ),
+            // An object that cannot be carried is none for `<held>`, and
+            // neither is it one for `take` and `drop`.
+            (
+                [
+                    &hat("on wave {} on take {} on drop {}"),
+                    &box_(""),
+                    "room r { on wave {} on take {} on drop {} }",
+                ]
+                .concat(),
+                vec![
+                    ("`on wave` in room `r` never runs", OWN),
+                    ("`on take` in room `r` never runs", OWN),
+                    ("`on drop` in room `r` never runs", OWN),
+                ],
+            ),
+            (
+                [
+                    &hat("on take {}"),
+                    &box_(""),
+                    "room r { on wave {} on drop {} }",
+                ]
+                .concat(),
+                vec![],
+            ),
+            (
+                [
+                    &box_(""),
+                    "room r { on wave {} on take {} on examine {} on look {} }",
+                ]
+                .concat(),
+                vec![
+                    ("`on wave` in room `r` never runs", NONE),
+                    ("`on take` in room `r` never runs", NONE),
+                ],
+            ),
+            (
+                [mist, "room r { on examine {} on look {} }"].concat(),
+                vec![("`on examine` in room `r` never runs", NONE)],
+            ),
+            // For second objects: `hat` is the only one there can be, until
+            // there is another.
+            (
+                [
+                    &hat("on open(hat) {}"),
+                    &box_("on open(hat) {}"),
+                    "room r { on open {} }",
+                ]
+                .concat(),
+                vec![("`on open` in room `r` never runs", OWN)],
+            ),
+            (
+                [
+                    &hat("on open(hat) {}"),
+                    &box_("on open(hat) {}"),
+                    "object pin { name = \"pin\"; words = \"pin\"; location = r; on open {} }\n",
+                    "room r { on open {} }",
+                ]
+                .concat(),
+                vec![],
+            ),
+            // An area whose rooms all have a more specific one, of their own
+            // or of a nested area.
+            (
+                [
+                    &hat(""),
+                    "area a { on examine {} on look {} room r { on examine {} }\n",
+                    "area b { on examine {} room s {} } }",
+                ]
+                .concat(),
+                vec![("`on examine` in area `a` never runs", NESTED)],
+            ),
+            (
+                [
+                    &hat(""),
+                    "area a { on examine {} room r { on examine {} }\n",
+                    "area b { on examine {} room s {} } room t {} }",
+                ]
+                .concat(),
+                vec![],
+            ),
+            (
+                [
+                    &hat(""),
+                    "area a { on look {} room r { on look {} } } area b { on look {} }",
+                ]
+                .concat(),
+                vec![(
+                    "`on look` in area `a` never runs",
+                    "every room in the area has a more specific `on look`, its own or that of an \
+                     area nested in this one",
+                )],
+            ),
+        ] {
+            let (game, warnings) = check_files(&format!("{verbs}{text}"), &[]);
+            assert!(game.is_some(), "{text}: {warnings:?}");
+            let found: Vec<_> = warnings
+                .iter()
+                .map(|w| (w.message.as_str(), w.notes[0].message.as_str()))
+                .collect();
+            assert_eq!(found, expected, "{text}");
+        }
     }
 }

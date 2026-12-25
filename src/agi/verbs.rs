@@ -30,14 +30,18 @@
 //! Group 1 matches any word, so `vAT2` is tested first, which keeps
 //! `said(LOOK, 1)` from marking `look around` matched.
 //!
+//! If a room or an area has a handler for a command, a flag also keeps whether
+//! the first object has something of its own to say, so that no room has to
+//! find out.
+//!
 //! Where the objects are is tested when the command runs, after the room's
-//! logic. `new.room` starts logic 0 again without a line, which discards the
+//! logic, or at its end if the room or an area responds. `new.room` starts logic 0 again without a line, which discards the
 //! command.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostic::Diagnostic;
-use crate::game::{Command, Game, MAX_PLACES, Part, Sentence, Word};
+use crate::game::{Command, Game, Handled, MAX_PLACES, Own, Part, Sentence, Word};
 
 use super::logic::{Cond, Instr};
 use super::lower::{INPUT_FLAG, ROOM_VAR, SAID_FLAG, UNKNOWN_WORD_VAR, Vocabulary};
@@ -76,7 +80,21 @@ pub fn number(verb: usize) -> u8 {
     u8::try_from(FIRST_VERB + verb).expect("the number of verbs is checked")
 }
 
-/// The variables that keep what was typed, in a game that declares verbs.
+/// The number in `vVERB` of a command that handlers can respond to.
+pub fn handled_number(command: Handled) -> u8 {
+    match command {
+        Handled::BuiltIn(command) => command_number(command),
+        Handled::Verb(verb) => number(verb),
+    }
+}
+
+/// Whether logic 0 finds what was typed before it calls the room's logic: the
+/// game declares verbs, or a room or an area has a handler for a command.
+pub fn finds_first(game: &Game) -> bool {
+    !game.verbs.is_empty() || game.rooms_respond()
+}
+
+/// The variables that keep what was typed, in a game that [`finds_first`].
 #[derive(Clone, Debug)]
 pub struct Typed {
     /// The command: [`UNKNOWN_WORD`], [`NOT_UNDERSTOOD`],
@@ -88,12 +106,15 @@ pub struct Typed {
     /// object, by the word's position, counting from 1. They are only needed
     /// while matching.
     at: BTreeMap<usize, u8>,
+    /// The flag that records that the first object has something of its own to
+    /// say (see [`Game::own`]), if a room or an area has a handler for a command.
+    pub own: Option<u8>,
 }
 
 impl Typed {
     /// Takes the variables `game` needs, whose verbs [`check_limits`] has
     /// checked: at most 12.
-    pub fn new(game: &Game, mut take: impl FnMut() -> u8) -> Self {
+    pub fn new(game: &Game, mut take: impl FnMut() -> u8, own: Option<u8>) -> Self {
         let mut positions = BTreeSet::new();
         if names_objects(game) {
             // The object of `take` and `drop`.
@@ -106,6 +127,7 @@ impl Typed {
             verb: take(),
             objects: [take(), take()],
             at: positions.into_iter().map(|at| (at, take())).collect(),
+            own,
         }
     }
 
@@ -157,6 +179,7 @@ impl Typed {
             }
         }
         let unknown = Cond::GreaterN(UNKNOWN_WORD_VAR, 0);
+        find.extend(self.find_own(game));
         let typed = vec![
             Instr::AssignN(self.verb, NOT_UNDERSTOOD),
             Instr::If(
@@ -169,6 +192,70 @@ impl Typed {
             Instr::AssignN(self.verb, 0),
             Instr::If(Cond::IsSet(INPUT_FLAG), typed),
         ]
+    }
+
+    /// Records whether the first object has something of its own to say, for
+    /// the commands rooms and areas have handlers for.
+    fn find_own(&self, game: &Game) -> Vec<Instr> {
+        let Some(flag) = self.own else {
+            return Vec::new();
+        };
+        let areas = game.areas.iter().map(|area| &area.on_command);
+        let rooms = game.rooms.iter().map(|room| &room.on_command);
+        let handled: BTreeMap<u8, Handled> = areas
+            .chain(rooms)
+            .flatten()
+            .map(|handler| (handled_number(handler.command), handler.command))
+            .filter(|&(_, command)| !game.command_places(command).is_empty())
+            .collect();
+        let mut find = vec![Instr::Reset(flag)];
+        for (number, command) in handled {
+            let mut found = Vec::new();
+            for (index, object) in game.managed.iter().enumerate() {
+                if object.words.is_empty() {
+                    continue;
+                }
+                let first = Cond::EqualN(self.objects[0], super::code::item(index));
+                match game.own(command, index) {
+                    Own::Always => found.push(Instr::If(first, vec![Instr::Set(flag)])),
+                    Own::Seconds(seconds) => found.extend(seconds.into_iter().map(|second| {
+                        let second = Cond::EqualN(self.objects[1], super::code::item(second));
+                        let both = Cond::All(vec![first.clone(), second]);
+                        Instr::If(both, vec![Instr::Set(flag)])
+                    })),
+                }
+            }
+            if !found.is_empty() {
+                find.push(Instr::If(Cond::EqualN(self.verb, number), found));
+            }
+        }
+        find
+    }
+
+    /// Runs `then`, in a room's logic, if `command` was typed, its first
+    /// object has nothing of its own to say, and its objects are where it
+    /// needs them. Otherwise it leaves the command to logic 0, which says what
+    /// is wrong.
+    pub fn in_room(&self, game: &Game, command: Handled, then: Vec<Instr>) -> Instr {
+        let typed = Cond::EqualN(self.verb, handled_number(command));
+        let places = game.command_places(command);
+        if places.is_empty() {
+            return Instr::If(typed, then);
+        }
+        let own = self.own.expect("a room has a handler");
+        let then = if command == Handled::BuiltIn(Command::Take) {
+            // An object that is carried cannot be taken again.
+            match self.at.values().next() {
+                Some(&room) => vec![
+                    Instr::GetRoomV(self.objects[0], room),
+                    Instr::If(Cond::EqualV(room, ROOM_VAR), then),
+                ],
+                None => then,
+            }
+        } else {
+            self.check_objects(&places, None, then)
+        };
+        Instr::If(Cond::All(vec![typed, not(Cond::IsSet(own))]), then)
     }
 
     /// Keeps command `number`, and its objects, if the line is `said` and an
@@ -194,13 +281,12 @@ impl Typed {
 
     /// Runs `then` if each object the sentence names is where a sentence
     /// with `places` needs it, and otherwise prints the response for the
-    /// first that is not: message `not_here`, or `not_carrying`. Every
-    /// `<object>` is tested before any `<held>`.
+    /// first that is not, if `responses` gives them: message `not_here`, or
+    /// `not_carrying`. Every `<object>` is tested before any `<held>`.
     pub fn check_objects(
         &self,
         places: &[&Part],
-        not_here: u8,
-        not_carrying: u8,
+        responses: Option<(u8, u8)>,
         then: Vec<Instr>,
     ) -> Vec<Instr> {
         // Nothing is being matched any more. Without a variable, no object
@@ -217,16 +303,24 @@ impl Typed {
         checks.into_iter().rev().fold(then, |then, (held, object)| {
             let mut code = vec![Instr::GetRoomV(object, room)];
             let (there, response) = if held {
-                (Cond::EqualN(room, CARRIED), not_carrying)
+                (
+                    Cond::EqualN(room, CARRIED),
+                    responses.map(|(_, not_carrying)| not_carrying),
+                )
             } else {
                 // A carried object is as good as one in the room.
                 code.push(Instr::If(
                     Cond::EqualN(room, CARRIED),
                     vec![Instr::AssignV(room, ROOM_VAR)],
                 ));
-                (Cond::EqualV(room, ROOM_VAR), not_here)
+                (
+                    Cond::EqualV(room, ROOM_VAR),
+                    responses.map(|(not_here, _)| not_here),
+                )
             };
-            code.push(Instr::If(not(there.clone()), vec![Instr::Print(response)]));
+            if let Some(response) = response {
+                code.push(Instr::If(not(there.clone()), vec![Instr::Print(response)]));
+            }
             // What runs then may use the variable, so this comes last.
             code.push(Instr::If(there, then));
             code

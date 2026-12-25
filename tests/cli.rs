@@ -1507,6 +1507,46 @@ error: `inventory` is built in, and cannot be handled
 }
 
 #[test]
+fn warnings_about_handlers_that_never_run_are_source_located() {
+    let text = "object ego { location = r; }\n\
+                object box { words = \"box\"; location = r; on examine {} }\n\
+                verb examine { grammar = \"examine <object>\"; default {} }\n\
+                verb look { grammar = \"look\"; default {} }\n\
+                area a { on look {}\n\
+                room r { on look {} on examine {} } }\n";
+    let path = source("room-handlers", "game.qv", text.as_bytes());
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(path.parent().unwrap())
+        .args(["-c", "game.qv"])
+        .output()
+        .expect("run qvc");
+    assert!(out.status.success());
+    assert_eq!(
+        stderr(&out),
+        "\
+warning: `on look` in area `a` never runs
+ --> game.qv:5:10
+  |
+5 | area a { on look {}
+  |          ^^^^^^^
+  = note: every room in the area has a more specific `on look`, its own or that of an area nested in this one
+note: such as this one
+ --> game.qv:6:10
+  |
+6 | room r { on look {} on examine {} } }
+  |          ^^^^^^^
+
+warning: `on examine` in room `r` never runs
+ --> game.qv:6:21
+  |
+6 | room r { on look {} on examine {} } }
+  |                     ^^^^^^^^^^
+  = note: every object it could be for has a handler of its own
+"
+    );
+}
+
+#[test]
 fn verb_diagnostics_are_source_located() {
     let text = "object ego { location = r; }\n\
                 object fair { words = \"around\"; location = r; }\n\
