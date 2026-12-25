@@ -150,6 +150,9 @@ pub struct Verb {
     pub locals: Vec<Local>,
 }
 
+/// How many objects a sentence can name.
+pub const MAX_PLACES: usize = 2;
+
 /// One sentence of a verb: a whole line, which starts with a word and names
 /// at most two objects.
 #[derive(Clone, Debug, PartialEq, Eq)]

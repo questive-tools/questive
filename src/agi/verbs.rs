@@ -37,7 +37,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostic::Diagnostic;
-use crate::game::{Command, Game, Part, Sentence};
+use crate::game::{Command, Game, MAX_PLACES, Part, Sentence, Word};
 
 use super::logic::{Cond, Instr};
 use super::lower::{INPUT_FLAG, ROOM_VAR, SAID_FLAG, UNKNOWN_WORD_VAR, Vocabulary};
@@ -264,16 +264,6 @@ pub fn check_limits(game: &Game) -> Vec<Diagnostic> {
                 .with_note(backend),
         );
     }
-    // The object whose shortest word is longest: if it can be named in a
-    // sentence, so can every object.
-    let longest = game
-        .managed
-        .iter()
-        .filter_map(|object| {
-            let words = object.words.iter().map(|word| word.text.as_str());
-            words.min_by_key(|word| word.len())
-        })
-        .max_by_key(|word| word.len());
     for sentence in game.verbs.iter().flat_map(|verb| &verb.sentences) {
         let words = sentence.parts.len();
         if words > MAX_WORDS {
@@ -287,30 +277,114 @@ pub fn check_limits(game: &Game) -> Vec<Diagnostic> {
             );
             continue;
         }
-        let line: Vec<&str> = sentence
-            .parts
-            .iter()
-            .map(|part| match part {
-                Part::Word(word) => word,
-                Part::Object | Part::Held => longest.unwrap_or_default(),
-            })
-            .collect();
-        let line = line.join(" ");
-        if line.len() > MAX_LINE {
-            let mut error = Diagnostic::error(format!("sentence `{sentence}` is too long for AGI"))
-                .with_span(sentence.span)
-                .with_note(format!(
-                    "the input line takes {MAX_LINE} characters on ScummVM, and 40 on \
-                         Sierra's interpreter"
-                ));
-            error = error.with_note(format!("`{line}` has {}", line.len()));
-            if sentence.places().next().is_some() {
-                error = error.with_note(
-                    "a shorter word for that object, among its `words`, would also make it fit",
-                );
-            }
-            diagnostics.push(error);
+        // An object's word has at least one character.
+        let shortest = line(sentence, ["o"; MAX_PLACES]);
+        if shortest.len() > MAX_LINE {
+            diagnostics.push(
+                Diagnostic::error(format!("sentence `{sentence}` is too long for AGI"))
+                    .with_span(sentence.span)
+                    .with_note(format!(
+                        "it has {} characters{}, and {LINE_NOTE}",
+                        shortest.len(),
+                        if sentence.places().next().is_some() {
+                            ", even if an object's word has only one"
+                        } else {
+                            ""
+                        }
+                    )),
+            );
         }
     }
     diagnostics
 }
+
+/// `sentence` as a line, with a word for each object it names.
+fn line(sentence: &Sentence, objects: [&str; MAX_PLACES]) -> String {
+    let mut objects = objects.into_iter();
+    let words: Vec<&str> = sentence
+        .parts
+        .iter()
+        .map(|part| match part {
+            Part::Word(word) => word,
+            Part::Object | Part::Held => objects.next().expect("at most two objects"),
+        })
+        .collect();
+    words.join(" ")
+}
+
+/// Warns about each sentence that the player cannot type for some objects,
+/// even with the shortest of each one's words. The rest can be named in it,
+/// so it is not an error: another object would otherwise break the verb. A
+/// sentence that is too long for any is an error (see [`check_limits`]).
+pub fn warnings(game: &Game) -> Vec<Diagnostic> {
+    // Each object's shortest word, longest first, and whether it can be
+    // carried.
+    let mut shortest: Vec<(&Word, bool)> = game
+        .managed
+        .iter()
+        .filter_map(|object| {
+            let word = object.words.iter().min_by_key(|word| word.text.len())?;
+            Some((word, object.inventory_name.is_some()))
+        })
+        .collect();
+    shortest.sort_by_key(|(word, _)| std::cmp::Reverse(word.text.len()));
+    let mut diagnostics = Vec::new();
+    for sentence in game.verbs.iter().flat_map(|verb| &verb.sentences) {
+        // The longest words that can be in each place: the longest two there,
+        // as one object is not in both.
+        let candidates: Vec<Vec<&Word>> = sentence
+            .places()
+            .map(|place| {
+                let named = shortest
+                    .iter()
+                    .filter(|(_, portable)| *portable || *place == Part::Object);
+                named.map(|&(word, _)| word).take(MAX_PLACES).collect()
+            })
+            .collect();
+        let longest: Option<Vec<&Word>> = match &candidates[..] {
+            [first] => first.first().map(|&word| vec![word]),
+            [first, second] => first
+                .iter()
+                .flat_map(|&a| second.iter().map(move |&b| vec![a, b]))
+                .filter(|pair| pair[0].span != pair[1].span)
+                .max_by_key(|pair| pair[0].text.len() + pair[1].text.len()),
+            _ => None,
+        };
+        let Some(longest) = longest else { continue };
+        let mut words = [""; MAX_PLACES];
+        for (word, longest) in words.iter_mut().zip(&longest) {
+            *word = &longest.text;
+        }
+        let typed = line(sentence, words);
+        let possible = line(sentence, ["o"; MAX_PLACES]).len() <= MAX_LINE;
+        if typed.len() <= MAX_LINE || !possible {
+            continue;
+        }
+        let word = longest
+            .iter()
+            .max_by_key(|word| word.text.len())
+            .expect("a place has a word");
+        diagnostics.push(
+            Diagnostic::warning(format!(
+                "`{sentence}` is too long to type on AGI with some objects"
+            ))
+            .with_span(sentence.span)
+            .with_note(format!(
+                "`{typed}` has {} characters, and {LINE_NOTE}",
+                typed.len()
+            ))
+            .with_note_at(
+                word.span,
+                format!(
+                    "`{}`, the shortest word of its object, has {}; a shorter one would help",
+                    word.text,
+                    word.text.len()
+                ),
+            ),
+        );
+    }
+    diagnostics
+}
+
+/// Why a line cannot be longer than [`MAX_LINE`].
+const LINE_NOTE: &str = "the input line takes 38 on ScummVM, and 40 on Sierra's interpreter";

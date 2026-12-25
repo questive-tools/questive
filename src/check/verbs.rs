@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::ast::{DefaultBlock, Expr, Item, Program, StrPart, VerbDecl};
 use crate::diagnostic::Diagnostic;
-use crate::game::{self, Command, Managed, Part, Sentence};
+use crate::game::{self, Command, MAX_PLACES, Managed, Part, Sentence};
 use crate::source::Span;
 
 use super::{WORD_NOTE, is_word, listed};
@@ -17,9 +17,6 @@ const EVENTS: &[&str] = &[
 
 /// The verbs that are already declared.
 const BUILT_IN: &[&str] = &["take", "drop", "inventory"];
-
-/// How many objects a sentence can name.
-const MAX_PLACES: usize = 2;
 
 /// A verb whose `default` block has not been checked yet.
 pub struct Verb<'a> {

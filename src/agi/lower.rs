@@ -560,7 +560,7 @@ pub fn warnings(game: &Game, views: &[Option<view::Checked>]) -> Vec<Diagnostic>
         .filter(|&&(view, _)| Some(view) != game.ego_view)
         .map(|&(view, span)| (view, Some(span), false));
     let declared = game.ego_view.map(|view| (view, game.ego_view_span, true));
-    let mut diagnostics = Vec::new();
+    let mut diagnostics = verbs::warnings(game);
     // The views whose loop 0, shown as `ego` walks right, has cels of
     // different widths: how each is described, its widths and where `ego`
     // is given it, if it is not `ego`'s own.
@@ -7635,24 +7635,24 @@ mod tests {
                 "sentence `v b c d e f g h j k <object>` has too many words for AGI".into()
             ])
         );
-        // 38 characters, with the shortest of an object's words.
+        // 38 characters, even with the shortest possible word for an object:
+        // whatever words the objects have, those are only warned about.
         let word = "w".repeat(33);
-        let long = "w".repeat(32);
-        assert_eq!(game("\"o\"", &format!("very {word}")), Ok(()));
-        assert_eq!(
-            game(&format!("\"{word}\", \"{long}\""), "unlock <object>"),
-            Err(vec![
-                "sentence `unlock <object>` is too long for AGI".into()
-            ])
-        );
-        assert_eq!(
-            game(&format!("\"{word}\", \"{long}\""), "break <object>"),
-            Ok(())
-        );
-        assert_eq!(
-            game("\"o\"", &format!("every {word}")),
-            Err(vec![format!("sentence `every {word}` is too long for AGI")])
-        );
+        let long = "w".repeat(31);
+        for (sentence, fits) in [
+            (format!("very {word}"), true),
+            (format!("every {word}"), false),
+            (format!("very {long} <object>"), true),
+            (format!("every {long} <object>"), false),
+            ("disassemble <object>".to_string(), true),
+        ] {
+            let expected = if fits {
+                Ok(())
+            } else {
+                Err(vec![format!("sentence `{sentence}` is too long for AGI")])
+            };
+            assert_eq!(game(&format!("\"{word}\""), &sentence), expected);
+        }
         let many = |count: usize| {
             let verbs: String = (0..count)
                 .map(|n| format!("verb v{n} {{ grammar = \"v{n}\"; default {{}} }}\n"))
@@ -7754,6 +7754,69 @@ mod tests {
         );
         let errors = compile(&text, &[]).unwrap_err();
         assert_eq!(errors[0].message, "too many different words for AGI");
+    }
+
+    #[test]
+    fn long_objects_do_not_break_verbs() {
+        let long = "abcdefghijklmnopqrst";
+        // The warnings for an `unlock` and a `look` sentence, in a game with
+        // a chest, a key and `extra`.
+        let warned = |extra: &str| -> Vec<(String, Vec<String>)> {
+            let text = format!(
+                "object ego {{ location = r; }} room r {{}}\n\
+                 object chest {{ words = \"chest\"; location = r; }}\n\
+                 object key {{ name = \"a key\"; words = \"key\"; location = ego; }}\n{extra}\n\
+                 verb unlock {{ grammar = \"unlock <object> with <held>\"; default {{}} }}\n\
+                 verb look {{ grammar = \"look <object>\"; default {{}} }}"
+            );
+            compile(&text, &[]).expect("the game compiles");
+            let file = crate::source::SourceFile::new("t.qv", text.clone());
+            let program = crate::parser::parse_source(file).unwrap();
+            let mut read = |_, _: &str| Err(std::io::Error::other("no files"));
+            let game = crate::check::check(&program, &mut read).0.unwrap();
+            let warnings = warnings(&game, &[]);
+            assert!(warnings.iter().all(|warning| !warning.is_error()));
+            let notes = |warning: &Diagnostic| {
+                warning
+                    .notes
+                    .iter()
+                    .map(|note| note.message.clone())
+                    .collect()
+            };
+            warnings
+                .iter()
+                .map(|w| (w.message.clone(), notes(w)))
+                .collect()
+        };
+        assert_eq!(warned(""), []);
+        // `unlock` ... `with key` leaves 22 characters for the first object.
+        let scenery = |word: &str| format!("object o {{ words = \"{word}\"; location = r; }}");
+        let portable =
+            |words: &str| format!("object o {{ name = \"o\"; words = {words}; location = r; }}");
+        assert_eq!(warned(&scenery(long)), []);
+        assert_eq!(warned(&portable("\"abcdefghijklmnopqrst\"")), []);
+        let found = warned(&scenery("abcdefghijklmnopqrstuvw"));
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].0,
+            "`unlock <object> with <held>` is too long to type on AGI with some objects"
+        );
+        assert_eq!(
+            found[0].1[0],
+            "`unlock abcdefghijklmnopqrstuvw with key` has 39 characters, and the input line \
+             takes 38 on ScummVM, and 40 on Sierra's interpreter"
+        );
+        // The longest two objects, and a shorter word for one of them.
+        let two = |words: &str| {
+            format!(
+                "{}\n{}",
+                scenery("abcdefghijklmno"),
+                portable(words).replace("object o", "object p")
+            )
+        };
+        assert_eq!(warned(&two("\"qrstuvwxyz\"")).len(), 0);
+        assert_eq!(warned(&two("\"pqrstuvwxyz\"")).len(), 1);
+        assert_eq!(warned(&two("\"pqrstuvwxyz\", \"pq\"")).len(), 0);
     }
 
     #[test]
