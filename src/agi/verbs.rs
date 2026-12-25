@@ -41,7 +41,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diagnostic::Diagnostic;
-use crate::game::{Command, Game, Handled, MAX_PLACES, Part, Sentence, Word};
+use crate::game::{Command, Game, Handled, MAX_PLACES, Own, Part, Sentence, Word};
 
 use super::logic::{Cond, Instr};
 use super::lower::{INPUT_FLAG, ROOM_VAR, SAID_FLAG, UNKNOWN_WORD_VAR, Vocabulary};
@@ -94,49 +94,6 @@ pub fn finds_first(game: &Game) -> bool {
     !game.verbs.is_empty() || game.rooms_respond()
 }
 
-/// The objects command `command` names, in order: every sentence of a verb
-/// names the same.
-pub fn command_places(game: &Game, command: Handled) -> Vec<&Part> {
-    match command {
-        Handled::BuiltIn(Command::Take) => vec![&Part::Object],
-        Handled::BuiltIn(Command::Drop) => vec![&Part::Held],
-        Handled::BuiltIn(Command::Inventory) => Vec::new(),
-        Handled::Verb(verb) => game.verbs[verb].sentences[0].places().collect(),
-    }
-}
-
-/// What the first object of a command says itself, so that no room or area
-/// responds.
-pub enum Own {
-    /// Nothing, or only for these second objects: indices into
-    /// [`Game::managed`].
-    Seconds(Vec<usize>),
-    /// Something, whatever the second object is. That an object cannot be
-    /// taken is one such thing.
-    Always,
-}
-
-/// What object `object` says itself to `command`.
-pub fn own(game: &Game, command: Handled, object: usize) -> Own {
-    let object = &game.managed[object];
-    let built_in = |handler: &Option<_>| {
-        if object.inventory_name.is_none() || handler.is_some() {
-            Own::Always
-        } else {
-            Own::Seconds(Vec::new())
-        }
-    };
-    match command {
-        Handled::BuiltIn(Command::Take) => built_in(&object.on_take),
-        Handled::BuiltIn(_) => built_in(&object.on_drop),
-        Handled::Verb(verb) => {
-            let handlers = object.on_verb.iter().filter(|handler| handler.verb == verb);
-            let seconds: Option<Vec<usize>> = handlers.map(|handler| handler.second).collect();
-            seconds.map_or(Own::Always, Own::Seconds)
-        }
-    }
-}
-
 /// The variables that keep what was typed, in a game that [`finds_first`].
 #[derive(Clone, Debug)]
 pub struct Typed {
@@ -150,7 +107,7 @@ pub struct Typed {
     /// while matching.
     at: BTreeMap<usize, u8>,
     /// The flag that records that the first object has something of its own to
-    /// say (see [`own`]), if a room or an area has a handler for a command.
+    /// say (see [`Game::own`]), if a room or an area has a handler for a command.
     pub own: Option<u8>,
 }
 
@@ -249,7 +206,7 @@ impl Typed {
             .chain(rooms)
             .flatten()
             .map(|handler| (handled_number(handler.command), handler.command))
-            .filter(|&(_, command)| !command_places(game, command).is_empty())
+            .filter(|&(_, command)| !game.command_places(command).is_empty())
             .collect();
         let mut find = vec![Instr::Reset(flag)];
         for (number, command) in handled {
@@ -259,7 +216,7 @@ impl Typed {
                     continue;
                 }
                 let first = Cond::EqualN(self.objects[0], super::code::item(index));
-                match own(game, command, index) {
+                match game.own(command, index) {
                     Own::Always => found.push(Instr::If(first, vec![Instr::Set(flag)])),
                     Own::Seconds(seconds) => found.extend(seconds.into_iter().map(|second| {
                         let second = Cond::EqualN(self.objects[1], super::code::item(second));
@@ -281,7 +238,7 @@ impl Typed {
     /// is wrong.
     pub fn in_room(&self, game: &Game, command: Handled, then: Vec<Instr>) -> Instr {
         let typed = Cond::EqualN(self.verb, handled_number(command));
-        let places = command_places(game, command);
+        let places = game.command_places(command);
         if places.is_empty() {
             return Instr::If(typed, then);
         }

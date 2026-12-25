@@ -366,6 +366,7 @@ impl Folder {
             .iter()
             .map(|handler| CommandHandler {
                 command: handler.command,
+                span: handler.span,
                 body: self.stmts(&handler.body),
             })
             .collect()

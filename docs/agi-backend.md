@@ -1127,7 +1127,7 @@ if (equaln(vV, 6)) {                // for each command a room or area handles
 }
 ```
 
-An object without a `name` counts as having its own `take` and `drop`, as the player cannot carry it. The room's logic makes the checks that logic 0 would, but prints nothing if one fails: it leaves the command, and logic 0 gives the response.
+An object without a `name` counts as having its own `take` and `drop`, as the player cannot carry it. A handler that can never respond has no code, and `qvc` warns about it: one for which every object that could be named has its own, or an area's in which every room has a more specific one. The room's logic makes the checks that logic 0 would, but prints nothing if one fails: it leaves the command, and logic 0 gives the response.
 
 ```text
 if (equaln(vV, 6) && !isset(fO)) {

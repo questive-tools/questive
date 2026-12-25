@@ -107,6 +107,8 @@ area island {
         print("Island $looks.");
     }
 
+    // Never runs, as qvc warns: the beach has its own, and so do the caves,
+    // which must come first in the cave.
     on examine {
         print("Island.");
     }

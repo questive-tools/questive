@@ -5,7 +5,9 @@ use std::collections::HashMap;
 
 use crate::ast::{DefaultBlock, Expr, Handler, Ident, Item, Program, StrPart, VerbDecl};
 use crate::diagnostic::Diagnostic;
-use crate::game::{self, Command, Handled, MAX_PLACES, Managed, Part, Sentence};
+use crate::game::{
+    self, Command, CommandHandler, Game, Handled, MAX_PLACES, Managed, Part, Sentence,
+};
 use crate::source::Span;
 
 use super::{Class, Kind, ManagedClass, Objects, WORD_NOTE, is_word, listed};
@@ -592,4 +594,87 @@ pub fn on_inventory(handler: &Handler) -> Diagnostic {
     Diagnostic::error("`inventory` is built in, and cannot be handled")
         .with_span(handler.on.to(handler.event.span))
         .with_note("typing `inventory` or `i` always shows what the player carries")
+}
+
+/// Warns about each handler of a room or an area for a command that never
+/// runs, whatever is typed: every object the player can name has its own, or
+/// every room in the area has a more specific one. Where objects are is not
+/// considered, as handlers can move them. An area without rooms is not warned
+/// about, as none of its handlers runs.
+pub fn unreachable(game: &Game) -> Vec<Diagnostic> {
+    let mut warnings = Vec::new();
+    let mut check = |owner: String, area: Option<usize>, handler: &CommandHandler| {
+        let command = handler.command;
+        let name = match command {
+            Handled::BuiltIn(Command::Take) => "take",
+            Handled::BuiltIn(Command::Drop) => "drop",
+            Handled::BuiltIn(Command::Inventory) => "inventory",
+            Handled::Verb(verb) => &game.verbs[verb].name,
+        };
+        let warning = Diagnostic::warning(format!("`on {name}` in {owner} never runs"))
+            .with_span(handler.span);
+        if !game.left_to_rooms(command) {
+            let places = game.command_places(command);
+            // Only a portable object is taken.
+            let first = match command {
+                Handled::BuiltIn(_) => &Part::Held,
+                Handled::Verb(_) => places[0],
+            };
+            let nameable = game.nameable(first).next().is_some()
+                && places
+                    .get(1)
+                    .is_none_or(|second| game.nameable(second).next().is_some());
+            warnings.push(warning.with_note(if nameable {
+                "every object it could be for has a handler of its own"
+            } else {
+                "the game has no object this command could be for"
+            }));
+        } else if let Some(area) = area
+            && let Some(first) = shadowed(game, area, command)
+        {
+            warnings.push(
+                warning
+                    .with_note(format!(
+                        "every room in the area has a more specific `on {name}`, its own or that \
+                         of an area nested in this one"
+                    ))
+                    .with_note_at(first, "such as this one"),
+            );
+        }
+    };
+    for (index, area) in game.areas.iter().enumerate() {
+        for handler in &area.on_command {
+            check(format!("area `{}`", area.name), Some(index), handler);
+        }
+    }
+    for room in &game.rooms {
+        for handler in &room.on_command {
+            check(format!("room `{}`", room.name), None, handler);
+        }
+    }
+    warnings
+}
+
+/// If every room in area `area`, and there is one, has a more specific handler
+/// for `command` than the area's, where the first room's is.
+fn shadowed(game: &Game, area: usize, command: Handled) -> Option<Span> {
+    let find = |handlers: &[CommandHandler]| {
+        let handler = handlers.iter().find(|handler| handler.command == command)?;
+        Some(handler.span)
+    };
+    let mut first = None;
+    for room in &game.rooms {
+        let chain = game.chain(room.area);
+        let Some(at) = chain.iter().position(|&enclosing| enclosing == area) else {
+            continue;
+        };
+        let nested = chain[at + 1..].iter().rev();
+        let specific = find(&room.on_command).or_else(|| {
+            nested
+                .map(|&area| &game.areas[area])
+                .find_map(|area| find(&area.on_command))
+        })?;
+        first.get_or_insert(specific);
+    }
+    first
 }

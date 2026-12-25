@@ -126,7 +126,7 @@ use crate::diagnostic::Diagnostic;
 use crate::fold;
 use crate::game::{
     COMMAND_WORDS, Command, Coordinate, Direction, Expr, Game, Handled, IGNORED_WORDS, Key,
-    Location, Part, Position, Segment, Stmt, Text, Type,
+    Location, Own, Part, Position, Segment, Stmt, Text, Type,
 };
 use crate::source::Span;
 
@@ -1959,8 +1959,8 @@ impl<'a> RoomCommands<'a> {
                     continue;
                 }
                 handled.push(handler.command);
-                let names_objects = !verbs::command_places(self.game, handler.command).is_empty();
-                if names_objects && self.silent(handler.command).next().is_none() {
+                // The checker has warned that it never runs.
+                if !self.game.left_to_rooms(handler.command) {
                     continue;
                 }
                 let action = match handler.command {
@@ -1985,16 +1985,9 @@ impl<'a> RoomCommands<'a> {
     /// The objects the player can name that leave `command` to the room, at
     /// least with some second object.
     fn silent(&self, command: Handled) -> impl Iterator<Item = usize> {
-        let objects = self.game.managed.iter().enumerate();
-        objects
-            .filter(|(_, object)| !object.words.is_empty())
-            .map(|(index, _)| index)
-            .filter(move |&index| {
-                matches!(
-                    verbs::own(self.game, command, index),
-                    verbs::Own::Seconds(_)
-                )
-            })
+        self.game
+            .nameable(&Part::Object)
+            .filter(move |&index| matches!(self.game.own(command, index), Own::Seconds(_)))
     }
 
     /// What `take` or `drop` does by default to the object the player named,

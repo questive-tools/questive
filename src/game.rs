@@ -65,6 +65,68 @@ impl Game {
             .map(Vec::as_slice)
     }
 
+    /// The objects command `command` names, in order: every sentence of a
+    /// verb names the same.
+    pub fn command_places(&self, command: Handled) -> Vec<&Part> {
+        match command {
+            Handled::BuiltIn(Command::Take) => vec![&Part::Object],
+            Handled::BuiltIn(Command::Drop) => vec![&Part::Held],
+            Handled::BuiltIn(Command::Inventory) => Vec::new(),
+            Handled::Verb(verb) => self.verbs[verb].sentences[0].places().collect(),
+        }
+    }
+
+    /// What object `object` says itself to `command`, when it is the first
+    /// the command names.
+    pub fn own(&self, command: Handled, object: usize) -> Own {
+        let object = &self.managed[object];
+        let built_in = |handler: &Option<_>| {
+            if object.inventory_name.is_none() || handler.is_some() {
+                Own::Always
+            } else {
+                Own::Seconds(Vec::new())
+            }
+        };
+        match command {
+            Handled::BuiltIn(Command::Take) => built_in(&object.on_take),
+            Handled::BuiltIn(_) => built_in(&object.on_drop),
+            Handled::Verb(verb) => {
+                let handlers = object.on_verb.iter().filter(|handler| handler.verb == verb);
+                let seconds: Option<Vec<usize>> = handlers.map(|handler| handler.second).collect();
+                seconds.map_or(Own::Always, Own::Seconds)
+            }
+        }
+    }
+
+    /// The objects the player can name in a place for `part`, wherever they
+    /// are when it is typed.
+    pub fn nameable(&self, part: &Part) -> impl Iterator<Item = usize> {
+        let held = *part == Part::Held;
+        let objects = self.managed.iter().enumerate();
+        objects
+            .filter(move |(_, object)| {
+                !object.words.is_empty() && (!held || object.inventory_name.is_some())
+            })
+            .map(|(index, _)| index)
+    }
+
+    /// Whether the player can type `command` with objects that leave it to
+    /// the room, wherever they are.
+    pub fn left_to_rooms(&self, command: Handled) -> bool {
+        let places = self.command_places(command);
+        let Some(first) = places.first() else {
+            return true;
+        };
+        self.nameable(first)
+            .any(|object| match (self.own(command, object), places.get(1)) {
+                (Own::Always, _) => false,
+                (Own::Seconds(_), None) => true,
+                (Own::Seconds(seconds), Some(second)) => self
+                    .nameable(second)
+                    .any(|second| !seconds.contains(&second)),
+            })
+    }
+
     /// Whether a room or an area has a handler for a command.
     pub fn rooms_respond(&self) -> bool {
         let areas = self.areas.iter().map(|area| &area.on_command);
@@ -141,12 +203,26 @@ pub enum Handled {
     Verb(usize),
 }
 
+/// What the first object of a command says itself, so that no room or area
+/// responds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Own {
+    /// Nothing, or only for these second objects: indices into
+    /// [`Game::managed`].
+    Seconds(Vec<usize>),
+    /// Something, whatever the second object is. That an object cannot be
+    /// taken is one such thing.
+    Always,
+}
+
 /// What a room or an area does for a command whose first object has no
 /// handler of its own: its `on VERB`, `on take` or `on drop` handlers. It has
 /// at most one for each command.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandHandler {
     pub command: Handled,
+    /// The first of the handlers.
+    pub span: Span,
     pub body: Vec<Stmt>,
 }
 
