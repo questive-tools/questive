@@ -166,6 +166,9 @@ pub struct Machine {
     pub redrawn: Vec<u8>,
     /// The number of cels in each loop of each view, if known.
     views: Vec<Vec<u8>>,
+    /// How wide each cel of each loop of each view is, for `distance`. One
+    /// that is not here is 1 pixel wide.
+    widths: Vec<Vec<Vec<u8>>>,
     /// Whether the interpreter turns `ego` in a view of five or more loops, as
     /// 2.936 does and ScummVM and Sierra's `ANIMATE.C` do not.
     pub turns_all: bool,
@@ -226,6 +229,7 @@ impl Machine {
             objects: Default::default(),
             redrawn: Vec::new(),
             views: Vec::new(),
+            widths: Vec::new(),
             turns_all: false,
             blocked: false,
             words: Vec::new(),
@@ -251,6 +255,32 @@ impl Machine {
     pub fn with_views(mut self, views: &[&[u8]]) -> Self {
         self.views = views.iter().map(|cels| cels.to_vec()).collect();
         self
+    }
+
+    /// Gives the machine the width of each cel of each loop of each view.
+    pub fn with_widths(mut self, views: &[&[&[u8]]]) -> Self {
+        let loops = |view: &&[&[u8]]| view.iter().map(|cels| cels.to_vec()).collect();
+        self.widths = views.iter().map(loops).collect();
+        self
+    }
+
+    /// `distance`: between the middles of the bottom rows, rounded down, of
+    /// two objects that are drawn, along both axes together.
+    fn distance(&self, a: u8, b: u8) -> u8 {
+        let [a, b] = [a, b].map(|object| self.objects[usize::from(object)]);
+        if !a.drawn || !b.drawn {
+            return 255;
+        }
+        let middle = |object: Object| {
+            let view = object
+                .view
+                .and_then(|view| self.widths.get(usize::from(view)));
+            let lp = view.and_then(|loops| loops.get(usize::from(object.lp)));
+            let width = lp.and_then(|cels| cels.get(usize::from(object.cel)));
+            u16::from(object.x) + u16::from(width.unwrap_or(&1) / 2)
+        };
+        let far = middle(a).abs_diff(middle(b)) + u16::from(a.y.abs_diff(b.y));
+        u8::try_from(far.min(254)).expect("at most 254")
     }
 
     fn redraw(&mut self) {
@@ -758,6 +788,10 @@ impl Machine {
                     let object = *self.object(arg(0));
                     self.vars[var(1)] = object.x;
                     self.vars[var(2)] = object.y;
+                    4
+                }
+                0x45 => {
+                    self.vars[var(2)] = self.distance(arg(0), arg(1));
                     4
                 }
                 0x65 => {

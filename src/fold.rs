@@ -64,6 +64,8 @@ pub struct FoldedArea {
     pub on_play_end: Vec<Vec<Stmt>>,
     /// Its `on walk_end` handlers for unmanaged objects, in the same order.
     pub on_object_walk_end: Vec<(usize, Vec<Stmt>)>,
+    /// Its `on touch` handlers, in the same order.
+    pub on_touch: Vec<(usize, Vec<Stmt>)>,
     /// The area's local bindings, unchanged.
     pub locals: Vec<Local>,
 }
@@ -81,6 +83,8 @@ pub struct FoldedRoom {
     pub on_play_end: Vec<Vec<Stmt>>,
     /// Its `on walk_end` handlers for unmanaged objects, in the same order.
     pub on_object_walk_end: Vec<(usize, Vec<Stmt>)>,
+    /// Its `on touch` handlers, in the same order.
+    pub on_touch: Vec<(usize, Vec<Stmt>)>,
     /// The room's local bindings, unchanged.
     pub locals: Vec<Local>,
 }
@@ -93,6 +97,7 @@ impl FoldedArea {
             .chain(&self.on_walk_end)
             .chain(&self.on_play_end)
             .chain(self.on_object_walk_end.iter().map(|(_, body)| body))
+            .chain(self.on_touch.iter().map(|(_, body)| body))
             .map(Vec::as_slice)
     }
 }
@@ -105,6 +110,7 @@ impl FoldedRoom {
             .chain(&self.on_walk_end)
             .chain(&self.on_play_end)
             .chain(self.on_object_walk_end.iter().map(|(_, body)| body))
+            .chain(self.on_touch.iter().map(|(_, body)| body))
             .map(Vec::as_slice)
     }
 }
@@ -158,7 +164,8 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
                 .collect();
             let on_walk_end = area.on_walk_end.iter().map(|b| folder.stmts(b)).collect();
             let on_play_end = area.on_play_end.iter().map(|b| folder.stmts(b)).collect();
-            let on_object_walk_end = folder.object_ends(&area.on_object_walk_end);
+            let on_object_walk_end = folder.object_handlers(&area.on_object_walk_end);
+            let on_touch = folder.object_handlers(&area.on_touch);
             FoldedArea {
                 bindings,
                 on_enter,
@@ -167,6 +174,7 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
                 on_walk_end,
                 on_play_end,
                 on_object_walk_end,
+                on_touch,
                 locals: area.locals.clone(),
             }
         })
@@ -204,7 +212,8 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
                 .collect();
             let on_walk_end = room.on_walk_end.iter().map(|b| folder.stmts(b)).collect();
             let on_play_end = room.on_play_end.iter().map(|b| folder.stmts(b)).collect();
-            let on_object_walk_end = folder.object_ends(&room.on_object_walk_end);
+            let on_object_walk_end = folder.object_handlers(&room.on_object_walk_end);
+            let on_touch = folder.object_handlers(&room.on_touch);
             FoldedRoom {
                 bindings,
                 on_draw,
@@ -213,6 +222,7 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
                 on_walk_end,
                 on_play_end,
                 on_object_walk_end,
+                on_touch,
                 locals: room.locals.clone(),
             }
         })
@@ -305,7 +315,7 @@ impl Folder {
         stmts.iter().map(|stmt| self.stmt(stmt)).collect()
     }
 
-    fn object_ends(&mut self, handlers: &[(usize, Vec<Stmt>)]) -> Vec<(usize, Vec<Stmt>)> {
+    fn object_handlers(&mut self, handlers: &[(usize, Vec<Stmt>)]) -> Vec<(usize, Vec<Stmt>)> {
         handlers
             .iter()
             .map(|(object, body)| (*object, self.stmts(body)))

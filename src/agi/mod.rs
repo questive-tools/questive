@@ -8,6 +8,7 @@
 //! files. See `docs/agi-backend.md`.
 
 mod code;
+mod contact;
 pub mod logic;
 pub mod lower;
 mod patrol;

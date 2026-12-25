@@ -380,8 +380,8 @@ fn not_commanded(object: &ObjectDecl, handler: &Handler, owner: Owner) -> Diagno
     if event == "key" {
         return key_in_object(handler);
     }
-    if END_EVENTS.contains(&event) {
-        return end_in_object(handler);
+    if ROOM_EVENTS.contains(&event) {
+        return room_event_in_object(handler);
     }
     if !matches!(event, "take" | "drop") {
         return Diagnostic::error(format!("unknown event `{event}`"))
@@ -426,14 +426,18 @@ fn key_in_object(handler: &Handler) -> Diagnostic {
 /// The events of scripted motion's ends, which name the object.
 const END_EVENTS: [&str; 2] = ["walk_end", "play_end"];
 
-/// Reports an `on walk_end` or `on play_end` handler in an object, even
-/// `ego`.
-fn end_in_object(handler: &Handler) -> Diagnostic {
+/// Those and contact, which name the object too, and which only rooms and
+/// areas handle.
+const ROOM_EVENTS: [&str; 3] = ["walk_end", "play_end", "touch"];
+
+/// Reports a handler of one of [`ROOM_EVENTS`] in an object, even `ego`.
+fn room_event_in_object(handler: &Handler) -> Diagnostic {
     let event = &handler.event.name;
+    let of = if event == "touch" { "OBJECT" } else { "ego" };
     Diagnostic::error(format!("`on {event}` is not supported in objects"))
         .with_span(handler.on.to(handler.event.span))
         .with_note(format!(
-            "write `on {event}(ego)` in a room, or in an area for all its rooms"
+            "write `on {event}({of})` in a room, or in an area for all its rooms"
         ))
 }
 
@@ -555,6 +559,70 @@ fn walking_object(
     None
 }
 
+/// Checks an `on touch` handler of a fragment of `owner`, such as "room
+/// `beach`", apart from its body, and returns the unmanaged object it is for,
+/// or `None` after an error. As for [`walking_object`], the object's index is
+/// `None` if its declaration has an error. `seen` is where the fragment
+/// already has one for each object.
+fn touch_handler<'a>(
+    handler: &'a Handler,
+    owner: &str,
+    seen: &mut HashMap<&'a str, Span>,
+    objects: &Objects,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Option<usize>> {
+    const NOTE: &str = "write `on touch(OBJECT)`, with the name of an unmanaged object";
+    let span = handler.on.to(handler.event.span);
+    let values = handler.args.as_ref().map_or(&[][..], |args| &args.values);
+    let name = match values {
+        [Expr::Name(name)] if name.name == "ego" => {
+            diagnostics.push(
+                Diagnostic::error("`on touch` cannot be used with `ego`")
+                    .with_span(name.span)
+                    .with_note("it runs when `ego` and the object it names begin to touch")
+                    .with_note(NOTE),
+            );
+            return None;
+        }
+        [Expr::Name(name)] => name,
+        [other] => {
+            diagnostics.push(
+                Diagnostic::error("`on touch` takes an object")
+                    .with_span(other.span())
+                    .with_note(NOTE),
+            );
+            return None;
+        }
+        _ => {
+            diagnostics.push(
+                Diagnostic::error("`on touch` needs the object that `ego` touches")
+                    .with_span(handler.args.as_ref().map_or(handler.event.span, |a| a.span))
+                    .with_note(NOTE),
+            );
+            return None;
+        }
+    };
+    let object = walking_object(name, "`on touch`", name.span, objects, diagnostics)?;
+    if !objects.ego_drawn {
+        ego_not_drawn("`on touch`", span, &objects.names, diagnostics);
+        return None;
+    }
+    if let Some(&first) = seen.get(name.name.as_str()) {
+        diagnostics.push(
+            Diagnostic::error(format!(
+                "{owner} has more than one `on touch({})` handler",
+                name.name
+            ))
+            .with_span(span)
+            .with_note_at(first, "first handler is here")
+            .with_note(ONE_HANDLER_NOTE),
+        );
+        return None;
+    }
+    seen.insert(name.name.as_str(), span);
+    Some(object)
+}
+
 const KEYS_NOTE: &str = "the keys are `F1` to `F10`";
 
 /// Reports the arguments of a handler whose event takes none.
@@ -563,7 +631,9 @@ fn no_args(handler: &Handler, diagnostics: &mut Vec<Diagnostic>) {
         diagnostics.push(
             Diagnostic::error(format!("`on {}` takes no arguments", handler.event.name))
                 .with_span(args.span)
-                .with_note("only `on key`, `on walk_end` and `on play_end` take an argument"),
+                .with_note(
+                    "only `on key`, `on walk_end`, `on play_end` and `on touch` take an argument",
+                ),
         );
     }
 }
@@ -864,11 +934,13 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
             let mut on_key = KeyHandlers::default();
             let mut on_end: [Vec<Vec<Stmt>>; 2] = Default::default();
             let mut on_object_walk_end = Vec::new();
+            let mut on_touch = Vec::new();
             let owner = format!("area `{}`", decl.name.name);
             for fragment in &area.fragments {
                 let mut handlers: [Option<Span>; 2] = Default::default();
                 let mut keys = HashMap::new();
                 let mut ends_seen = HashMap::new();
+                let mut touches_seen = HashMap::new();
                 for handler in &fragment.handlers {
                     let handler_span = handler.on.to(handler.event.span);
                     let event = handler.event.name.as_str();
@@ -910,6 +982,24 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                         }
                         continue;
                     }
+                    if event == "touch" {
+                        let object = touch_handler(
+                            handler,
+                            &owner,
+                            &mut touches_seen,
+                            scope.objects(),
+                            &mut diagnostics,
+                        );
+                        if let Some(object) = object {
+                            let world = World {
+                                event: "touch",
+                                ..world
+                            };
+                            let body = handler_body(handler, &mut scope, &world, &mut diagnostics);
+                            on_touch.extend(object.map(|object| (object, body)));
+                        }
+                        continue;
+                    }
                     no_args(handler, &mut diagnostics);
                     let slot = match event {
                         "enter" => 0,
@@ -929,8 +1019,8 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                                 Diagnostic::error(format!("unknown event `{event}`"))
                                     .with_span(handler.event.span)
                                     .with_note(
-                                        "areas have `on enter`, `on exit`, `on key`, `on walk_end` and \
-                                         `on play_end` handlers",
+                                        "areas have `on enter`, `on exit`, `on key`, `on walk_end`, \
+                                         `on play_end` and `on touch` handlers",
                                     ),
                             );
                             continue;
@@ -969,6 +1059,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                 on_walk_end,
                 on_play_end,
                 on_object_walk_end,
+                on_touch,
                 locals: scope.locals(),
             }
         })
@@ -1050,11 +1141,13 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
             let mut on_key = KeyHandlers::default();
             let mut on_end: [Vec<Vec<Stmt>>; 2] = Default::default();
             let mut on_object_walk_end = Vec::new();
+            let mut on_touch = Vec::new();
             let owner = format!("room `{}`", room.name.name);
             for fragment in &merged.fragments {
                 let mut handlers: [Option<Span>; 2] = Default::default();
                 let mut keys = HashMap::new();
                 let mut ends_seen = HashMap::new();
+                let mut touches_seen = HashMap::new();
                 for handler in &fragment.handlers {
                     let handler_span = handler.on.to(handler.event.span);
                     let event = handler.event.name.as_str();
@@ -1096,6 +1189,24 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                         }
                         continue;
                     }
+                    if event == "touch" {
+                        let object = touch_handler(
+                            handler,
+                            &owner,
+                            &mut touches_seen,
+                            scope.objects(),
+                            &mut diagnostics,
+                        );
+                        if let Some(object) = object {
+                            let world = World {
+                                event: "touch",
+                                ..world
+                            };
+                            let body = handler_body(handler, &mut scope, &world, &mut diagnostics);
+                            on_touch.extend(object.map(|object| (object, body)));
+                        }
+                        continue;
+                    }
                     no_args(handler, &mut diagnostics);
                     let slot = match event {
                         "enter" => 0,
@@ -1105,8 +1216,8 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                                 Diagnostic::error(format!("unknown event `{event}`"))
                                     .with_span(handler.event.span)
                                     .with_note(
-                                        "rooms have `on enter`, `on draw`, `on key`, `on walk_end` and \
-                                         `on play_end` handlers",
+                                        "rooms have `on enter`, `on draw`, `on key`, `on walk_end`, \
+                                         `on play_end` and `on touch` handlers",
                                     ),
                             );
                             continue;
@@ -1151,6 +1262,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                 on_walk_end,
                 on_play_end,
                 on_object_walk_end,
+                on_touch,
                 locals,
             }
         })
@@ -1199,8 +1311,8 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                     diagnostics.push(key_in_object(handler));
                     continue;
                 }
-                if END_EVENTS.contains(&event) {
-                    diagnostics.push(end_in_object(handler));
+                if ROOM_EVENTS.contains(&event) {
+                    diagnostics.push(room_event_in_object(handler));
                     continue;
                 }
                 no_args(handler, &mut diagnostics);
@@ -2919,7 +3031,7 @@ fn ego_move_statement(
 ) -> Option<Stmt> {
     if !matches!(
         world.event,
-        "key" | "walk_end" | "play_end" | "take" | "drop"
+        "key" | "walk_end" | "play_end" | "touch" | "take" | "drop"
     ) {
         diagnostics.push(
             Diagnostic::error(format!(
@@ -2932,8 +3044,8 @@ fn ego_move_statement(
                  `ego` to a room",
             )
             .with_note(
-                "`ego.move_to` can be used in `on key`, `on walk_end`, `on play_end`, `on take` \
-                 and `on drop`",
+                "`ego.move_to` can be used in `on key`, `on walk_end`, `on play_end`, \
+                 `on touch`, `on take` and `on drop`",
             ),
         );
         return None;
@@ -5588,7 +5700,7 @@ mod tests {
                 "unknown event `leave`",
                 "leave",
                 &[
-                    "areas have `on enter`, `on exit`, `on key`, `on walk_end` and `on play_end` handlers"
+                    "areas have `on enter`, `on exit`, `on key`, `on walk_end`, `on play_end` and `on touch` handlers"
                 ]
             )]
         );
@@ -6721,6 +6833,98 @@ mod tests {
     }
 
     #[test]
+    fn touches() {
+        let text = format!(
+            "{PLACES} area a {{ on touch(crab) {{}} room t {{ \
+             on touch(crab) {{ ego.move_to(r); }} }} \
+             room t {{ on touch(crab) {{ ego.stop(); }} }} }}"
+        );
+        let game = check_text(&text).unwrap();
+        assert_eq!(game.areas[0].on_touch, [(0, Vec::new())]);
+        let room = game.rooms.iter().find(|room| room.name == "t").unwrap();
+        let [(0, first), (0, second)] = &room.on_touch[..] else {
+            panic!("unexpected handlers: {:?}", room.on_touch);
+        };
+        assert!(matches!(first[..], [Stmt::MoveEgo { .. }]));
+        assert!(matches!(
+            second[..],
+            [Stmt::Stop { .. }, Stmt::EndHandler { stops: true }]
+        ));
+        assert_eq!(room.repeated().count(), 2);
+    }
+
+    #[test]
+    fn touch_errors() {
+        let write = "write `on touch(OBJECT)`, with the name of an unmanaged object";
+        for (event, message, at, note) in [
+            (
+                "touch",
+                "`on touch` needs the object that `ego` touches",
+                "touch",
+                write,
+            ),
+            (
+                "touch(crab, crab)",
+                "`on touch` needs the object that `ego` touches",
+                "(crab, crab)",
+                write,
+            ),
+            ("touch(1)", "`on touch` takes an object", "1", write),
+            (
+                "touch(ego)",
+                "`on touch` cannot be used with `ego`",
+                "ego",
+                "it runs when `ego` and the object it names begin to touch",
+            ),
+            (
+                "touch(lamp)",
+                "`on touch` needs an unmanaged object",
+                "lamp",
+                "`lamp` is a managed object",
+            ),
+            (
+                "touch(s)",
+                "`on touch` needs an object",
+                "s",
+                "declared here",
+            ),
+            (
+                "touch(crab) {} on touch(crab)",
+                "room `t` has more than one `on touch(crab)` handler",
+                "on touch",
+                "first handler is here",
+            ),
+        ] {
+            let text = drawn(event, "");
+            let found = explain(&text);
+            assert_eq!(found.len(), 1, "{event}: {found:?}");
+            assert_eq!((found[0].0.as_str(), found[0].1), (message, at), "{event}");
+            assert_eq!(found[0].2[0], note, "{event}");
+        }
+        let nobody = drawn("touch(nobody)", "");
+        assert_eq!(explain(&nobody)[0].0, "cannot find object `nobody`");
+        // Without a view, `ego` is nowhere.
+        let hidden = "object ego { location = r; } view v { file = \"v.agv\"; }\n\
+             unmanaged object crab { view = v; } room r { on touch(crab) {} }";
+        let found = explain(hidden);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            (found[0].0.as_str(), found[0].1),
+            ("`on touch` needs `ego` to have a `view`", "on touch")
+        );
+        assert!(found[0].2[0].starts_with("only an `ego` with a `view` is drawn"));
+        for object in ["managed object cup", "object ego", "unmanaged object crab"] {
+            let text = format!("{PLACES} {object} {{ on touch(crab) {{}} }}");
+            let found = explain(&text);
+            assert_eq!(found[0].0, "`on touch` is not supported in objects");
+            assert_eq!(
+                found[0].2,
+                ["write `on touch(OBJECT)` in a room, or in an area for all its rooms"]
+            );
+        }
+    }
+
+    #[test]
     fn question_errors() {
         let directions = "the directions are `north`, `south`, `east` and `west`";
         let cases = [
@@ -7337,7 +7541,7 @@ mod tests {
                          cannot move `ego` to a room"
                             .to_string(),
                         "`ego.move_to` can be used in `on key`, `on walk_end`, `on play_end`, \
-                         `on take` and `on drop`"
+                         `on touch`, `on take` and `on drop`"
                             .to_string()
                     ]
                 )],
@@ -8291,7 +8495,7 @@ mod tests {
             [error(
                 "`on enter` takes no arguments",
                 "(F6)",
-                &["only `on key`, `on walk_end` and `on play_end` take an argument"]
+                &["only `on key`, `on walk_end`, `on play_end` and `on touch` take an argument"]
             )]
         );
         assert_eq!(
@@ -8331,7 +8535,7 @@ mod tests {
                 "unknown event `look`",
                 "look",
                 &[
-                    "rooms have `on enter`, `on draw`, `on key`, `on walk_end` and `on play_end` handlers"
+                    "rooms have `on enter`, `on draw`, `on key`, `on walk_end`, `on play_end` and `on touch` handlers"
                 ]
             )]
         );
@@ -8341,7 +8545,7 @@ mod tests {
                 "unknown event `look`",
                 "look",
                 &[
-                    "areas have `on enter`, `on exit`, `on key`, `on walk_end` and `on play_end` handlers"
+                    "areas have `on enter`, `on exit`, `on key`, `on walk_end`, `on play_end` and `on touch` handlers"
                 ]
             )]
         );

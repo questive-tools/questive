@@ -1,0 +1,373 @@
+// Contact of `ego` and other objects, for check.py, which draws the art and
+// plays this.
+//
+// F10 goes on from room to room, and F2 reports what happened, without
+// holding the game up before that. `ego` is 7 pixels wide, and the objects 16.
+
+object ego {
+    location = ring;
+    view = hero;
+    x = 70;
+    y = 120;
+}
+picture sand {
+    file = "sand.agp";
+}
+// Loops 4 and 5, for falling, are 10 pixels wide.
+view hero {
+    file = "hero.agv";
+}
+// 20 pixels wide.
+view cloak {
+    file = "cloak.agv";
+}
+view sixteen {
+    file = "sixteen.agv";
+}
+// The first cels of these are 16 pixels wide, and the second 25 and 9.
+view wider {
+    file = "wider.agv";
+}
+view narrower {
+    file = "narrower.agv";
+}
+
+unmanaged object o0 {
+    view = sixteen;
+}
+unmanaged object o1 {
+    view = sixteen;
+}
+unmanaged object o2 {
+    view = sixteen;
+}
+unmanaged object o3 {
+    view = sixteen;
+}
+unmanaged object o4 {
+    view = sixteen;
+}
+unmanaged object o5 {
+    view = sixteen;
+}
+unmanaged object o6 {
+    view = sixteen;
+}
+unmanaged object o7 {
+    view = sixteen;
+}
+unmanaged object o8 {
+    view = wider;
+}
+unmanaged object o9 {
+    view = wider;
+}
+unmanaged object o10 {
+    view = narrower;
+}
+unmanaged object o11 {
+    view = narrower;
+}
+unmanaged object ghost {
+    view = sixteen;
+}
+
+var $t0 = 0;
+var $t1 = 0;
+var $t2 = 0;
+var $t3 = 0;
+var $t4 = 0;
+var $t5 = 0;
+var $t6 = 0;
+var $t7 = 0;
+var $t8 = 0;
+var $t9 = 0;
+var $t10 = 0;
+var $t11 = 0;
+var $ghost = 0;
+var $gate = 0;
+
+// Objects all around `ego`, some just touching it and some just not. F3 plays
+// a wider loop, and F4 gives `ego` a wider view and its own again.
+room ring {
+    picture = sand;
+    on enter {
+        o0.show(77, 120);
+        o1.show(76, 120);
+        o2.show(54, 120);
+        o3.show(55, 120);
+        o4.show(66, 124);
+        o5.show(66, 125);
+        o6.show(66, 116);
+        o7.show(66, 115);
+        o8.show(77, 120);
+        o9.show(54, 120);
+        o10.show(76, 120);
+        o11.show(55, 120);
+    }
+    on touch(o0) {
+        $t0 += 1;
+    }
+    on touch(o1) {
+        $t1 += 1;
+    }
+    on touch(o2) {
+        $t2 += 1;
+    }
+    on touch(o3) {
+        $t3 += 1;
+    }
+    on touch(o4) {
+        $t4 += 1;
+    }
+    on touch(o5) {
+        $t5 += 1;
+    }
+    on touch(o6) {
+        $t6 += 1;
+    }
+    on touch(o7) {
+        $t7 += 1;
+    }
+    on touch(o8) {
+        $t8 += 1;
+    }
+    on touch(o9) {
+        $t9 += 1;
+    }
+    on touch(o10) {
+        $t10 += 1;
+    }
+    on touch(o11) {
+        $t11 += 1;
+    }
+    on touch(ghost) {
+        $ghost += 1;
+    }
+    on key(F2) {
+        print("ring $t0 $t1 $t2 $t3 $t4 $t5 $t6 $t7 $t8 $t9 $t10 $t11 ghost $ghost");
+    }
+    on key(F3) {
+        with ego.suspend_control {
+            ego.play(4, 5);
+        }
+    }
+    on key(F4) {
+        ego.set_view(cloak);
+    }
+    on key(F6) {
+        ego.set_view(hero);
+    }
+    on key(F10) {
+        ego.set_view(hero);
+        ego.move_to(road, 70, 122);
+    }
+}
+
+// An object goes to and fro through `ego`, who is knocked away from it. F1
+// and F3 let it go slower and faster than that. F4 shows it standing where
+// its left edge is left of `ego`'s, but its middle is right of it.
+room road {
+    var $step = 2;
+    var $touches = 0;
+    var $hits = 0;
+    picture = sand;
+    on enter {
+        o0.show(4, 120);
+        o0.walk_to(140, 120, 2);
+    }
+    on walk_end(o0) {
+        if o0.is_facing(east) {
+            if $step == 1 {
+                o0.walk_to(4, 120, 1);
+            } else if $step == 2 {
+                o0.walk_to(4, 120, 2);
+            } else {
+                o0.walk_to(4, 120, 4);
+            }
+        } else if $step == 1 {
+            o0.walk_to(140, 120, 1);
+        } else if $step == 2 {
+            o0.walk_to(140, 120, 2);
+        } else {
+            o0.walk_to(140, 120, 4);
+        }
+    }
+    on touch(o0) {
+        $touches += 1;
+        if ego.has_control() {
+            $hits += 1;
+            let $ego_middle = ego.x() + 3;
+            let $its_middle = o0.x() + 8;
+            with ego.suspend_control {
+                if $its_middle < $ego_middle {
+                    ego.play(5, 1);
+                    ego.walk(east, 8, 2);
+                } else {
+                    ego.play(4, 1);
+                    ego.walk(west, 8, 2);
+                }
+            }
+        }
+    }
+    on key(F1) {
+        $step = 1;
+        $touches = 0;
+        $hits = 0;
+        o0.show(4, 120);
+        o0.walk_to(140, 120, 1);
+    }
+    on key(F3) {
+        $step = 4;
+        $touches = 0;
+        $hits = 0;
+        o0.show(4, 120);
+        o0.walk_to(140, 120, 4);
+    }
+    on key(F4) {
+        o0.stop();
+        o0.show(66, 120);
+    }
+    on key(F2) {
+        let $x = ego.x();
+        print("road $step touches $touches hits $hits ego $x");
+    }
+    on key(F10) {
+        ego.move_to(gap, 70, 120);
+    }
+}
+
+// F1 sends the object away from `ego` for 9 cycles, and F3 for 10.
+room gap {
+    var $touches = 0;
+    picture = sand;
+    on enter {
+        o0.show(76, 120);
+    }
+    on touch(o0) {
+        $touches += 1;
+    }
+    on walk_end(o0) {
+        if o0.is_facing(east) {
+            if o0.x() == 85 {
+                o0.walk_to(76, 120, 9);
+            } else {
+                o0.walk_to(76, 120, 10);
+            }
+        }
+    }
+    on key(F1) {
+        o0.walk_to(85, 120);
+    }
+    on key(F3) {
+        o0.walk_to(86, 120);
+    }
+    on key(F2) {
+        let $x = o0.x();
+        print("gap touches $touches at $x");
+    }
+    on key(F10) {
+        ego.move_to(meet, 40, 120);
+    }
+}
+
+// The handlers note the order they run in: 1 for the end of `ego`'s walk, 2
+// for the first object and 3 for the second, and 10 more if the player had
+// control. The report has the last five, first to last. With F1, `ego` comes
+// to both in the moment in which its walk ends, and with F3 before that.
+area order {
+    var $a = 0;
+    var $b = 0;
+    var $c = 0;
+    var $d = 0;
+    var $e = 0;
+    on touch(o0) {
+        $a = $b;
+        $b = $c;
+        $c = $d;
+        $d = $e;
+        $e = 2;
+        if ego.has_control() {
+            $e += 10;
+        }
+    }
+    room meet {
+        picture = sand;
+        on enter {
+            o0.show(120, 120);
+            o1.show(120, 120);
+        }
+        on walk_end(ego) {
+            $a = $b;
+            $b = $c;
+            $c = $d;
+            $d = $e;
+            $e = 1;
+            if ego.has_control() {
+                $e += 10;
+            }
+        }
+        on touch(o1) {
+            $a = $b;
+            $b = $c;
+            $c = $d;
+            $d = $e;
+            $e = 3;
+            if ego.has_control() {
+                $e += 10;
+            }
+        }
+        on touch(o0) {
+            if ego.has_control() {
+                with ego.suspend_control {
+                    ego.walk(west, 8);
+                }
+            }
+        }
+        on key(F1) {
+            o0.show(54, 120);
+            o1.show(54, 120);
+            with ego.suspend_control {
+                ego.walk(east, 8);
+            }
+        }
+        on key(F3) {
+            o0.show(51, 120);
+            o1.show(51, 120);
+            with ego.suspend_control {
+                ego.walk(east, 8);
+            }
+        }
+        on key(F2) {
+            print("order $a $b $c $d $e");
+        }
+        on key(F10) {
+            ego.move_to(gate, 70, 120);
+        }
+    }
+}
+
+// The object overlaps `ego` by a pixel, and is sent away at once. F10 goes out
+// and in again.
+room gate {
+    picture = sand;
+    on enter {
+        o0.show(55, 120);
+        o0.walk_to(3, 120, 4);
+    }
+    on touch(o0) {
+        $gate += 1;
+    }
+    on key(F2) {
+        print("gate $gate");
+    }
+    on key(F10) {
+        ego.move_to(hall);
+    }
+}
+room hall {
+    picture = sand;
+    on key(F10) {
+        ego.move_to(gate, 70, 120);
+    }
+}

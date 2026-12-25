@@ -58,6 +58,7 @@ use crate::game::{
 };
 use crate::source::Span;
 
+use super::contact::{Body, Scratch, Toucher};
 use super::logic::{Cond, Instr};
 use super::lower::{
     EGO_DIR_VAR, EGO_X_VAR, EGO_Y_VAR, FORMAT_STRINGS, LAST_X_VAR, LAST_Y_VAR, Messages,
@@ -179,6 +180,8 @@ pub struct EgoUses {
     pub faces: ObjectSet,
     /// The objects it asks the position of.
     pub located: ObjectSet,
+    /// The objects it is told about the contact of.
+    pub touchers: ObjectSet,
 }
 
 impl EgoUses {
@@ -198,6 +201,9 @@ impl EgoUses {
             for &(object, _) in &area.on_object_walk_end {
                 uses.walkers.insert(object);
             }
+            for &(object, _) in &area.on_touch {
+                uses.touchers.insert(object);
+            }
             uses.plays |= !area.on_play_end.is_empty();
             for stmts in area.repeated() {
                 uses.stmts(stmts);
@@ -209,6 +215,9 @@ impl EgoUses {
             uses.walks |= !room.on_walk_end.is_empty();
             for &(object, _) in &room.on_object_walk_end {
                 uses.walkers.insert(object);
+            }
+            for &(object, _) in &room.on_touch {
+                uses.touchers.insert(object);
             }
             uses.plays |= !room.on_play_end.is_empty();
             for stmts in room.repeated() {
@@ -664,6 +673,8 @@ pub struct Storage {
     /// What each unmanaged object that walks needs, by index into the game's
     /// objects. It comes next.
     walkers: Vec<Option<Walker>>,
+    /// What each that can touch `ego` needs, likewise, which comes after that.
+    touchers: Vec<Option<Toucher>>,
     /// For each global binding; `None` for a `let` with a known value.
     globals: Vec<Option<Slot>>,
     /// What is free after the global bindings, for temporaries in the main
@@ -729,6 +740,14 @@ pub fn allocate(game: &Game, folded: &Folded) -> Result<Storage, Vec<Diagnostic>
             })
         })
         .collect();
+    let touchers = (0..game.objects.len())
+        .map(|object| {
+            uses.touchers.has(object).then(|| {
+                let var = vars.take().expect("15 objects' contact fits");
+                Toucher::new(var, flags.take().expect("15 objects' contact fits"))
+            })
+        })
+        .collect();
     let globals = slots(&folded.globals, &mut pools, &mut diagnostics);
     let after_globals = pools;
     // An area with no rooms is never entered, so its bindings never live.
@@ -769,6 +788,7 @@ pub fn allocate(game: &Game, folded: &Folded) -> Result<Storage, Vec<Diagnostic>
         Ok(Storage {
             positions,
             walkers,
+            touchers,
             globals,
             after_globals,
             areas,
@@ -948,8 +968,8 @@ pub struct Code<'a> {
     /// Whether the code is a room's `on draw`, where assigning `picture`
     /// only chooses the picture the room will be shown with.
     drawing: bool,
-    /// Whether the code is an `on key`, `on walk_end` or `on play_end`
-    /// handler, which cannot change the picture.
+    /// Whether the code is an `on key`, `on walk_end`, `on play_end` or `on
+    /// touch` handler, which cannot change the picture.
     keying: bool,
     /// Where `ego` is about to be put, for its position before the room has
     /// set it up.
@@ -1333,6 +1353,51 @@ impl<'a> Code<'a> {
             body.push(Instr::Reset(ended));
             out.push(Instr::If(Cond::IsSet(ended), body));
         }
+    }
+
+    /// Generates `handlers` of `on touch(OBJECT)`, for the areas' and the
+    /// room's fragments. They all run, whatever one of them does.
+    pub fn touch(&mut self, handlers: &[(Option<usize>, &[Stmt])], out: &mut Vec<Instr>) {
+        for &(area, stmts) in handlers {
+            self.key_handler(area, stmts, out);
+        }
+    }
+
+    /// Generates what finds out in each cycle whether `ego` and unmanaged
+    /// object `object` begin to touch, given their bodies, and returns it with
+    /// its storage. `span` is where to report that no variables are free.
+    pub fn contact(
+        &mut self,
+        object: usize,
+        body: Body,
+        egos: &[(u8, Body)],
+        span: Span,
+    ) -> Option<(Toucher, Vec<Instr>)> {
+        let toucher = self.storage.touchers[object].expect("an object that can touch");
+        let pools = self.pools;
+        let mut pair = || Some((self.pools.vars.take()?, self.pools.vars.take()?));
+        let scratch = (|| {
+            Some(Scratch {
+                ego: pair()?,
+                object: pair()?,
+                past: pair()?,
+            })
+        })();
+        self.pools = pools;
+        let Some(scratch) = scratch else {
+            self.diagnostics.push(
+                Diagnostic::error("not enough AGI variables for `on touch` in this room")
+                    .with_span(span)
+                    .with_note(
+                        "finding out whether two touch takes 6 variables that the global \
+                         bindings, the bindings of every area and the bindings of this room \
+                         leave free",
+                    ),
+            );
+            return None;
+        };
+        let number = self.animated.unmanaged[object];
+        Some((toucher, toucher.each_cycle(number, body, egos, scratch)))
     }
 
     /// Evaluates an unmanaged object's column if `column`, or its row. The
