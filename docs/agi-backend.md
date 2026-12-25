@@ -997,11 +997,14 @@ A test game, not part of the repository, on chapter 8's beach and cove in an are
 Traits (see [the design](DESIGN.md#traits-and-object-state)) are settled before any code is generated, by `src/check/traits.rs`, so nothing in the game files says that an object has one. An object is checked and compiled as if everything its traits give it were written in it, with `self` as its name:
 
 - each of its traits' bindings that is used takes a variable or a flag for each object (see [Bindings](#bindings));
-- each handler is compiled once for each object that has it, in logic 0, where its messages count once however many objects print them.
+- each handler is compiled once for each object that has it, in logic 0, where its messages count once however many objects print them;
+- a property that a trait declares is replaced by its value wherever `self.NAME` is written, so it takes no variable or flag, and costs what the value would cost there.
 
-A test compiles the same lamps with traits and written out, and the logics have the same sizes. [The measurements](research/agi-traits.md#cost-for-each-object) say what an object costs. A trait that no object has adds nothing.
+Tests compile the same objects with traits and written out, with and without properties, and the logics have the same sizes. [The measurements](research/agi-traits.md#cost-for-each-object) say what an object costs. A trait that no object has adds nothing.
 
 [The night watch](examples/the-night-watch/README.md) was played on interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, with objects that share a trait's handlers, replace one, and start with another first value, and with restarting and restoring. The two gave the same responses.
+
+[The lighthouse stores](examples/the-lighthouse-stores/README.md) was played on the same two, with properties of three types, a handler whose second object is a property, and with restarting and restoring. The two gave the same responses.
 
 ## Keyboard shortcuts
 
