@@ -4450,6 +4450,183 @@ mod tests {
     }
 
     #[test]
+    fn tutorial_chapter_10_opens_the_chest() {
+        // Chapter 10 adds verbs to chapter 9's game, a key to find and a
+        // chest to unlock with it. This plays the route its README
+        // describes.
+        use super::super::sim::{Event, Machine};
+        let main = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("docs/tutorial/10-the-keepers-logbook/island.qv");
+        let bytes = std::fs::read(&main).unwrap();
+        let (mut host, identity) = crate::FsHost::new(&main).unwrap();
+        let main = crate::load::Main {
+            name: "island.qv",
+            identity,
+            bytes: &bytes,
+        };
+        let (game, report) =
+            crate::check_program(main, &mut host, &mut crate::read_bounded(1 << 20));
+        let game = game.unwrap_or_else(|| panic!("{}", report.render()));
+        assert!(report.diagnostics.is_empty(), "{}", report.render());
+        let item = |name: &str| 1 + game.managed.iter().position(|o| o.name == name).unwrap();
+        let (key, shut, open) = (item("key"), item("shut_chest"), item("open_chest"));
+        let logbook = item("logbook");
+        let resources = lowered(&game).unwrap();
+        let mut game =
+            Machine::with_items(resources.logics, &resources.items).with_words(&resources.words);
+        const RIGHT: u8 = 2;
+        const LEFT: u8 = 4;
+        const CARRIED: u8 = 255;
+        let drawn = |game: &Machine, x: u8, y: u8| {
+            game.objects.iter().any(|o| o.drawn && (o.x, o.y) == (x, y))
+        };
+        // Each line's messages start as given, and there are no others.
+        let play = |game: &mut Machine, lines: &[(&str, &[&str])]| {
+            for (line, starts) in lines {
+                assert!(!game.type_line(line), "{line}");
+                let printed = game.printed();
+                assert_eq!(printed.len(), starts.len(), "{line}: {printed:?}");
+                for (text, start) in printed.iter().zip(*starts) {
+                    assert!(text.starts_with(start), "{line}: {text}");
+                }
+            }
+        };
+
+        game.settle();
+        game.take();
+        play(
+            &mut game,
+            &[
+                ("look", &["The sand curves round"]),
+                ("look around", &["The sand curves round"]),
+                ("examine lighthouse", &["Its red and white paint"]),
+                ("take the lighthouse", &["You can't take that."]),
+                ("examine key", ABSENT),
+                ("examine shell", &["You hold it to your ear"]),
+                ("examine chest", ABSENT),
+            ],
+        );
+        assert!(!drawn(&game, 64, 154));
+        play(
+            &mut game,
+            &[("look at the boat", &["You look under the seat"])],
+        );
+        assert!(drawn(&game, 64, 154));
+        play(
+            &mut game,
+            &[
+                ("look at boat", &["It is an old rowing boat"]),
+                ("pick up the key", &["Taken."]),
+                ("examine key", &["It is heavy and rusty."]),
+                ("read key", &["There is nothing written on it."]),
+                ("unlock boat with key", &["That doesn't work."]),
+                ("unlock boat", MISUNDERSTOOD),
+                // Found only once, though it is dropped and taken again.
+                ("put down key", &["Dropped."]),
+                ("examine boat", &["It is an old rowing boat"]),
+                ("take key", &["Taken."]),
+            ],
+        );
+
+        game.walk(RIGHT);
+        game.take();
+        play(
+            &mut game,
+            &[
+                ("look", &["Cliffs shelter the cove. There is a rock pool"]),
+                ("examine candle", &["You see nothing special about it."]),
+                ("pick up stub", &["Taken."]),
+            ],
+        );
+        game.walk(RIGHT);
+        game.take();
+        let mouth = game.room();
+        assert!(drawn(&game, 46, 136));
+        assert_eq!((game.items[shut], game.items[open]), (mouth, 0));
+        play(
+            &mut game,
+            &[
+                ("look", &["An old sea chest stands where"]),
+                ("examine box", &["It is an old sea chest"]),
+                ("take chest", &["You can't take that."]),
+                ("examine logbook", ABSENT),
+                ("unlock chest with candle", &["That doesn't work."]),
+                ("unlock chest with shell", NOT_CARRIED),
+            ],
+        );
+        let before = game.save();
+        play(
+            &mut game,
+            &[("open the chest with the key", &["The key grates"])],
+        );
+        assert_eq!((game.items[shut], game.items[open]), (0, mouth));
+        assert!(drawn(&game, 46, 136) && drawn(&game, 64, 142));
+        play(
+            &mut game,
+            &[
+                ("unlock chest with key", &["It is open already."]),
+                ("look", &["An old sea chest stands open"]),
+                ("examine chest", &["Its lid is up."]),
+                ("read logbook", NOT_CARRIED),
+                ("pick up book", &["Taken."]),
+                (
+                    "look at book",
+                    &["You see nothing special about it.", "Its pages are full"],
+                ),
+                ("read book", &["The last page says", "For whoever keeps"]),
+            ],
+        );
+        assert_eq!(game.items[logbook], CARRIED);
+
+        // The pool has no `on look` of its own, so its area's runs, and its
+        // `on drop` is for whatever is dropped.
+        game.walk(RIGHT);
+        game.take();
+        play(
+            &mut game,
+            &[
+                ("look", &["You are under the headland"]),
+                ("drop key", &["Dropped.", "The sound echoes"]),
+                ("put down book", &["Dropped.", "The sound echoes"]),
+            ],
+        );
+        assert_eq!(game.items[key], game.room());
+
+        // The chest stays open when you come back, and is shut again in a
+        // game saved before it was opened.
+        game.walk(LEFT);
+        game.take();
+        assert_eq!((game.items[shut], game.items[open]), (0, mouth));
+        assert!(drawn(&game, 46, 136));
+        game.restore(&before);
+        game.take();
+        assert_eq!((game.items[shut], game.items[open]), (mouth, 0));
+        play(
+            &mut game,
+            &[
+                ("look", &["An old sea chest stands where"]),
+                ("examine book", ABSENT),
+            ],
+        );
+
+        // At high tide, on the third visit to the cove, the pool is covered.
+        for edge in [LEFT, LEFT, RIGHT] {
+            game.walk(edge);
+        }
+        game.take();
+        play(
+            &mut game,
+            &[("look", &["Cliffs shelter the cove. The sea has covered"])],
+        );
+        assert!(!game.type_line("i"));
+        let carried = game.take();
+        let [Event::Inventory(items)] = &carried[..] else {
+            panic!("{carried:?}");
+        };
+        assert!(items.contains(&(key as u8)) && !items.contains(&(logbook as u8)));
+    }
+
+    #[test]
     fn area_lifetimes_with_saving_and_restarting() {
         let (north, east, south, west) = (1, 2, 3, 4);
         let mut game = machine("b2");
