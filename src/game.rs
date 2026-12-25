@@ -39,8 +39,9 @@ pub struct Game {
     /// Where `ego` is when the game starts. A game whose `ego` has a view
     /// always has one.
     pub ego_position: Option<Position>,
-    /// Game-global bindings, in declaration order, which is the order they
-    /// are initialized in when the game starts or restarts.
+    /// Game-global bindings, and those of objects, in declaration order,
+    /// which is the order they are initialized in when the game starts or
+    /// restarts.
     pub globals: Vec<Binding>,
     /// The unmanaged objects, in the order of their first declarations.
     pub objects: Vec<Object>,
@@ -886,6 +887,12 @@ pub struct Binding {
     pub ty: Type,
     /// The initializer, which only uses bindings declared before this one.
     pub value: Expr,
+    /// Whether it is an object's own, so its initializer's value must be
+    /// known when the game is compiled.
+    pub object: bool,
+    /// Whether anything refers to it. This is only worked out for an
+    /// object's own, which takes no storage if nothing does.
+    pub used: bool,
 }
 
 /// A binding a statement or expression refers to.

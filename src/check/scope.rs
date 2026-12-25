@@ -14,7 +14,14 @@
 //! looked up in the innermost block first, then outwards, then in the room,
 //! the areas from the innermost outwards, and the game. Declaring a name
 //! twice in the same scope is an error.
+//!
+//! An object's own bindings last for the whole game, as global ones do. Its
+//! handlers see them from their declarations onwards, shadowing global
+//! bindings. Everything else names the object, as in `lantern.$lit`, and
+//! can do so before the object is declared, except in the initializers of
+//! global bindings and of objects', which are worked out in source order.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use crate::ast::{self, AreaDecl, BinaryOp, Ident, Item, Program, RoomDecl};
@@ -22,7 +29,7 @@ use crate::diagnostic::Diagnostic;
 use crate::game::{Binding, Expr, Local, Type, Var};
 use crate::source::Span;
 
-use super::Objects;
+use super::{Kind, Objects};
 
 /// A declared binding, as the checker sees it.
 struct Decl {
@@ -37,6 +44,8 @@ struct Decl {
     ty: Option<Type>,
     /// Where the binding becomes visible: the end of its declaration.
     visible_from: usize,
+    /// Whether anything refers to it.
+    used: Cell<bool>,
 }
 
 impl Decl {
@@ -48,6 +57,7 @@ impl Decl {
             mutable: binding.mutable,
             ty: None,
             visible_from: binding.value.span().end,
+            used: Cell::new(false),
         }
     }
 }
@@ -109,6 +119,16 @@ impl<'a> Bindings<'a> {
     }
 }
 
+/// An object's own bindings, by name.
+#[derive(Default)]
+struct State<'a> {
+    /// Those whose initializers have been checked: indexes into the list of
+    /// [`Scope::globals`].
+    index: HashMap<&'a str, usize>,
+    /// Every one, checked or not: the first declaration's name.
+    declared: HashMap<&'a str, Span>,
+}
+
 /// A block of a handler, or the handler's own body, being checked.
 #[derive(Default)]
 struct Frame<'a> {
@@ -125,7 +145,13 @@ struct Frame<'a> {
 /// the room being checked, if any, and of the blocks being checked in its
 /// handler or in an area's handler.
 pub struct Scope<'a> {
+    /// The global bindings. The list also holds the objects' own, which are
+    /// only found by name in `states`.
     globals: Bindings<'a>,
+    /// The bindings of each object that has any, by its name.
+    states: HashMap<&'a str, State<'a>>,
+    /// The object whose bindings or handlers are being checked.
+    object: Option<&'a str>,
     /// The bindings of each area, by index into the game's areas.
     areas: Vec<Bindings<'a>>,
     /// The name of each area.
@@ -179,6 +205,19 @@ impl<'a> Scope<'a> {
                     .push((index, binding.name.span));
             }
         }
+        let mut states: HashMap<&str, State> = HashMap::new();
+        for item in &program.items {
+            // `ego` cannot have any, which is reported.
+            if let Item::Object(object) = item
+                && object.name.name != "ego"
+            {
+                for binding in &object.bindings {
+                    let state = states.entry(&object.name.name).or_default();
+                    let name = &binding.name;
+                    state.declared.entry(&name.name).or_insert(name.span);
+                }
+            }
+        }
         let room_decls = rooms;
         let mut rooms: HashMap<&str, [Option<(&str, Span)>; 2]> = HashMap::new();
         for room in room_decls.iter().flat_map(|fragments| fragments.iter()) {
@@ -194,6 +233,8 @@ impl<'a> Scope<'a> {
         }
         Scope {
             globals: Bindings::new(globals),
+            states,
+            object: None,
             areas: areas
                 .iter()
                 .map(|&area| Bindings::new(area_bindings(area)))
@@ -248,6 +289,40 @@ impl<'a> Scope<'a> {
         checked.map(|(value, ty)| new_binding(binding, ty, value))
     }
 
+    /// Checks a binding of object `object` and declares it, in source order
+    /// among the global bindings.
+    pub fn object_binding(
+        &mut self,
+        object: &'a str,
+        binding: &'a ast::Binding,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Option<Binding> {
+        self.object = Some(object);
+        let checked = self.initializer(binding, diagnostics);
+        self.object = None;
+        let mut decl = Decl::new(binding);
+        decl.ty = checked.as_ref().map(|(_, ty)| *ty);
+        let index = self.globals.list.len();
+        self.globals.list.push(decl);
+        // Found from here on, so not in its own initializer.
+        let name = &binding.name;
+        let state = self.states.get_mut(object).expect("an object's bindings");
+        if state.index.contains_key(name.name.as_str()) {
+            diagnostics.push(redeclared(name, state.declared[name.name.as_str()]));
+        } else {
+            state.index.insert(&name.name, index);
+        }
+        checked.map(|(value, ty)| Binding {
+            object: true,
+            ..new_binding(binding, ty, value)
+        })
+    }
+
+    /// Whether anything checked so far refers to global binding `index`.
+    pub fn used(&self, index: usize) -> bool {
+        self.globals.list[index].used.get()
+    }
+
     /// Starts checking the room whose fragments are `room`, in the areas
     /// `chain`, outermost first. Its bindings, from all of its fragments,
     /// are then declared with [`Scope::room_binding`].
@@ -267,13 +342,21 @@ impl<'a> Scope<'a> {
         self.enter(chain);
     }
 
-    /// Starts checking the handlers of an object, which see only the
-    /// global bindings.
-    pub fn enter_object(&mut self) {
+    /// Starts checking the handlers of object `object`, which see only its
+    /// own bindings and the global ones.
+    pub fn enter_object(&mut self, object: &'a str) {
+        self.enter_verb();
+        self.object = Some(object);
+    }
+
+    /// Starts checking a verb's `default` block, which sees only the global
+    /// bindings.
+    pub fn enter_verb(&mut self) {
         self.enter_area(Vec::new());
     }
 
     fn enter(&mut self, chain: Vec<usize>) {
+        self.object = None;
         self.chain = chain;
         self.locals.clear();
         self.local_names.clear();
@@ -434,13 +517,20 @@ impl<'a> Scope<'a> {
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<(Var, Expr)> {
         let target = &assign.target;
-        let found = self.lookup(target, diagnostics);
+        let found = match &assign.object {
+            Some(object) => self.object_var(object, target, diagnostics),
+            None => self.lookup(target, diagnostics),
+        };
+        let written = match &assign.object {
+            Some(object) => &format!("{}.{}", object.name, target.name),
+            None => &target.name,
+        };
         let value = self.typed(&assign.value, diagnostics);
         let (var, decl) = found?;
         if !decl.mutable {
             diagnostics.push(
-                Diagnostic::error(format!("cannot assign to `{}`", target.name))
-                    .with_span(target.span)
+                Diagnostic::error(format!("cannot assign to `{written}`"))
+                    .with_span(assign.target_span())
                     .with_note_at(
                         decl.keyword,
                         "it is declared with `let`, so it is immutable",
@@ -455,9 +545,8 @@ impl<'a> Scope<'a> {
         {
             diagnostics.push(
                 Diagnostic::error(format!(
-                    "`{}=` takes integers, but `{}` is {}",
+                    "`{}=` takes integers, but `{written}` is {}",
                     op.symbol(),
-                    target.name,
                     ty.noun()
                 ))
                 .with_span(assign.op_span)
@@ -469,7 +558,7 @@ impl<'a> Scope<'a> {
         if value_ty != ty {
             diagnostics.push(
                 mismatch(assign.value.span(), ty, value_ty)
-                    .with_note_at(decl.span, format!("`{}` is {}", target.name, ty.noun())),
+                    .with_note_at(decl.span, format!("`{written}` is {}", ty.noun())),
             );
             return None;
         }
@@ -499,8 +588,10 @@ impl<'a> Scope<'a> {
                             .map(|index| (Var::Area(area, index), &bindings.list[index]))
                     })
                     .or_else(|| {
-                        self.globals
-                            .visible(&name.name, at)
+                        let own = self.object.and_then(|object| self.states.get(object));
+                        own.and_then(|state| state.index.get(name.name.as_str()).copied())
+                            .filter(|&index| self.globals.list[index].visible_from <= at)
+                            .or_else(|| self.globals.visible(&name.name, at))
                             .map(|index| (Var::Global(index), &self.globals.list[index]))
                     }),
             },
@@ -509,7 +600,77 @@ impl<'a> Scope<'a> {
             diagnostics.push(self.not_found(name));
             return None;
         };
+        decl.used.set(true);
         Some((var, decl))
+    }
+
+    /// Finds the binding `object.name` refers to.
+    fn object_var(
+        &self,
+        object: &Ident,
+        name: &Ident,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Option<(Var, &Decl)> {
+        let state = self.states.get(object.name.as_str());
+        let index = state.and_then(|state| state.index.get(name.name.as_str()));
+        // A name declared as something else too has been reported.
+        if let Some(&index) = index {
+            let decl = &self.globals.list[index];
+            decl.used.set(true);
+            return Some((Var::Global(index), decl));
+        }
+        diagnostics.push(self.no_object_var(object, name));
+        None
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn no_object_var(&self, object: &Ident, name: &Ident) -> Diagnostic {
+        let written = format!("{}.{}", object.name, name.name);
+        let state = self.states.get(object.name.as_str());
+        if let Some(&span) = state.and_then(|state| state.declared.get(name.name.as_str())) {
+            // It is not checked yet, so this is an initializer.
+            let error = Diagnostic::error(format!("cannot use `{written}` here"))
+                .with_span(object.span.to(name.span));
+            return if span.start < name.span.start {
+                error.with_note("a variable cannot be used in its own initializer")
+            } else {
+                error
+                    .with_note_at(span, format!("`{}` is declared later, here", name.name))
+                    .with_note(
+                        "the first values of global variables and of objects' are worked out in \
+                         the order they are declared",
+                    )
+            };
+        }
+        match self.objects.names.get(object.name.as_str()) {
+            Some(&(Kind::Object, declared)) => {
+                let error =
+                    Diagnostic::error(format!("`{}` has no variable `{}`", object.name, name.name))
+                        .with_span(name.span)
+                        .with_note_at(declared, format!("`{}` is declared here", object.name));
+                match self.globals.declared.get(name.name.as_str()) {
+                    Some(&global) => error.with_note_at(
+                        global,
+                        format!("`{}` is a global variable, used by itself", name.name),
+                    ),
+                    None => error,
+                }
+            }
+            Some(&(kind, declared)) => {
+                Diagnostic::error("only an object's variable can be used through its name")
+                    .with_span(object.span)
+                    .with_label(format!(
+                        "`{}` is {} {}",
+                        object.name,
+                        kind.article(),
+                        kind.noun()
+                    ))
+                    .with_note_at(declared, "declared here")
+            }
+            None => Diagnostic::error(format!("cannot find object `{}`", object.name))
+                .with_span(object.span),
+        }
     }
 
     fn not_found(&self, name: &Ident) -> Diagnostic {
@@ -537,6 +698,10 @@ impl<'a> Scope<'a> {
                     .iter()
                     .rev()
                     .find_map(|&area| self.areas[area].declared.get(key))
+            })
+            .or_else(|| {
+                let own = self.object.and_then(|object| self.states.get(object));
+                own.and_then(|state| state.declared.get(key))
             })
             .or_else(|| self.globals.declared.get(key));
         if let Some(&span) = declared {
@@ -571,6 +736,25 @@ impl<'a> Scope<'a> {
             .into_iter()
             .flatten()
             .find(|(area, _)| !self.chain.contains(area));
+        // The first declared, as a map has no order of its own.
+        let object = self
+            .states
+            .iter()
+            .filter_map(|(object, state)| Some((state.declared.get(key)?, object)))
+            .min_by_key(|(span, _)| span.start);
+        if area.is_none()
+            && let Some((&span, object)) = object
+        {
+            return error
+                .with_note_at(
+                    span,
+                    format!("a variable `{}` is declared in object `{object}`", name.name),
+                )
+                .with_note(format!(
+                    "outside the object, write `{object}.{}`; to print it, copy it to a `let` first",
+                    name.name
+                ));
+        }
         match area {
             Some(&(area, span)) => error
                 .with_note_at(
@@ -612,6 +796,16 @@ impl<'a> Scope<'a> {
                     Expr::Var {
                         var,
                         span: name.span,
+                    },
+                    decl.ty?,
+                ))
+            }
+            ast::Expr::ObjectVar { object, name } => {
+                let (var, decl) = self.object_var(object, name, diagnostics)?;
+                Some((
+                    Expr::Var {
+                        var,
+                        span: expr.span(),
                     },
                     decl.ty?,
                 ))
@@ -818,6 +1012,8 @@ fn new_binding(binding: &ast::Binding, ty: Type, value: Expr) -> Binding {
         mutable: binding.mutable,
         ty,
         value,
+        object: false,
+        used: true,
     }
 }
 

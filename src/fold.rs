@@ -337,12 +337,23 @@ impl Folder {
     /// Folds a binding's initializer, and returns the binding's value if it
     /// is a `let` with a known value.
     fn binding(&mut self, binding: &Binding) -> (Binding, Option<Value>) {
+        let errors = self.diagnostics.len();
         let value = self.expr(&binding.value);
-        let known = if binding.mutable {
-            None
-        } else {
-            self.limits.known(&value)
-        };
+        let known = self.limits.known(&value);
+        if binding.object && known.is_none() && self.diagnostics.len() == errors {
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "the first value of `{}` must be known when the game is compiled",
+                    binding.name
+                ))
+                .with_span(binding.value.span())
+                .with_note(
+                    "an object's variables are set before anything else runs; use literals, \
+                     `let` bindings with known values, and operators on them",
+                ),
+            );
+        }
+        let known = known.filter(|_| !binding.mutable);
         // Built field by field, so that the original initializer is not
         // copied only to be replaced.
         (
@@ -352,6 +363,8 @@ impl Folder {
                 mutable: binding.mutable,
                 ty: binding.ty,
                 value,
+                object: binding.object,
+                used: binding.used,
             },
             known,
         )
@@ -935,6 +948,17 @@ mod tests {
         (text, result)
     }
 
+    /// As [`folded`], for a game whose bindings are errors, and which may
+    /// have a view.
+    fn folded_errors(items: &str) -> (String, Vec<Diagnostic>) {
+        let text = format!("{items}\nobject ego {{ location = r; }}\nroom r {{}}");
+        let program = parse_source(SourceFile::new("t.qv", &text)).unwrap();
+        let mut read = |_, _: &str| Ok(Vec::new());
+        let (game, diagnostics) = crate::check::check(&program, &mut read);
+        let game = game.unwrap_or_else(|| panic!("{diagnostics:?}"));
+        (text, fold(&game, AGI).unwrap_err())
+    }
+
     /// The source text of `expr`.
     fn source<'a>(text: &'a str, expr: &Expr) -> &'a str {
         let span = expr.span();
@@ -1085,6 +1109,61 @@ mod tests {
         let errors = errors("area a { let $big = 200 * 2; room s {} }", "");
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].1, "200 * 2");
+    }
+
+    #[test]
+    fn first_values_of_objects_bindings() {
+        let (text, result) = folded(
+            "let $a = 2; object lamp { let $b = $a * 3; var $c = $b > 5; } let $d = lamp.$b + 1;",
+            "on enter { lamp.$c = lamp.$b == 6; }",
+        );
+        let folded = result.unwrap();
+        let values: Vec<String> = folded
+            .globals
+            .iter()
+            .map(|b| describe(&text, &b.value))
+            .collect();
+        assert_eq!(
+            values,
+            [
+                "2 <- 2",
+                "6 <- $a * 3",
+                "true <- $b > 5",
+                "7 <- lamp.$b + 1"
+            ]
+        );
+        let Stmt::Assign { value, .. } = &folded.rooms[0].on_enter[0] else {
+            panic!("expected an assignment");
+        };
+        assert_eq!(describe(&text, value), "true <- lamp.$b == 6");
+
+        let errors = |items: &str| -> Vec<(String, String)> {
+            let (text, result) = folded_errors(items);
+            result
+                .into_iter()
+                .map(|d| {
+                    let span = d.span.expect("a span");
+                    (d.message, text[span.start..span.end].to_string())
+                })
+                .collect()
+        };
+        let unknown = |name: &str, at: &str| {
+            let message =
+                format!("the first value of `{name}` must be known when the game is compiled");
+            (message, at.to_string())
+        };
+        assert_eq!(
+            errors("var $n = 1; object lamp { var $c = $n + 1; let $d = lamp.is_in(r); }"),
+            [unknown("$c", "$n + 1"), unknown("$d", "lamp.is_in(r)")]
+        );
+        assert_eq!(
+            errors(
+                "unmanaged object crab { view = v; var $c = crab.x(); } view v { file = \"v\"; }"
+            ),
+            [unknown("$c", "crab.x()")]
+        );
+        // A value that is known, but not one the target has, is one error.
+        assert_eq!(errors("object lamp { var $c = 200 + 100; }").len(), 1);
     }
 
     #[test]

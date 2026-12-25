@@ -664,7 +664,8 @@ pub struct Storage {
     walkers: Vec<Option<Walker>>,
     /// What each that can touch `ego` needs, likewise, which comes after that.
     touchers: Vec<Option<Toucher>>,
-    /// For each global binding; `None` for a `let` with a known value.
+    /// For each global binding and each of an object's; `None` for a `let`
+    /// with a known value, and for one of an object's that is never used.
     globals: Vec<Option<Slot>>,
     /// What is free after the global bindings, for temporaries in the main
     /// logic.
@@ -835,7 +836,9 @@ fn slots(
     bindings
         .iter()
         .map(|binding| {
-            if !binding.mutable && matches!(binding.value, Expr::Int { .. } | Expr::Bool { .. }) {
+            if !binding.used
+                || !binding.mutable && matches!(binding.value, Expr::Int { .. } | Expr::Bool { .. })
+            {
                 return None;
             }
             let (pool, slot, kind): (&mut Pool, fn(u8) -> Slot, usize) = match binding.ty {
@@ -866,8 +869,8 @@ fn out_of_storage(span: Span, ty: Type, size: usize) -> Diagnostic {
         .with_span(span)
         .with_note(format!(
             "Questive can use {size} of AGI's 256 {slots}, for the global bindings, the \
-             bindings of every area, the bindings of one room, the live bindings of a \
-             handler and the values an expression works out on the way"
+             bindings of objects and of every area, the bindings of one room, the live \
+             bindings of a handler and the values an expression works out on the way"
         ))
 }
 
@@ -3223,8 +3226,8 @@ mod tests {
         assert_eq!(
             errors[0].notes[0].message,
             "Questive can use 218 of AGI's 256 variables, for the global bindings, the \
-             bindings of every area, the bindings of one room, the live bindings of a \
-             handler and the values an expression works out on the way"
+             bindings of objects and of every area, the bindings of one room, the live \
+             bindings of a handler and the values an expression works out on the way"
         );
         let flags: String = (0..222).map(|i| format!("var $f{i} = true;")).collect();
         let errors = lower(&flags, "").unwrap_err();
@@ -3233,6 +3236,16 @@ mod tests {
         // The room's bindings count too.
         let globals: String = (0..218).map(|i| format!("var $v{i} = 1;")).collect();
         let errors = lower(&globals, "var $r = 1;").unwrap_err();
+        assert_eq!(
+            errors[0].message,
+            "not enough AGI variables for this integer"
+        );
+        // An object's bindings do if they are used, and can be the first
+        // that does not fit.
+        let lamp = "object lamp { var $n = 1; let $m = 2; }";
+        lower(&format!("{globals} {lamp}"), "on enter { $v0 = lamp.$m; }").unwrap();
+        let errors = lower(&format!("{globals} {lamp}"), "on enter { lamp.$n = 1; }").unwrap_err();
+        assert_eq!(errors.len(), 1);
         assert_eq!(
             errors[0].message,
             "not enough AGI variables for this integer"

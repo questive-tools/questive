@@ -39,13 +39,15 @@ pub struct Ident {
     pub span: Span,
 }
 
-/// `[managed | unmanaged] object NAME { PROPERTY = VALUE; ... on EVENT { ... } ... }`
+/// `[managed | unmanaged] object NAME { PROPERTY = VALUE; ... BINDING ... on EVENT { ... } ... }`
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObjectDecl {
     /// `managed` or `unmanaged`, if written.
     pub modifier: Option<Modifier>,
     pub name: Ident,
     pub properties: Vec<Property>,
+    /// The object's own bindings, in order.
+    pub bindings: Vec<Binding>,
     /// The `on take` and `on drop` handlers, or any other event, which the
     /// checker reports.
     pub handlers: Vec<Handler>,
@@ -188,16 +190,28 @@ pub struct With {
     pub span: Span,
 }
 
-/// `$NAME OP VALUE;`, where `OP` is `=` or a compound assignment such as
-/// `+=`.
+/// `$NAME OP VALUE;` or `OBJECT.$NAME OP VALUE;`, where `OP` is `=` or a
+/// compound assignment such as `+=`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Assign {
+    /// The object whose binding it is, if it is named.
+    pub object: Option<Ident>,
     /// The variable, including its `$`.
     pub target: Ident,
     /// The operator a compound assignment applies, or `None` for `=`.
     pub op: Option<BinaryOp>,
     pub op_span: Span,
     pub value: Expr,
+}
+
+impl Assign {
+    /// What is assigned to, with its object if that is named.
+    pub fn target_span(&self) -> Span {
+        match &self.object {
+            Some(object) => object.span.to(self.target.span),
+            None => self.target.span,
+        }
+    }
 }
 
 /// `if CONDITION { ... }`, then any number of `else if CONDITION { ... }`,
@@ -293,6 +307,11 @@ pub enum Expr {
     },
     /// A variable, including its `$`.
     Var(Ident),
+    /// `OBJECT.$NAME`: a binding of an object, whose name includes its `$`.
+    ObjectVar {
+        object: Ident,
+        name: Ident,
+    },
     /// `!OPERAND`
     Not {
         op_span: Span,
@@ -323,6 +342,7 @@ impl Expr {
             Expr::Name(ident) | Expr::Var(ident) => ident.span,
             Expr::Not { op_span, operand } => op_span.to(operand.span()),
             Expr::Method(call) => call.span,
+            Expr::ObjectVar { object, name } => object.span.to(name.span),
             Expr::Binary { lhs, rhs, .. } => lhs.span().to(rhs.span()),
         }
     }
