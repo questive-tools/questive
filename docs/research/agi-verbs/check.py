@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Types at commands.qv, and at the keeper's chest example, off screen on
-ScummVM and on a stock interpreter.
+"""Types at commands.qv, responses.qv and the keeper's chest example, off screen
+on ScummVM and on a stock interpreter.
 
     python3 check.py INTERPRETERDIR [SCRIPT...]
 
-Compiles both games with target/debug/qvc, plays each script on both
-interpreters at once, and writes sheets of screenshots to target/commands and
-target/chest: SCRIPT-scummvm.png and SCRIPT-dosbox.png. INTERPRETERDIR and the
+Compiles the games with target/debug/qvc, plays each script on both
+interpreters at once, and writes sheets of screenshots to target/commands,
+target/responses and target/chest: SCRIPT-scummvm.png and SCRIPT-dosbox.png. INTERPRETERDIR and the
 programs needed are as for ../agi-scripted-motion/run.py.
 """
 import os
+import subprocess
 import sys
 
 sys.dont_write_bytecode = True
@@ -43,23 +44,45 @@ COMMANDS = {
                 + typed("look", key="F3") + " shot " + typed("examine gem", "examine box")
                 + " F3 .6 " + typed("go") + " shot",
 }
+RESPONSES = {
+    "responds": typed("unlock chest with iron", "unlock chest with stick",
+                      "unlock iron with brass", "unlock chest with chest", "open iron")
+                # The default runs once, and its count and the handler's are kept.
+                + " " + typed("unlock chest with brass") + " shot Return .4 "
+                + typed("unlock chest with iron", key="F1") + " "
+                + typed("unlock chest with brass", key="F2") + " "
+                + typed("open chest") + " shot " + typed("open brass"),
+    # push starts no message, so the next line is typed during its walk.
+    "hold": typed("ask") + " p u s h space r o c k Return "
+            + typed("ask", "poke rock", "ask") + " 7 " + typed("ask"),
+}
 CHEST = {
     "chest": ".5 shot Return .4 " + typed(
-        "look", "look at chest", "take chest", "light light", "light lantern",
-        "unlock chest with key", "take key", "open box with key", "look around",
-        "drop light", "light light"),
+        "look", "look at chest", "take chest", "examine light", "light light",
+        "light lantern", "unlock chest with key", "unlock chest with lantern", "take key",
+        "open box with key", "open box with key", "look at chest", "light key")
+        + " " + typed("examine lantern") + " shot Return",
+}
+GAMES = {
+    "commands": (COMMANDS, HERE + "/commands.qv"),
+    "responses": (RESPONSES, HERE + "/responses.qv"),
+    "chest": (CHEST, HERE + "/../../examples/the-keepers-chest/chest.qv"),
 }
 
 if __name__ == "__main__":
     if sys.argv[1] == "--play":
-        chest = sys.argv[2] in CHEST
-        main("chest" if chest else "commands", CHEST if chest else COMMANDS)
+        for game, (scripts, source) in GAMES.items():
+            if sys.argv[2] in scripts:
+                main(game, scripts, source=source)
         sys.exit()
     names = sys.argv[2:]
-    for game, scripts, source in (
-            ("commands", COMMANDS, HERE + "/commands.qv"),
-            ("chest", CHEST, HERE + "/../../examples/the-keepers-chest/chest.qv")):
-        wanted = [name for name in names if name in scripts]
-        if wanted or not names:
-            sys.argv[2:] = wanted
-            main(game, scripts, source=source)
+    if names and any(set(names) <= set(scripts) for scripts, _ in GAMES.values()):
+        for game, (scripts, source) in GAMES.items():
+            if names[0] in scripts:
+                main(game, scripts, source=source)
+        sys.exit()
+    # Each game's scripts at the same time.
+    wanted = [[name for name in scripts if not names or name in names]
+              for scripts, _ in GAMES.values()]
+    runs = [subprocess.Popen([sys.executable, *sys.argv[:2], *some]) for some in wanted if some]
+    sys.exit(max([run.wait() for run in runs]))
