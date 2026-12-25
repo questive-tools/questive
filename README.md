@@ -118,6 +118,8 @@ cargo build --release
 
 `cargo run` runs `qvc`; run the formatter with `cargo run --bin qvfmt`.
 
+[web/](https://github.com/questive-tools/questive/tree/main/web) builds the compiler for web pages.
+
 Before submitting changes, run:
 
 ```sh

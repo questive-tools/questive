@@ -438,6 +438,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "questive-web"
+version = "0.0.0"
+dependencies = [
+ "questive",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"

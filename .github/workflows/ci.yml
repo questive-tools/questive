@@ -52,6 +52,24 @@ jobs:
       - name: Check Questive source with qvfmt
         run: cargo run --locked --bin qvfmt -- --check .
 
+  web:
+    name: Compiler for web pages
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+          components: clippy
+      # The shared workflow only checks the main package.
+      - run: cargo clippy --locked -p questive-web --all-targets -- -D warnings
+      - run: cargo test --locked -p questive-web
+      - run: cargo build --locked -p questive-web --profile web --target wasm32-unknown-unknown
+      - name: Compare it with qvc
+        run: |
+          cargo build --locked
+          node web/test.mjs target/debug/qvc target/wasm32-unknown-unknown/web/questive_web.wasm
+
   tutorial:
     name: Tutorial games
     runs-on: ubuntu-latest
