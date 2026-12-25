@@ -1208,7 +1208,7 @@ M8 adds no `look` or `examine`, no author-declared verbs, no indirect objects or
 
 ### Verbs
 
-Accepted for M9 (#209), and partly implemented for AGI 2 (see [the AGI backend](agi-backend.md#verbs)): a game can declare verbs, and objects, rooms and areas can respond to them, and rooms and areas to `take` and `drop`. Sentences added to `take` and `drop` are not implemented yet. [The keeper's chest](examples/the-keepers-chest/README.md) is an example.
+Accepted for M9 (#209), and implemented for AGI 2 (see [the AGI backend](agi-backend.md#verbs)). [The keeper's chest](examples/the-keepers-chest/README.md) is an example.
 
 An author declares a verb with the sentences that mean it and what it does by default. Objects, rooms and areas can respond to it in their own way:
 
@@ -1262,7 +1262,7 @@ The interpreter facts behind this are in [the research](research/agi-verbs.md).
 - `verb` and `default` are contextual keywords, so they remain available as names.
 - **Verbs have names of their own.** A verb's name is only used after `verb` and `on`, so an object, room, area or resource may have the same name: a game can have a verb `light` and an object `light`. A verb cannot have the name of an event, such as `enter`, `key` or `touch`.
 - **A verb can be reopened,** like other [named declarations](#open-named-declarations). Each fragment's `grammar` adds sentences to it. Other properties conflict when they are given twice, but sentences add up, as handlers do.
-- `take` and `drop` are already declared, with their own `default`. An author can reopen them to add sentences: `verb take { grammar = "pick up <object>"; }`. A `default` there is an error.
+- `take` and `drop` are already declared, with their own `default`. An author can reopen them to add sentences: `verb take { grammar = "pick up <object>"; }`. A sentence of `take` names one `<object>`, and one of `drop` names one `<held>`, as what is dropped must be carried. A `default` there is an error.
 - **`inventory` stays entirely built in.** It cannot be reopened, and `on inventory` is a source-located error in objects, rooms and areas. So `inventory`, `i` and Tab always do the same thing.
 
 **Sentences.**
