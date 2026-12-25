@@ -163,6 +163,9 @@ pub enum Instr {
     /// `put(iN, vM)`: moves inventory item N to the room numbered by
     /// variable M.
     Put(u8, u8),
+    /// `get.room.v(vN, vM)`: the room of the inventory item numbered by
+    /// variable N, 255 if it is carried, into variable M.
+    GetRoomV(u8, u8),
     /// `save.game()`: asks the player where and under what description to
     /// save the game, and saves it.
     SaveGame,
@@ -222,9 +225,10 @@ pub enum Cond {
     Not(Box<Cond>),
     /// `said(GROUP, ...)`: whether the line typed this cycle is these word
     /// groups, if no `said()` has matched it yet. A match marks it matched
-    /// (flag 4).
+    /// (flag 4). Group 1 matches any word, and 9999 the rest of the line,
+    /// even nothing.
     Said(Vec<u16>),
-    /// `COND && COND && ...`
+    /// `COND && COND && ...`. The interpreter runs none after one that fails.
     All(Vec<Cond>),
 }
 
@@ -298,6 +302,7 @@ pub fn encode(code: &[Instr]) -> Result<Vec<u8>, TooLarge> {
             Instr::Get(item) => out.extend([0x5C, *item]),
             Instr::Drop(item) => out.extend([0x5E, *item]),
             Instr::Put(item, var) => out.extend([0x5F, *item, *var]),
+            Instr::GetRoomV(item, room) => out.extend([0x61, *item, *room]),
             Instr::SaveGame => out.push(0x7D),
             Instr::RestoreGame => out.push(0x7E),
             Instr::RestartGame => out.push(0x80),

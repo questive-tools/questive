@@ -51,6 +51,19 @@ pub struct Game {
     pub verbs: Vec<Verb>,
 }
 
+impl Game {
+    /// The statements that typed commands can run: every `on take` and `on
+    /// drop`, and every verb's `default` block.
+    pub fn commanded(&self) -> impl Iterator<Item = &[Stmt]> {
+        self.managed
+            .iter()
+            .flat_map(|object| [&object.on_take, &object.on_drop])
+            .flatten()
+            .chain(self.verbs.iter().map(|verb| &verb.default))
+            .map(Vec::as_slice)
+    }
+}
+
 /// An unmanaged object: decoration, with a view, that handlers can show,
 /// animated, until the room is left.
 #[derive(Clone, Debug, PartialEq, Eq)]

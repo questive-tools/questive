@@ -467,12 +467,23 @@ impl Machine {
     /// cycle, as the interpreter does with keys pressed between two cycles,
     /// and runs the cycle.
     pub fn press_keys(&mut self, keys: &[(u8, u8)]) -> bool {
+        self.set_controllers(keys);
+        self.cycle()
+    }
+
+    /// Presses the key with scan code `scan`, then types `line` and presses
+    /// Enter, all before the cycle that reads both, and runs the cycle.
+    pub fn press_and_type(&mut self, scan: u8, line: &str) -> bool {
+        self.set_controllers(&[(0, scan)]);
+        self.type_line(line)
+    }
+
+    fn set_controllers(&mut self, keys: &[(u8, u8)]) {
         for &[a, s, controller] in &self.keys {
             if keys.contains(&(a, s)) {
                 self.controllers[usize::from(controller)] = true;
             }
         }
-        self.cycle()
     }
 
     /// Runs one cycle, reading `line` first, if any: the interpreter clears
@@ -820,6 +831,10 @@ impl Machine {
                     *self.item(arg(0)) = self.vars[var(1)];
                     3
                 }
+                0x61 => {
+                    self.vars[var(1)] = self.items[self.item_number(self.vars[var(0)])];
+                    3
+                }
                 0x78 => {
                     self.input = true;
                     1
@@ -991,9 +1006,21 @@ impl Machine {
     /// Whether `said()` with `groups` matches the line, as `Said` in Sierra's
     /// `DOTEST.ASM` does: only while a line is received and unmatched, word
     /// by word, with group 1 matching any word and 9999 the rest of the
-    /// line. The tests' games use neither. A match sets the said flag.
+    /// line, even nothing. A match sets the said flag.
     fn said_matches(&self, groups: &[u16]) -> bool {
-        self.flags[INPUT] && !self.flags[SAID] && groups == self.said.as_slice()
+        let (groups, said) = match groups {
+            [groups @ .., 9999] if groups.len() <= self.said.len() => {
+                (groups, &self.said[..groups.len()])
+            }
+            _ => (groups, self.said.as_slice()),
+        };
+        self.flags[INPUT]
+            && !self.flags[SAID]
+            && groups.len() == said.len()
+            && groups
+                .iter()
+                .zip(said)
+                .all(|(&g, &word)| g == 1 || g == word)
     }
 
     /// Parses a typed line as `PARSE.C` does: lower-cased, without `'`,
@@ -1077,7 +1104,9 @@ impl Machine {
                         .chunks(2)
                         .map(|group| u16::from_le_bytes([group[0], group[1]]))
                         .collect();
-                    let matched = self.said_matches(&groups);
+                    // The interpreter does not run a test after one that
+                    // fails, so this one cannot mark the line matched.
+                    let matched = holds && self.said_matches(&groups);
                     if matched {
                         self.flags[SAID] = true;
                     }
