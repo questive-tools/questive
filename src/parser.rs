@@ -41,7 +41,7 @@
 use crate::ast::{
     AreaDecl, Assign, BinaryOp, Binding, Block, Branch, Call, DefaultBlock, Expr, FirstValue,
     Handler, HandlerArgs, Ident, If, Item, MethodCall, Modifier, ObjectDecl, Program, Property,
-    ResourceDecl, RoomDecl, Stmt, Use, VerbDecl, With,
+    PropertyDecl, PropertyType, ResourceDecl, RoomDecl, Stmt, Use, VerbDecl, With,
 };
 use crate::diagnostic::Diagnostic;
 use crate::lexer::{self, Token, TokenKind};
@@ -365,6 +365,7 @@ impl<'a> Parser<'a> {
             self.expect(TokenKind::LBrace, "`:` or `{`")?;
         }
         let mut properties = Vec::new();
+        let mut declared = Vec::new();
         let mut firsts = Vec::new();
         let mut bindings = Vec::new();
         let mut handlers = Vec::new();
@@ -375,6 +376,10 @@ impl<'a> Parser<'a> {
                 bindings.push(self.binding()?);
             } else if self.peek().kind == TokenKind::Var {
                 firsts.push(self.first_value()?);
+            } else if self.at_keyword("property")
+                && self.tokens[self.pos + 1].kind == TokenKind::Ident
+            {
+                declared.push(self.property_decl()?);
             } else {
                 let name = self.ident("`let`, `on`, `var`, a property name or `}`")?;
                 properties.push(self.property(name)?);
@@ -386,10 +391,67 @@ impl<'a> Parser<'a> {
             name,
             traits,
             properties,
+            declared,
             firsts,
             bindings,
             handlers,
         })
+    }
+
+    /// `property NAME : TYPE;` or `property NAME : TYPE = VALUE;`
+    fn property_decl(&mut self) -> Result<PropertyDecl, Diagnostic> {
+        self.bump();
+        let name = self.ident("a property name")?;
+        self.expect(TokenKind::Colon, "`:`")?;
+        let written = self.ident("a type")?;
+        let ty = PropertyType::ALL
+            .into_iter()
+            .find(|ty| ty.name() == written.name);
+        let Some(ty) = ty else {
+            return Err(
+                Diagnostic::error(format!("`{}` is not a property's type", written.name))
+                    .with_span(written.span)
+                    .with_note("the types are `object`, `room`, `view`, `string` and `integer`"),
+            );
+        };
+        let value = if self.peek().kind == TokenKind::Eq {
+            self.bump();
+            let value = self.expr()?;
+            self.expect(TokenKind::Semi, "`;`")?;
+            Some(value)
+        } else {
+            self.expect(TokenKind::Semi, "`=` or `;`")?;
+            None
+        };
+        Ok(PropertyDecl { name, ty, value })
+    }
+
+    /// The rest of `self.NAME` if `name` is `self`, and `NAME` is a property
+    /// and not a method being called. Otherwise `name` itself.
+    fn self_property(&mut self, name: Ident) -> Result<Ident, Diagnostic> {
+        // The last token is the end of the file, which is none of these.
+        if name.name != "self"
+            || self.peek().kind != TokenKind::Dot
+            || self.tokens[self.pos + 1].kind != TokenKind::Ident
+            || self.tokens[self.pos + 2].kind == TokenKind::LParen
+        {
+            return Ok(name);
+        }
+        self.bump();
+        let property = self.ident("a property name")?;
+        let name = Ident {
+            name: format!("self.{}", property.name),
+            span: name.span.to(property.span),
+        };
+        if self.peek().kind == TokenKind::Dot && self.tokens[self.pos + 1].kind == TokenKind::Var {
+            return Err(Diagnostic::error(format!(
+                "the variables of `{}` cannot be used yet",
+                name.name
+            ))
+            .with_span(name.span.to(self.tokens[self.pos + 1].span))
+            .with_note("which variables it has depends on which object it is"));
+        }
+        Ok(name)
     }
 
     /// `$NAME = VALUE;` directly in an object or a trait.
@@ -700,7 +762,21 @@ impl<'a> Parser<'a> {
             }
         }
         let name = self.ident("a statement or `}`")?;
+        let name = self.self_property(name)?;
         let next = self.peek();
+        if name.name.starts_with("self.")
+            && (next.kind == TokenKind::Eq
+                || ASSIGNMENTS.iter().any(|(kind, _)| *kind == next.kind))
+        {
+            return Err(
+                Diagnostic::error(format!("`{}` cannot be changed", name.name))
+                    .with_span(name.span)
+                    .with_note(
+                        "a property never changes as the game runs; what changes is a variable, \
+                         whose name starts with `$`",
+                    ),
+            );
+        }
         if next.kind == TokenKind::Eq {
             return Ok(Stmt::SetProperty(self.property(name)?));
         }
@@ -950,6 +1026,7 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Ident => {
                 let name = self.ident("a name")?;
+                let name = self.self_property(name)?;
                 if self.peek().kind != TokenKind::Dot {
                     return Ok(Expr::Name(name));
                 }
@@ -1091,6 +1168,7 @@ mod tests {
                 }],
                 traits: Vec::new(),
                 bindings: Vec::new(),
+                declared: Vec::new(),
                 firsts: Vec::new(),
                 handlers: Vec::new(),
             })
@@ -1278,7 +1356,7 @@ mod tests {
             Expr::Str { parts, .. } => format!("{parts:?}"),
             Expr::Int { digits, .. } => digits.clone(),
             Expr::Bool { value, .. } => value.to_string(),
-            Expr::Name(ident) | Expr::Var(ident) => ident.name.clone(),
+            Expr::Name(ident) | Expr::Var(ident) | Expr::Given(ident) => ident.name.clone(),
             Expr::ObjectVar { object, name } => format!("{}.{}", object.name, name.name),
             Expr::Not { operand, .. } => format!("!{}", show(operand)),
             Expr::Binary { op, lhs, rhs, .. } => {
@@ -2322,6 +2400,80 @@ mod tests {
             ),
         ] {
             assert_eq!(error_at(text), (message.to_string(), at), "{text}");
+        }
+    }
+
+    #[test]
+    fn trait_properties() {
+        let program = parse_text(
+            "trait T { property key : object; property property : string = \"x\"; property = 1; \
+             on use(self.key) { self.key.remove(); print(self.property); self.go(); } }",
+        )
+        .unwrap();
+        let [Item::Trait(decl)] = &program.items[..] else {
+            panic!("unexpected items: {:?}", program.items);
+        };
+        let declared: Vec<_> = decl
+            .declared
+            .iter()
+            .map(|property| {
+                let value = property.value.is_some();
+                (property.name.name.as_str(), property.ty.name(), value)
+            })
+            .collect();
+        assert_eq!(
+            declared,
+            [("key", "object", false), ("property", "string", true)]
+        );
+        assert_eq!(decl.properties[0].name.name, "property");
+        let handler = &decl.handlers[0];
+        assert_eq!(show(&handler.args.as_ref().unwrap().values[0]), "self.key");
+        let [Stmt::Method(key), Stmt::Call(print), Stmt::Method(own)] = &handler.body[..] else {
+            panic!("unexpected statements: {:?}", handler.body);
+        };
+        assert_eq!(
+            (&*key.receiver.name, &*key.method.name),
+            ("self.key", "remove")
+        );
+        assert_eq!(show(&print.args[0]), "self.property");
+        // With parentheses it is a method.
+        assert_eq!((&*own.receiver.name, &*own.method.name), ("self", "go"));
+        for (body, message, at) in [
+            ("property a;", "expected `:`, found `;`", ";"),
+            (
+                "property a : door;",
+                "`door` is not a property's type",
+                "door",
+            ),
+            (
+                "property a : room attic;",
+                "expected `=` or `;`, found `attic`",
+                "attic",
+            ),
+            (
+                "on x { self.a = 1; }",
+                "`self.a` cannot be changed",
+                "self.a",
+            ),
+            (
+                "on x { self.a += 1; }",
+                "`self.a` cannot be changed",
+                "self.a",
+            ),
+            (
+                "on x { self.a.$b = 1; }",
+                "the variables of `self.a` cannot be used yet",
+                "self.a.$b",
+            ),
+            (
+                "on x { $b = self.a.$b; }",
+                "the variables of `self.a` cannot be used yet",
+                "self.a.$b",
+            ),
+            ("on x { self.a; }", "expected `(`, found `;`", ";"),
+        ] {
+            let text = format!("trait T {{ {body} }}");
+            assert_eq!(error_at(&text), (message.to_string(), at), "{text}");
         }
     }
 

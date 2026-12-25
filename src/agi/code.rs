@@ -68,6 +68,9 @@ use super::patrol::{Patrol, Walker};
 use super::verbs::{self, Typed};
 use super::{play, walk};
 
+/// Why no code has a [`Expr::Given`].
+const NO_TRAITS: &str = "a trait by itself has no code";
+
 /// The variables Questive may use: all but v0 to v26, which the
 /// interpreter uses, a margin above them, and v200 to v205, which the
 /// backend uses. Some games reserve more (see [`reserved`]).
@@ -307,6 +310,7 @@ impl EgoUses {
             }
             Expr::Int { .. }
             | Expr::Bool { .. }
+            | Expr::Given { .. }
             | Expr::Var { .. }
             | Expr::HasLoop { .. }
             | Expr::IsIn { .. } => {}
@@ -2232,6 +2236,7 @@ impl<'a> Code<'a> {
                     },
                     Expr::Not { .. }
                     | Expr::Binary { .. }
+                    | Expr::Given { .. }
                     | Expr::IsIn { .. }
                     | Expr::HasLoop { .. }
                     | Expr::Ego { .. }
@@ -2391,6 +2396,7 @@ impl<'a> Code<'a> {
             return Some(());
         }
         match expr {
+            Expr::Given { .. } => unreachable!("{NO_TRAITS}"),
             Expr::Bool { value, .. } => out.push(if *value {
                 Instr::Set(flag)
             } else {
@@ -2480,6 +2486,7 @@ impl<'a> Code<'a> {
     /// Whether a well-typed expression is a boolean.
     fn is_bool(&self, expr: &Expr) -> bool {
         match expr {
+            Expr::Given { .. } => unreachable!("{NO_TRAITS}"),
             Expr::Int { .. } => false,
             Expr::Bool { .. } | Expr::Not { .. } | Expr::IsIn { .. } | Expr::HasLoop { .. } => true,
             Expr::Ego { query, .. } | Expr::Object { query, .. } => query.ty() == Type::Bool,
@@ -2494,6 +2501,7 @@ impl<'a> Code<'a> {
     /// Evaluates an integer expression, returning where its value is.
     fn int(&mut self, expr: &Expr, out: &mut Vec<Instr>) -> Option<Operand> {
         match expr {
+            Expr::Given { .. } => unreachable!("{NO_TRAITS}"),
             Expr::Int { digits, .. } => Some(Operand::Const(
                 digits.parse().expect("folded integers are in range"),
             )),

@@ -1780,6 +1780,43 @@ note: this is for object `lamp`, which has trait `B`
 }
 
 #[test]
+fn property_diagnostics() {
+    let text = "object ego { location = r; }\n\
+                room r {}\n\
+                trait Lockable { property key : object; property text : string = \"Shut.\"; }\n\
+                object chest : Lockable { text = 3; }\n";
+    let path = source("properties", "game.qv", text.as_bytes());
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(path.parent().unwrap())
+        .args(["game.qv", "-o", "game"])
+        .output()
+        .expect("run qvc");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        "\
+error: object `chest` has no value for `key`
+ --> game.qv:4:8
+  |
+4 | object chest : Lockable { text = 3; }
+  |        ^^^^^
+note: trait `Lockable` declares it here, as an object
+ --> game.qv:3:27
+  |
+3 | trait Lockable { property key : object; property text : string = \"Shut.\"; }
+  |                           ^^^
+  = note: give it one, as in `key = VALUE;`
+
+error: `text` must be a string literal
+ --> game.qv:4:34
+  |
+4 | object chest : Lockable { text = 3; }
+  |                                  ^
+"
+    );
+}
+
+#[test]
 fn a_trait_and_an_object_with_one_name() {
     // Each is an error at the second, and nothing else goes wrong.
     let world = "object ego { location = r; }\nroom r {}\n\
