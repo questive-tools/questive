@@ -923,7 +923,8 @@ pub struct Owner {
     pub name: String,
     /// The name in its first declaration.
     pub span: Span,
-    pub is_trait: bool,
+    /// Every trait it has, directly or through others.
+    pub traits: Vec<String>,
 }
 
 /// An integer literal given to a property that a trait declares.

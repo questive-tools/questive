@@ -5959,6 +5959,33 @@ mod tests {
     }
 
     #[test]
+    fn traits_that_disagree_whatever_a_property_is() {
+        // `B` and `C` disagree for every object, wherever `A`, which may agree
+        // with either, is listed.
+        let traits = "room s {} trait A { property at : room; location = self.at; } \
+                      trait B { location = r; } trait C { location = s; } ";
+        for (list, one, other) in [
+            ("A, B, C", "B", "C"),
+            ("B, A, C", "B", "C"),
+            ("B, C, A", "B", "C"),
+            ("A, C, B", "C", "B"),
+            ("C, A, B", "C", "B"),
+            ("C, B, A", "C", "B"),
+        ] {
+            let message = format!(
+                "traits `{one}` and `{other}` of trait `D` give `location` different values"
+            );
+            let trait_d = format!("{traits}trait D : {list} {{}} ");
+            trait_error(&trait_d, &[(&message, "D")]);
+            // Once, for whatever has `D`.
+            trait_error(
+                &format!("{trait_d}trait E : D {{}} object a : E {{ at = r; }}"),
+                &[(&message, "D")],
+            );
+        }
+    }
+
+    #[test]
     fn words_that_are_properties() {
         let trait_n = |words: &str| {
             format!(

@@ -509,7 +509,11 @@ impl<'a> Scope<'a> {
             owner: Some(game::Owner {
                 name: composed.name.to_string(),
                 span: composed.span,
-                is_trait: composed.is_trait,
+                traits: composed
+                    .traits
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect(),
             }),
             ..new_binding(
                 &var.binding,

@@ -36,6 +36,8 @@ pub struct Composed<'a> {
     /// The name in its first declaration.
     pub span: Span,
     pub is_trait: bool,
+    /// Every trait it has, directly or through others.
+    pub traits: Vec<&'a str>,
     /// Its own fragments, in declaration order, and for an object, then what
     /// is left of the fragments of each trait it has.
     pub fragments: Vec<Fragment<'a>>,
@@ -404,6 +406,7 @@ impl<'a> Composer<'_, 'a> {
             name: decl.name,
             span: decl.fragments[0].name.span,
             is_trait,
+            traits: having,
             fragments,
             state,
             symbols,
@@ -655,17 +658,22 @@ impl<'a> Composer<'_, 'a> {
         let names: Vec<&str> = givers.iter().map(|(giver, ..)| *giver).collect();
         let left = self.left(&names);
         givers.retain(|(giver, ..)| left.contains(giver));
-        let &(first, first_at, value) = givers.first()?;
-        let other = givers[1..].iter().find(|(giver, _, other)| {
-            same_value(value, other) != Some(true) && !self.together(having, first, giver)
-        });
-        if let Some((other, other_at, _)) = other {
+        let &(_, _, value) = givers.first()?;
+        let by = |name: &str| {
+            givers
+                .iter()
+                .find(|(giver, ..)| *giver == name)
+                .expect("a giver")
+        };
+        // These are never `self.NAME`, so they are the same for every object.
+        let differ = |one: &str, other: &str| same_value(by(one).2, by(other).2) != Some(true);
+        if let Some((one, other)) = self.disagreement(&left, having, differ, differ) {
             diagnostics.push(disagree(
                 decl,
                 is_trait,
                 &format!("give `{name}` different values"),
                 &format!("a `{name}`"),
-                [(first, first_at), (other, *other_at)],
+                [(one, by(one).1), (other, by(other).1)],
             ));
         }
         Some(value)
@@ -684,10 +692,40 @@ impl<'a> Composer<'_, 'a> {
     /// is one and has the other, so that their disagreement is reported
     /// there.
     fn together(&self, having: &[&str], one: &str, other: &str) -> bool {
-        having.iter().any(|&name| {
-            let has = |wanted: &str| name == wanted || self.reach[name].contains(wanted);
-            has(one) && has(other)
-        })
+        having.iter().any(|name| self.has_both(name, one, other))
+    }
+
+    /// Whether trait `name` has both `one` and `other`, or is one and has the
+    /// other.
+    fn has_both(&self, name: &str, one: &str, other: &str) -> bool {
+        let has = |wanted: &str| name == wanted || self.reach[name].contains(wanted);
+        has(one) && has(other)
+    }
+
+    /// The first two of the traits `left`, each of which gives something of
+    /// its own, that `disagree` here, unless that is reported for a trait in
+    /// `having`. That is so if it has both, and two that it has disagree
+    /// `anywhere`, whatever a property's value is.
+    fn disagreement(
+        &self,
+        left: &[&'a str],
+        having: &[&'a str],
+        disagree: impl Fn(&'a str, &'a str) -> bool,
+        anywhere: impl Fn(&'a str, &'a str) -> bool,
+    ) -> Option<(&'a str, &'a str)> {
+        // Not only with the first: what that one gives may not be known yet.
+        let pairs = || {
+            let after = |at: usize| left[at + 1..].iter();
+            (0..left.len()).flat_map(move |at| after(at).map(move |&other| (left[at], other)))
+        };
+        let reported: Vec<&str> = having
+            .iter()
+            .copied()
+            .filter(|name| {
+                pairs().any(|(one, other)| self.has_both(name, one, other) && anywhere(one, other))
+            })
+            .collect();
+        pairs().find(|&(one, other)| disagree(one, other) && !self.together(&reported, one, other))
     }
 
     /// The fragments `got` from the traits in `having`, each with its trait
@@ -745,28 +783,26 @@ impl<'a> Composer<'_, 'a> {
             let left = self.left(&names);
             kept_properties.insert((key.to_string(), left[0]));
             let given = |name: &str| givers.iter().find(|(n, _)| *n == name).expect("a giver").1;
-            let [first, first_written] = given(left[0]);
             // In a trait that has both, they may only be the same for some
             // objects, which is not an error there.
-            let other = left[1..].iter().find(|name| {
-                let [other, other_written] = given(name);
+            let anywhere = |one: &str, other: &str| {
+                same_property(given(one)[1], given(other)[1]) == Some(false)
+            };
+            let here = |one: &str, other: &str| {
                 if is_trait {
-                    same_property(first_written, other_written) == Some(false)
-                        && !self.together(having, left[0], name)
+                    anywhere(one, other)
                 } else {
-                    same_property(first, other) != Some(true)
-                        && !(same_property(first_written, other_written) == Some(false)
-                            && self.together(having, left[0], name))
+                    same_property(given(one)[0], given(other)[0]) != Some(true)
                 }
-            });
-            if let Some(other) = other {
+            };
+            if let Some((one, other)) = self.disagreement(&left, having, here, anywhere) {
                 diagnostics.push(disagree(
                     decl,
                     is_trait,
                     &format!("give `{key}` different values"),
                     &format!("a `{key}`"),
                     [
-                        (left[0], first.name.span),
+                        (one, given(one)[0].name.span),
                         (other, given(other)[0].name.span),
                     ],
                 ));
@@ -791,10 +827,9 @@ impl<'a> Composer<'_, 'a> {
                         written.contains(&(key.clone(), other, as_written.clone()))
                     })
             };
-            let other = left[1..].iter().find(|name| {
-                !(same_in_traits(left[0], name) && self.together(having, left[0], name))
-            });
-            if let Some(other) = other {
+            if let Some((one, other)) =
+                self.disagreement(&left, having, |_, _| true, same_in_traits)
+            {
                 let span = |name: &str| givers.iter().find(|(n, _)| *n == name).expect("a giver").1;
                 let written = match &key.1 {
                     Some(args) => format!("`on {}({})`", key.0, args.join(", ")),
@@ -805,7 +840,7 @@ impl<'a> Composer<'_, 'a> {
                     is_trait,
                     &format!("both have {written}"),
                     &format!("an {written}"),
-                    [(left[0], span(left[0])), (other, span(other))],
+                    [(one, span(one)), (other, span(other))],
                 ));
             }
         }

@@ -13,9 +13,11 @@
 //! the division is not an error. Statements are always checked, even in a
 //! branch whose condition is known to be false.
 
+use std::collections::HashMap;
+
 use crate::diagnostic::Diagnostic;
 use crate::game::{
-    BinaryOp, Binding, Branch, CommandHandler, Expr, Game, Local, Segment, Stmt, Text, Var,
+    BinaryOp, Binding, Branch, CommandHandler, Expr, Game, Local, Owner, Segment, Stmt, Text, Var,
     VerbHandler,
 };
 use crate::source::Span;
@@ -147,7 +149,7 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
         room_bindings: Vec::new(),
         locals: Vec::new(),
         immutable: Vec::new(),
-        disagreements: Vec::new(),
+        firsts: Vec::new(),
         diagnostics: Vec::new(),
     };
     let globals = game
@@ -159,6 +161,7 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
             binding
         })
         .collect();
+    folder.first_values_that_disagree();
     // An area comes before the areas nested in it and before its rooms,
     // which can use its bindings.
     let areas = game
@@ -293,7 +296,6 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
         folder.enter(&unattached.locals);
         folder.stmts(&unattached.body);
     }
-    folder.leave_out_repeats();
     for given in &game.given {
         let value = Expr::Int {
             digits: given.digits.clone(),
@@ -343,6 +345,29 @@ enum Value {
     Given,
 }
 
+/// The first values that traits give a binding of `owner`.
+struct FirstValues {
+    owner: Owner,
+    /// The binding's name, and where it is.
+    name: String,
+    span: Span,
+    /// Each that is known, and where it is given.
+    values: Vec<(Span, Value)>,
+}
+
+impl FirstValues {
+    fn pairs(&self) -> impl Iterator<Item = [&(Span, Value); 2]> {
+        let after = |at: usize| self.values[at + 1..].iter();
+        (0..self.values.len())
+            .flat_map(move |at| after(at).map(move |other| [&self.values[at], other]))
+    }
+}
+
+/// Whether two first values differ, whatever a property's value is.
+fn differ((_, one): &(Span, Value), (_, other): &(Span, Value)) -> bool {
+    one != other && ![one, other].contains(&&Value::Given)
+}
+
 struct Folder {
     limits: Limits,
     /// The known values of the global bindings folded so far: `None` for a
@@ -359,9 +384,8 @@ struct Folder {
     locals: Vec<Option<Value>>,
     /// Whether each of those local bindings is a `let`.
     immutable: Vec<bool>,
-    /// The first values that traits disagree about: whether they are a
-    /// trait's traits, the values, and the index of the error.
-    disagreements: Vec<(bool, [Span; 2], usize)>,
+    /// The bindings that traits give more than one first value.
+    firsts: Vec<FirstValues>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -373,26 +397,48 @@ impl Folder {
         self.immutable = locals.iter().map(|local| !local.mutable).collect();
     }
 
-    /// Leaves out an object's error about two first values that a trait of
-    /// its already has.
-    fn leave_out_repeats(&mut self) {
-        let same = |one: &[Span; 2], other: &[Span; 2]| {
-            one == other || (one[0], one[1]) == (other[1], other[0])
-        };
-        let repeats: Vec<usize> = self
-            .disagreements
-            .iter()
-            .filter(|(is_trait, values, _)| {
-                !is_trait
-                    && self
-                        .disagreements
-                        .iter()
-                        .any(|(is_trait, others, _)| *is_trait && same(values, others))
-            })
-            .map(|&(_, _, index)| index)
-            .collect();
-        for index in repeats.into_iter().rev() {
-            self.diagnostics.remove(index);
+    /// Reports the first values that the traits of an object, or of a trait,
+    /// disagree about, unless one of those traits has the same disagreement.
+    fn first_values_that_disagree(&mut self) {
+        let firsts = std::mem::take(&mut self.firsts);
+        let mut disagreeing: HashMap<(&str, usize), &FirstValues> = HashMap::new();
+        for all in &firsts {
+            if all.pairs().any(|[one, other]| differ(one, other)) {
+                disagreeing.insert((&all.owner.name, all.span.start), all);
+            }
+        }
+        for all in &firsts {
+            let reported: Vec<_> = all
+                .owner
+                .traits
+                .iter()
+                .filter_map(|name| disagreeing.get(&(name.as_str(), all.span.start)))
+                .collect();
+            let disagreement = all.pairs().find(|[one, other]| {
+                let in_trait = |has: &FirstValues| {
+                    let has = |at: Span| has.values.iter().any(|&(span, _)| span == at);
+                    has(one.0) && has(other.0)
+                };
+                differ(one, other) && !reported.iter().any(|has| in_trait(has))
+            });
+            let Some([(one, _), (other, _)]) = disagreement else {
+                continue;
+            };
+            let (owner, name) = (&all.owner, &all.name);
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "the traits of `{}` give `{name}` different first values",
+                    owner.name
+                ))
+                .with_span(owner.span)
+                .with_note_at(*one, "one is given here")
+                .with_note_at(*other, "another is given here")
+                .with_note(format!(
+                    "give `{}` a first value of its own, as in `{name} = VALUE;`, which \
+                     replaces both",
+                    owner.name
+                )),
+            );
         }
     }
 
@@ -407,35 +453,24 @@ impl Folder {
                 self.diagnostics
                     .push(unknown_first(&binding.name, &binding.value));
             }
+            let mut values = Vec::new();
+            values.extend(known.map(|known| (binding.value.span(), known)));
             for other in &binding.others {
                 let errors = self.diagnostics.len();
                 let value = self.expr(other);
-                let value = self.limits.known(&value);
-                if self.diagnostics.len() > errors || known.is_none() {
-                    continue;
+                match self.limits.known(&value) {
+                    _ if self.diagnostics.len() > errors => {}
+                    Some(value) => values.push((other.span(), value)),
+                    None => self.diagnostics.push(unknown_first(&binding.name, other)),
                 }
-                if value.is_none() {
-                    self.diagnostics.push(unknown_first(&binding.name, other));
-                } else if value != known && ![value, known].contains(&Some(Value::Given)) {
-                    let values = [binding.value.span(), other.span()];
-                    self.disagreements
-                        .push((owner.is_trait, values, self.diagnostics.len()));
-                    self.diagnostics.push(
-                        Diagnostic::error(format!(
-                            "the traits of `{}` give `{}` different first values",
-                            owner.name, binding.name
-                        ))
-                        .with_span(owner.span)
-                        .with_note_at(binding.value.span(), "one is given here")
-                        .with_note_at(other.span(), "another is given here")
-                        .with_note(format!(
-                            "give `{}` a first value of its own, as in `{} = VALUE;`, which \
-                             replaces both",
-                            owner.name, binding.name
-                        )),
-                    );
-                    break;
-                }
+            }
+            if values.len() > 1 {
+                self.firsts.push(FirstValues {
+                    owner: owner.clone(),
+                    name: binding.name.clone(),
+                    span: binding.span,
+                    values,
+                });
             }
         }
         let known = known.filter(|_| !binding.mutable);
@@ -1324,6 +1359,22 @@ mod tests {
                 "b".to_string()
             )]
         );
+        // Two that are known differ wherever one that is not is listed.
+        let three = "trait S { var $u = 1; } trait A : S { property n : integer; $u = self.n; } \
+                     trait B : S { $u = 5; } trait C : S { $u = 6; }";
+        for list in [
+            "A, B, C", "B, A, C", "B, C, A", "A, C, B", "C, A, B", "C, B, A",
+        ] {
+            let of_d = (
+                "the traits of `D` give `$u` different first values".to_string(),
+                "D".to_string(),
+            );
+            let trait_d = format!("{three} trait D : {list} {{}}");
+            assert_eq!(errors(&trait_d), std::slice::from_ref(&of_d), "{list}");
+            // Once, for whatever has `D`.
+            let has = "trait E : D {} object a : E { n = 5; }";
+            assert_eq!(errors(&format!("{trait_d} {has}")), [of_d], "{list}");
+        }
         // Traits' first values are compared once they are known.
         let traits = "trait L { var $n = 1; } trait A : L { $n = 2; } trait B : L { $n = 1 + 2; }";
         let differ = |of: &str| {
