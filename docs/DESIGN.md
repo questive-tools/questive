@@ -23,7 +23,7 @@ The website is not a prerequisite for compiler development. Manifest naming and 
 
 ## Goals
 
-- Declarative rooms, objects, actors, properties, classes, and relationships.
+- Declarative rooms, objects, actors, properties, traits, and relationships.
 - Reusable standard-library behavior, with game-specific overrides.
 - Text grammar and object-aware action dispatch.
 - First-class graphics, animation, movement, and spatial interaction.
@@ -49,7 +49,7 @@ Source uses four spaces for indentation, not tabs. Whitespace and line breaks ar
 
 - Variables and parameters: `$snake_case`.
 - Named objects, rooms, areas, properties, functions, methods, actions, and resources: `snake_case`.
-- Classes and types: `PascalCase`.
+- Traits and types: `PascalCase`.
 
 The formatter [`qvfmt`](qvfmt.md) applies the layout conventions; the compiler accepts any valid layout and does not diagnose stylistic deviations. Whether a future linter checks the naming conventions remains open.
 
@@ -256,7 +256,7 @@ Accepted for M6 (#74): the AGI backend may give every area binding storage of it
 
 ## Open named declarations
 
-Named world declarations are open and additive. Reopening an area, room, object, or class extends its existing definition, identity, and lexical scope rather than creating another instance or scope.
+Named world declarations are open and additive. Reopening an area, room, object, or trait extends its existing definition, identity, and lexical scope rather than creating another instance or scope.
 
 ```text
 area island {
@@ -280,13 +280,13 @@ area island {
 }
 ```
 
-There is one island scope and one beach room. Duplicate bindings in a reopened scope are same-scope redeclarations and are errors. Conflicting properties, methods, or superclass declarations should be rejected rather than silently overwritten.
+There is one island scope and one beach room. Duplicate bindings in a reopened scope are same-scope redeclarations and are errors. Conflicting properties or methods should be rejected rather than silently overwritten.
 
 Reopening does not hoist bindings. Reversing the two fragments in the example makes the reference to `$fishing_attempts` invalid unless it resolves to a previously declared enclosing binding. Forward references to named world objects and rooms are allowed, enabling bidirectional exits. Forward references to functions, methods, and types are proposed but remain subject to detailed language design.
 
 Accepted for M7 (#75):
 
-- **What can be reopened.** Areas, rooms and objects are open declarations: each declaration of the same name is a *fragment* of one declaration. Pictures and views are resources and are not open, so declaring one twice is an error (see [Picture and view resources](#picture-and-view-resources)). Classes come with M10. Declaring one name as two different kinds of declaration remains an error.
+- **What can be reopened.** Areas, rooms and objects are open declarations: each declaration of the same name is a *fragment* of one declaration. Pictures and views are resources and are not open, so declaring one twice is an error (see [Picture and view resources](#picture-and-view-resources)). Traits are too, once they are implemented (see [Traits and object state](#traits-and-object-state)). Declaring one name as two different kinds of declaration remains an error.
 - **Where fragments go.** Every fragment of a room or area is in the same enclosing area as its first declaration: all at the top level, or all directly inside the same area. To add a room to `caves`, nested in `island`, another fragment writes `area island { area caves { room ... } }`. An area's rooms and nested areas are therefore decided by lexical nesting alone, and a fragment anywhere else is a source-located error that points to the first declaration. Objects stay top-level declarations, as in M6.
 - **Effective declaration order.** A program's declarations are ordered as written, with each imported file's declarations placed where it is first imported (see [Explicit imports and source order](#explicit-imports-and-source-order)). The fragments of one declaration keep their places in that order: merging them gives the declaration one identity and one scope, but moves nothing.
 - **Bindings.** The bindings of all of a scope's fragments form one scope. Redeclaring a name in a later fragment is a same-scope redeclaration, and an error. A binding is visible from its declaration onwards, in effective declaration order, so a fragment sees the bindings declared in earlier fragments of its scope, and not those of later ones. Each handler, and each interpolation in it, is resolved where it is declared. With a global `var $count = 10;`, in
@@ -334,7 +334,7 @@ Accepted for M7 (#75):
   ```
 
   entering the beach prints `Initial: 0`, then `Current: 1`.
-- **Handlers.** A room or area may have several handlers for the same event, one in each of its fragments, and all of them run, in effective declaration order, at the event's step of the lifecycle, unless one moves `ego` to a room, which ends the rest (see [Moving ego to a room](#moving-ego-to-a-room)). A second handler for the same event in one fragment remains a source-located error. Each handler has its own local scope, so two handlers can each declare `var $n`. Restoring a game still runs no handler. Overriding or extending a handler, rather than adding to it, is left to classes (M10).
+- **Handlers.** A room or area may have several handlers for the same event, one in each of its fragments, and all of them run, in effective declaration order, at the event's step of the lifecycle, unless one moves `ego` to a room, which ends the rest (see [Moving ego to a room](#moving-ego-to-a-room)). A second handler for the same event in one fragment remains a source-located error. Each handler has its own local scope, so two handlers can each declare `var $n`. Restoring a game still runs no handler. Overriding or extending a handler, rather than adding to it, is left to traits, for objects (see [Traits and object state](#traits-and-object-state)).
 - **`on draw`.** Every `on draw` handler of a room runs before the room is shown, and the picture chosen when the last of them ends is the one displayed: a later handler's assignment wins, and a handler that assigns no picture leaves the choice as it was. The restrictions on what `on draw` can do apply to each handler (see [Choosing a room's picture](#choosing-a-rooms-picture)).
 - **Properties.** A property, such as a room's `picture`, an exit, or an object's `view`, `x` or `y`, may be set in only one fragment. Setting it in another is a source-located error that points to the first, even if the value is the same. This differs from a picture assigned in `on draw`, which is a statement. Rules about which properties a declaration needs or which go together, such as `ego` needing a `location`, apply to the merged declaration, not to each fragment, so `ego`'s `x` and `y` may be set in different fragments.
 
@@ -380,15 +380,15 @@ object ego : Player {
 }
 ```
 
-Views are declared and referenced as described in [Picture and view resources](#picture-and-view-resources), and the starting position as described in [Starting position](#starting-position). The superclass remains illustrative.
+Views are declared and referenced as described in [Picture and view resources](#picture-and-view-resources), and the starting position as described in [Starting position](#starting-position). The `Player` trait remains illustrative: `ego` cannot have traits yet (see [Traits and object state](#traits-and-object-state)).
 
-The exact declaration mechanism, including whether `ego` is a predefined library symbol or a reserved identifier, remains open. A standard-library `Player` class derived from `Actor` is the proposed model.
+The exact declaration mechanism, including whether `ego` is a predefined library symbol or a reserved identifier, remains open. A standard-library `Player` trait, which has an `Actor` trait, is the proposed model.
 
 ### Starting location
 
 Accepted for M1 (#2): the game begins with `ego` in the room named by its `location` property, and entering that room runs its `on enter` handler. A game must declare `ego` with a `location` that names a room; a missing `ego`, a missing `location`, or a `location` that is not a room is a source-located compile-time error.
 
-The M1 compiler accepts `object ego` without a superclass, because classes are not implemented yet. This does not settle the declaration mechanism described above.
+The M1 compiler accepts `object ego` without a trait, because traits are not implemented yet. This does not settle the declaration mechanism described above.
 
 ### Starting position
 
@@ -1043,7 +1043,7 @@ On AGI, `print` compiles to the interpreter's `print` command, with the text in 
 
 ## Language and world model
 
-The language should support logical object identity independent of interpreter resource IDs. Rooms are locations; objects may belong to rooms, actors, or containers. Classes supply reusable properties and behavior. Actions can be overridden while retaining access to default behavior.
+The language should support logical object identity independent of interpreter resource IDs. Rooms are locations; objects may belong to rooms, actors, or containers. [Traits](#traits-and-object-state) supply reusable properties, state and behavior. Actions can be overridden while retaining access to default behavior.
 
 Logical objects and graphical objects need not correspond one-to-one. A refrigerator can be part of a background picture, have a separate animation, and contain multiple portable objects. A character can use several views while representing a single logical actor.
 
@@ -1053,11 +1053,13 @@ Illustrative syntax (not a commitment):
 object tackle_box : Container, Openable, Lockable {
     location = cabin;
     key = small_key;
-    initially = closed, locked;
+    $open = false;
+    $locked = true;
     description = "A battered metal tackle box.";
 }
 
-object fishing_hook : Portable {
+object fishing_hook {
+    name = "a fishing hook";
     location = tackle_box;
 }
 ```
@@ -1091,7 +1093,7 @@ object candle {
 }
 ```
 
-- **Locations.** An object other than `ego` is in a room, carried by `ego`, or nowhere: out of play, but not destroyed, so it can be moved back. Its `location` property gives where it is when a game starts, and names a room or `ego`. Without `location`, it starts nowhere. Objects inside other objects, such as containers and supporters, wait for classes and the standard library (M10, M11). `ego`'s own `location` is unchanged: it names the starting room, and is required.
+- **Locations.** An object other than `ego` is in a room, carried by `ego`, or nowhere: out of play, but not destroyed, so it can be moved back. Its `location` property gives where it is when a game starts, and names a room or `ego`. Without `location`, it starts nowhere. Objects inside other objects, such as containers and supporters, wait for traits and the standard library (M10, M11). `ego`'s own `location` is unchanged: it names the starting room, and is required.
 - **Inventory names.** `name` is a string literal, the name the inventory shows, such as `"a seashell"`. It is distinct from the declared name, `shell`, and from the object's words. Only an object with a `name` can be carried: it is *portable*. It may be used for descriptions in later milestones. It cannot contain interpolations. The target limits its length and characters, and how many objects can be portable, so that every set of carried objects fits its inventory: on AGI, 44 (see [the inventory screen](research/agi-inventory-input.md#the-inventory-screen)).
 - **Words.** `words` is a comma-separated list of one or more string literals, the nouns the player can type for the object, such as `words = "shell", "seashell";`. It is a list in a declaration's property, not a general list type. Declared names never become words, so the player cannot refer to `gull_1`. An object without `words` cannot be named in a command, but scripts can still move it. Each word starts with an ASCII letter and continues with ASCII letters and digits, and words are matched without regard to ASCII case: `"Shell"` and `"shell"` are the same word. The target may limit their length and number (on AGI, see [WORDS.TOK](research/agi-inventory-input.md#wordstok)). One word cannot name two objects: a word that two objects share, after case is ignored, is a source-located error at the second, with a note at the first. This is an M8 restriction, not a permanent rule of the language. A word that is also a command word or an ignored word (see [Built-in commands](#built-in-commands)), or repeated in one object's list, is an error too. Multi-word nouns, adjectives and disambiguation are future work.
 - **Placed objects.** An object with a `view` whose location is a room has a position there: `x` and `y`, which follow the rules of [Decorative animated objects](#decorative-animated-objects) for coordinates and animation, and are set together. While the player is in the object's room, the object is drawn: on entry, at its location and position once every `on draw` has run, together with `ego`, so it is there in the room's first frame; and at once when a statement in any other handler moves it into the current room. Moving it out of the current room, including taking it, erases it at once. A placed object is drawn as unmanaged objects are: `ego` walks through it, and the target may move it to a nearby position where it can stand.
@@ -1104,7 +1106,7 @@ object candle {
     - on a managed object: `show`.
   - An unmanaged object needs a `view`, as decorative objects always have. A managed one need not have one, so a portable object can be entirely textual, and it may start nowhere.
   - `ego` keeps its own rules and is neither: `managed object ego` or `unmanaged object ego` is a source-located error.
-  - This changes the meaning of `object NAME { view = ...; }`, which was decorative before M8. Questive is pre-MVP, so this is a deliberate breaking change: existing decorative objects become `unmanaged object`, and their games compile to the same files as before. Classes (M10) remain free to be designed independently.
+  - This changes the meaning of `object NAME { view = ...; }`, which was decorative before M8. Questive is pre-MVP, so this is a deliberate breaking change: existing decorative objects become `unmanaged object`, and their games compile to the same files as before. Traits (M10) remain free to be designed independently.
 
 #### Moving objects and testing where they are
 
@@ -1137,11 +1139,150 @@ Objects are moved and tested with built-in methods, which follow `show` (see [De
 - **Restoring** a saved game brings back every object's location and position, and the scene with the placed objects drawn where they were, without running any initializer or handler.
 - **Restarting** returns every object to its declared location and position, as on a new game.
 
+### Traits and object state
+
+Proposed for M10 (#224), and not implemented yet: objects can have state of their own, and share properties, state and behaviour through *traits*.
+
+```text
+trait Lamp {
+    var $lit = false;
+
+    method light() {
+        if $lit {
+            print("It is burning already.");
+        } else {
+            $lit = true;
+            print("It glows.");
+        }
+    }
+
+    on light {
+        self.light();
+    }
+}
+
+object lantern : Lamp {
+    name = "a lantern";
+    words = "lantern";
+    location = beach;
+}
+
+object torch : Lamp {
+    name = "a torch";
+    words = "torch";
+    location = cove;
+
+    method light() {
+        print("You strike a match.");
+        Lamp::light();
+    }
+}
+```
+
+`light lantern` prints `It glows.`, and `light torch` prints `You strike a match.` first, as the trait's handler calls the torch's own method. Lighting one leaves the other unlit. The verb `light` is declared as [usual](#verbs).
+
+There are no classes, and no hierarchy of objects. The interpreter facts behind this are in [the research](research/agi-traits.md).
+
+**State.**
+
+- An object or a trait can have bindings, with `var` and `let`. A trait's belong to the object that has the trait: **each object has its own.** An object does not need a trait to have state.
+- They last for the whole game. They have their first values before anything else runs, and again after a restart, and are saved and restored.
+- **The first value must be known when the game is compiled.** So there is no question of the order in which objects are set up. A `let` takes no storage.
+- An object, or a trait, can start with another value than its trait gives: `$lit = true;`, where a property would be. For a `let` it is an error.
+- An object's handlers and methods use its bindings, and its traits', by their plain names. A trait's see its own bindings and those of the traits it has, and not the object's. As in any scope, a binding is visible from its declaration onwards, and shadows a global one.
+- **Other handlers name the object:** `lantern.$lit` can be read and assigned wherever a global binding can be. So a room can describe a lit lamp, and a gust of wind can put it out. In a string, copy it to a `let` first.
+
+**Declaring and having traits.**
+
+- `trait NAME { ... }` is a top-level declaration, with a name in `PascalCase` by convention. It can hold what an object can: properties, bindings, methods and handlers.
+- A trait is not in the world. It has no location of its own, cannot be moved or shown, and has no effect until an object has it. It is checked even if no object does.
+- `object NAME : TRAIT { ... }` gives an object a trait, and `trait NAME : TRAIT { ... }` gives one trait another. Either can list several, as in `object tackle_box : Container, Openable, Lockable`. Listing one twice is an error, and so is a trait that has itself, directly or through others.
+- **What can have traits:** managed and unmanaged objects. A trait is neither. What it gives is checked in each object, so a trait with a `location` is an error for an unmanaged object, at the object, with a note at the trait's `location`. `ego`, rooms and areas cannot have traits yet.
+- Traits, like rooms and objects, can be named before they are declared, and can be [reopened](#open-named-declarations). Each fragment of an object or a trait can list more traits.
+
+**What an object gets.** Everything in its traits, and in the traits they have, unless something replaces it:
+
+- An object's own property, method or handler replaces its traits', and a trait's replaces those of the traits it has. A property is replaced whole, so an object's `words` are not added to its trait's.
+- Handlers are the same if they have the same event or verb, and the same second object, or both have none.
+- **Traits that disagree are an error.** If two of an object's traits have the same property, method or handler, and neither replaces the other's, it is a source-located error at the object, with a note at each. The order they are listed in never decides. The object settles it by having its own. The same holds for a trait that has several.
+- **A trait reached in two ways counts once,** such as when `Openable` and `Lockable` both have `Fixture`, and the object has one copy of its state. If only `Openable` replaces a method of `Fixture`, the object gets that one: `Openable` replaced it on purpose, so the two do not disagree.
+- **State cannot be replaced.** Two different bindings of the same name in one object, from two traits or from the object and a trait, are an error. Merging them would break the code that uses them. Telling them apart by their trait may be added later.
+- Rules about a whole object, such as that it needs `x` and `y` together, apply to the result.
+
+**Methods.**
+
+- `method NAME() { ... }` in an object or a trait declares one. In M10 a method has no parameters and returns nothing, and a call is a statement.
+- `self.light();` calls the current object's method, whether it comes from the object or a trait. `lantern.light();` calls a named object's, and can be used in any handler. An object without the method is a source-located error.
+- **`Lamp::light();`** calls the one `Lamp` supplies, on the current object and its state, even if the object replaces it. It can be used in the methods and handlers of an object or a trait that has `Lamp`, directly or through another trait, and is an error anywhere else. If `Lamp` itself has the method from another trait, it calls that.
+- **A method cannot call itself,** directly or through others. Which method each call runs is known when the game is compiled, so this is a source-located error. It is worked out for each object: if `Lamp::light` called `self.light()`, it would be an error for the torch, whose own method calls it back.
+- A method can use its object's bindings and the global ones, and no others: not those of a room it is called from.
+- `default();` is an error in a method, which can run when there is no command. A handler can call it before or after a method.
+- A method can do what the handler that calls it can. A statement that handler may not have, such as a picture change in a command's handler, is an error, with a note at the call. If a method moves `ego` to another room, it ends, and so does the handler that called it.
+- A method cannot have the name of a built-in one, such as `move_to`, or of one of its object's properties. It can have the name of a verb.
+
+**Handlers.**
+
+- Once an object has what its traits give it, the [list for verbs](#verbs) applies as if it were all written in the object. So `on unlock(brass_key)` from a trait still comes before a plain `on unlock` in the object, as it is more specific. `default();` still means the verb's default, never a trait's handler.
+- **A handler that is replaced cannot be called.** A trait whose behaviour is worth extending puts it in a method, as `Lamp` does, and an object replaces or calls that. The library's traits (M11) should do so.
+- If one declaration has the same handler in several fragments, they all run, as now. A second method of the same name in one declaration is an error.
+
+**`self`** is the object that a method or a handler belongs to, in a trait or in an object. It can be used wherever an object's name can: `self.move_to(ego);`, `ego.has(self)`. A declaration cannot be called `self`.
+
+**Properties for objects to fill in.** A trait can declare a property of its own, which each object gives a value:
+
+```text
+trait Lockable {
+    property key : object;
+    property locked_text : string = "It is locked.";
+
+    var $locked = true;
+
+    on examine {
+        if $locked {
+            print(self.locked_text);
+        } else {
+            default();
+        }
+    }
+
+    on unlock(self.key) {
+        $locked = false;
+        print("The lock clicks open.");
+    }
+}
+
+object sea_chest : Lockable {
+    words = "chest";
+    location = cave_mouth;
+    key = brass_key;
+}
+```
+
+- `property NAME : TYPE;` declares it, and `= VALUE` gives it a value for objects that give none. An object without a value for one is a source-located error at the object. A trait can give a value to a property of a trait it has.
+- The type is `object`, `room`, `view`, `string` or `integer`. The value is a declaration's name, a string literal without interpolations, or an integer literal.
+- A property never changes as the game runs, so it takes no storage. What changes is a binding.
+- `self.NAME` is its value, wherever that kind of value can be written, including as the second object of a handler. `self.` keeps it apart from a world object of the same name. Handlers are compared by the object it stands for.
+- Only traits can declare properties, as an object can write the value where it is needed. A property cannot have the name of a built-in one, such as `location`.
+
+**Contextual keywords.** `trait`, `method` and `property` are recognized only where they are described here, so they remain available as names.
+
+**Existing games.** A game that uses none of this compiles to the same files as before.
+
+**On AGI.** Everything is settled when the game is compiled, and there is nothing to look up as it runs. A trait's handlers are compiled once for each object that has it, and a method's code is copied to each place that calls it. In [the measurements](research/agi-traits.md#cost-for-each-object), three handlers cost about 108 bytes for each object. A method that no one calls costs nothing. Each `var` that is used takes a variable or a flag for each object, and running out is an error, as for other bindings.
+
+**Not in M10.** Each needs a design of its own:
+
+- parameters and return values for methods;
+- traits for `ego`, rooms and areas;
+- handlers for any object with a trait, such as `on unlock(Key)`, and tests of whether an object has one;
+- variables that hold objects, and objects made as the game runs;
+- the library's own traits, such as `Container` and `Openable` (M11).
+
 ## Parser and actions
 
 The player types commands, and the game's objects, rooms and areas respond to them. [Built-in commands](#built-in-commands) describes the commands every game has, and [Verbs](#verbs) those an author declares.
 
-Pronouns, multiple-object commands, adjectives and asking which object was meant are not part of the MVP; each needs its own investigation. Containers, doors and reachability wait for classes and the standard library (M10, M11).
+Pronouns, multiple-object commands, adjectives and asking which object was meant are not part of the MVP; each needs its own investigation. Containers, doors and reachability wait for traits and the standard library (M10, M11).
 
 ### Built-in commands
 
@@ -1445,8 +1586,8 @@ object ego {
 - `picture NAME { ... }` and `view NAME { ... }` are top-level declarations, like `room` and `object`. Declaring them inside other declarations, or in areas, is not supported yet.
 - A picture block takes exactly one property, `file`, whose value is a string literal. A missing `file`, a repeated property or any other property is a source-located error. A view block takes `file` in the same way, or instead `directory` and optionally `palette`, to build the view from PNG frames (see [Views from directories of PNG frames](#views-from-directories-of-png-frames)). Either kind of view can have `walk_from` (see [Keeping the standing pose out of the walk](#keeping-the-standing-pose-out-of-the-walk)). Any other property is an error.
 - Each declaration is one resource. Declaring the same file under two names gives two resources.
-- Resource names follow the naming conventions (`snake_case`) and share one namespace with the other named world declarations: areas, rooms, objects and classes. Using one name for two different kinds of declaration is an error, so `room beach` and `picture beach` cannot both exist, and neither can `picture beach` and `view beach`.
-- Pictures and views are not open declarations. Declaring the same picture or view name twice is an error. Repeating the name of a room, object, area or class is governed by the [open declaration rules](#open-named-declarations).
+- Resource names follow the naming conventions (`snake_case`) and share one namespace with the other named world declarations: areas, rooms, objects and traits. Using one name for two different kinds of declaration is an error, so `room beach` and `picture beach` cannot both exist, and neither can `picture beach` and `view beach`.
+- Pictures and views are not open declarations. Declaring the same picture or view name twice is an error. Repeating the name of a room, object, area or trait is governed by the [open declaration rules](#open-named-declarations).
 
 **References.**
 
@@ -1550,7 +1691,7 @@ room cove {
 ```
 
 - **Declarations.** In M5.5, an object other than `ego` was an ordinary `object` declaration, with no special kind of declaration for decorations. Since M8, a decorative object is declared `unmanaged object`, because objects are managed by default (see [Objects, locations and inventory](#objects-locations-and-inventory)). It must have a `view`, its only property.
-- **Showing an object.** `OBJECT.show(X, Y);` is a built-in method, and the statement form of a method call. Methods are how operations on an object are written, following the method calls sketched in [Parser and actions](#parser-and-actions), so that later classes or the standard library can provide `show` without changing the source. To stay within the feature freeze:
+- **Showing an object.** `OBJECT.show(X, Y);` is a built-in method, and the statement form of a method call. Methods are how operations on an object are written, following the method calls sketched in [Parser and actions](#parser-and-actions), so that later traits or the standard library can provide `show` without changing the source. To stay within the feature freeze:
   - authors cannot define methods, and `show` is the only built-in method; any other name is a source-located error at the method name. M8 adds the location methods;
   - the receiver must be the name of an object other than `ego`, and since M8 an unmanaged one. There are no object-valued variables, so a method call on a variable, a room or a resource is an error, and so is `ego.show(...)`, as the target already shows `ego`;
   - a method call is a statement, not an expression, and returns nothing. M8 adds methods that are expressions (see [Moving objects and testing where they are](#moving-objects-and-testing-where-they-are)).
@@ -1559,7 +1700,7 @@ room cove {
 - **Saving, restoring and restarting.** Restoring brings back the scene as it was saved, including the objects shown and their positions, without running `on enter`, so a crab found before saving is not found again. Restarting begins with none shown. On AGI this is the interpreter's own saved state, with no visibility flags of Questive's own.
 - **Defaults.** Decorative objects do not collide with `ego` or with each other, may be placed above the horizon, and never take exits. Their depth comes from their bottom row, like `ego`'s, so `ego` passes in front of or behind them. The target's picture priority and control lines still apply, so on AGI an object whose bottom row touches a block line is moved to a nearby position when it is drawn, and may not appear exactly where requested. `qvc` does not analyse picture priority screens. A fixed or configurable priority is deferred.
 - **Animation.** An object shown cycles continuously through the cels of loop 0 of its view, natively, with no per-cycle logic. A view sets its pace by repeating cels. So that objects sharing a view do not move in step, each starts at a different cel, chosen deterministically when it is first shown in a room: on AGI, its object number modulo the number of cels in loop 0. Showing it again does not change its phase. Configurable animation intervals and movement are deferred; the crab is animated in place, and does not scuttle anywhere. Movement is designed in [Patrols](#patrols).
-- **Brought forward from M8.** M5.5 brings forward only object declarations other than `ego` with a `view`, the backend's mapping from objects to graphical objects, and the `show` method. Locations, inventory, portability, containers, scenery semantics, classes and the rest of the object model stay in their planned milestones. M8 adds locations, inventory and portability (see [Objects, locations and inventory](#objects-locations-and-inventory)).
+- **Brought forward from M8.** M5.5 brings forward only object declarations other than `ego` with a `view`, the backend's mapping from objects to graphical objects, and the `show` method. Locations, inventory, portability, containers, scenery semantics, traits and the rest of the object model stay in their planned milestones. M8 adds locations, inventory and portability (see [Objects, locations and inventory](#objects-locations-and-inventory)).
 
 On AGI, `ego` is animated object 0, and the other objects that are drawn, unmanaged objects and managed objects with a `view` (see [Objects, locations and inventory](#objects-locations-and-inventory)), get the numbers 1 to 15 in declaration order, for the whole game. The generated `OBJECT` file allows 16 animated objects, so a 16th such object is a source-located error. This is a limit of the current AGI backend, not of the language; reusing numbers between rooms may come later. The AGI details are in [agi-backend.md](agi-backend.md).
 
@@ -1609,7 +1750,7 @@ Out of scope for M6.5: overlays, procedural pictures, general lighting effects, 
 A proposed pipeline:
 
 1. Parse source and process explicit imports in source order.
-2. Collect and merge open named declarations; resolve lexical bindings in declaration order, then check types, classes, properties, and grammar.
+2. Collect and merge open named declarations; resolve lexical bindings in declaration order, then check types, traits, properties, and grammar.
 3. Construct a semantic representation of the world and actions.
 4. Lower to target-specific operations.
 5. Allocate runtime state and resources; optimize and validate limits.
@@ -1631,7 +1772,7 @@ Avoid speculative backend frameworks and universal runtime abstractions. Maintai
 
 AGI provides 256 eight-bit variables and 256 flags, with reserved slots, limited resource identifiers, constrained strings, and interpreter-dependent memory limits. The compiler must account for reserved resources and actual interpreter behavior.
 
-Candidate techniques include flattening inheritance, eliminating unused library features, embedding constants, using native inventory state where appropriate, sharing scratch variables, and reusing nonpersistent room-local and area storage, and allocating lexical locals according to liveness and call graphs. Packing state may be useful only where supported efficiently. Persistent state must survive room transitions and behave correctly with save and restore.
+Candidate techniques include flattening traits, eliminating unused library features, embedding constants, using native inventory state where appropriate, sharing scratch variables, and reusing nonpersistent room-local and area storage, and allocating lexical locals according to liveness and call graphs. Packing state may be useful only where supported efficiently. Persistent state must survive room transitions and behave correctly with save and restore.
 
 Provide diagnostics and allocation reports for variables, flags, resources, generated logic size, and other measurable budgets. Do not silently truncate values or allocate conflicting resources. Validate interpreter heap and performance empirically rather than assuming emulator success proves hardware compatibility.
 
@@ -1666,7 +1807,7 @@ The tutorial is a first-class project deliverable, developed alongside the compi
 
 Keep tutorial chapters under `docs/tutorial/`, with a top-level index and a directory per example. Each completed chapter should include an explanation, complete Questive source, any required redistributable resources, build and run instructions, and expected gameplay behavior. Exercises are optional. Use original or appropriately licensed assets; do not depend on proprietary Sierra game resources.
 
-Start with a minimal runnable game and simple output. Subsequent chapters should follow the actual implementation order, covering already planned concepts such as rooms and ego, room transitions, bindings and conditions, lexical scope and shadowing, objects and inventory, grammar and actions, areas and reentry, open declarations and ordered imports, classes, and spatial interactions. This is an illustrative progression, not a commitment to a fixed chapter order or additional features.
+Start with a minimal runnable game and simple output. Subsequent chapters should follow the actual implementation order, covering already planned concepts such as rooms and ego, room transitions, bindings and conditions, lexical scope and shadowing, objects and inventory, grammar and actions, areas and reentry, open declarations and ordered imports, traits, and spatial interactions. This is an illustrative progression, not a commitment to a fixed chapter order or additional features.
 
 Accepted for M2 (#23): **the tutorial is cumulative.** Chapter 1, Hello World, remains a standalone introduction. From chapter 2 onwards, the chapters develop one coherent adventure: each chapter extends the previous chapter's game rather than starting an unrelated example. Each chapter keeps a complete snapshot of the game, with its source and any resources it needs, so that it compiles on its own; CI builds every chapter independently. A chapter explains what it adds to the previous one and keeps earlier behaviour unless it deliberately changes it. The game's setting should be able to grow into the MVP demonstration (see [MVP acceptance and roadmap](#mvp-acceptance-and-roadmap)), and it is independent of Uncle Fatty and Arizona Fish Story.
 
@@ -1695,7 +1836,7 @@ Suggested development sequence:
 1. Investigate existing AGI tools, specifications, interpreter profiles, and resource constraints.
 2. Define a minimal language grammar and semantic model with tests.
 3. Implement rooms, symbolic resources, object state, and AGI 2 output.
-4. Implement portable objects, basic grammar, actions, classes, and reusable library behavior.
+4. Implement portable objects, basic grammar, actions, traits, and reusable library behavior.
 5. Add spatial interaction, animation, and the playable demonstration.
 6. Verify output on a stock DOS interpreter, ScummVM, and real XT-class or 286 hardware; measure performance and state usage.
 7. After the MVP, add AGI 3 packaging, additional platform profiles, richer library and parser features, and develop real games.
@@ -1705,7 +1846,7 @@ Automated tests should cover parsing, semantic errors, resource allocation, code
 
 ## Open decisions
 
-- Exact syntax, type system, module system, inheritance rules, and action lifecycle.
+- Exact syntax, type system, module system, trait composition rules (proposed in [Traits and object state](#traits-and-object-state)), and action lifecycle.
 - Interpreter versions and platform-specific compatibility profiles.
 - Runtime allocation strategy and measured memory budgets.
 - Project manifest, CLI, and testing interfaces. Picture and view import for AGI 2 is settled (see [Picture and view resources](#picture-and-view-resources)); other resource kinds and targets are not.
