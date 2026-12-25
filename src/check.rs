@@ -10,6 +10,7 @@
 //! contents are left to the target to validate.
 
 mod scope;
+mod verbs;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
@@ -22,7 +23,8 @@ use crate::ast::{
 use crate::diagnostic::Diagnostic;
 use crate::game::{
     self, Area, Branch, Coordinate, Direction, EgoQuery, Exit, Frames, Game, Key, KeyHandler,
-    Location, Managed, Object, Palette, Position, Resource, Room, Segment, Stmt, Text, Type, Word,
+    Location, Managed, Object, Palette, Position, Resource, Room, Segment, Stmt, Text, Type, Verb,
+    Word,
 };
 use crate::source::Span;
 use scope::Scope;
@@ -126,11 +128,14 @@ struct World<'a> {
     /// where `default()` runs the command's default action.
     commanding: bool,
     /// The event of the handler the statements are in, such as `"enter"`,
-    /// which says whether `ego.move_to` can be used.
+    /// which says whether `ego.move_to` can be used, or [`VERB_DEFAULT`].
     event: &'static str,
     /// The `with ego.suspend_control` the statements are in, if any.
     suspended: Option<Span>,
 }
+
+/// [`World::event`] in a verb's `default` block.
+const VERB_DEFAULT: &str = "default";
 
 /// Reads resource files and lists directories of frames, given the span of
 /// the path's string literal, which says which source file declares it, and
@@ -764,9 +769,12 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
         match item {
             Item::Picture(decl) => pictures.add(decl, Kind::Picture, read, &mut diagnostics),
             Item::View(decl) => views.add(decl, Kind::View, read, &mut diagnostics),
-            Item::Verb(verb) => diagnostics
-                .push(Diagnostic::error("`verb` is not supported yet").with_span(verb.name.span)),
-            Item::Binding(_) | Item::Object(_) | Item::Room(_) | Item::Area(_) | Item::Use(_) => {}
+            Item::Verb(_)
+            | Item::Binding(_)
+            | Item::Object(_)
+            | Item::Room(_)
+            | Item::Area(_)
+            | Item::Use(_) => {}
         }
     }
 
@@ -872,6 +880,8 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
         }
     }
 
+    let verb_decls = verbs::check(program, &managed, &mut diagnostics);
+
     // Global initializers can test where objects are, so objects are
     // classified first.
     scope.set_objects(Objects {
@@ -957,7 +967,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                                     event: "key",
                                     ..world
                                 };
-                                handler_body(handler, &mut scope, &world, diagnostics)
+                                handler_body(&handler.body, &mut scope, &world, diagnostics)
                             },
                             &mut diagnostics,
                         );
@@ -975,7 +985,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                         );
                         if let Some(ended) = ended {
                             let world = World { event, ..world };
-                            let body = handler_body(handler, &mut scope, &world, &mut diagnostics);
+                            let body = handler_body(&handler.body, &mut scope, &world, &mut diagnostics);
                             match ended {
                                 Ended::Ego => on_end[end].push(body),
                                 Ended::Object(object) => {
@@ -998,7 +1008,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                                 event: "touch",
                                 ..world
                             };
-                            let body = handler_body(handler, &mut scope, &world, &mut diagnostics);
+                            let body = handler_body(&handler.body, &mut scope, &world, &mut diagnostics);
                             on_touch.extend(object.map(|object| (object, body)));
                         }
                         continue;
@@ -1046,7 +1056,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                         event: if slot == 0 { "enter" } else { "exit" },
                         ..world
                     };
-                    let body = handler_body(handler, &mut scope, &world, &mut diagnostics);
+                    let body = handler_body(&handler.body, &mut scope, &world, &mut diagnostics);
                     [&mut on_enter, &mut on_exit][slot].0.push(body);
                 }
             }
@@ -1164,7 +1174,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                                     event: "key",
                                     ..world
                                 };
-                                handler_body(handler, &mut scope, &world, diagnostics)
+                                handler_body(&handler.body, &mut scope, &world, diagnostics)
                             },
                             &mut diagnostics,
                         );
@@ -1182,7 +1192,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                         );
                         if let Some(ended) = ended {
                             let world = World { event, ..world };
-                            let body = handler_body(handler, &mut scope, &world, &mut diagnostics);
+                            let body = handler_body(&handler.body, &mut scope, &world, &mut diagnostics);
                             match ended {
                                 Ended::Ego => on_end[end].push(body),
                                 Ended::Object(object) => {
@@ -1205,7 +1215,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                                 event: "touch",
                                 ..world
                             };
-                            let body = handler_body(handler, &mut scope, &world, &mut diagnostics);
+                            let body = handler_body(&handler.body, &mut scope, &world, &mut diagnostics);
                             on_touch.extend(object.map(|object| (object, body)));
                         }
                         continue;
@@ -1245,7 +1255,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                     };
                     handlers[slot] = Some(handler_span);
                     scope.set_unready(world.drawing.then_some("`on draw`"));
-                    let body = handler_body(handler, &mut scope, &world, &mut diagnostics);
+                    let body = handler_body(&handler.body, &mut scope, &world, &mut diagnostics);
                     scope.set_unready(None);
                     [&mut on_enter, &mut on_draw][slot].0.push(body);
                 }
@@ -1362,7 +1372,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
                     event: if slot == 0 { "take" } else { "drop" },
                     ..world
                 };
-                let body = handler_body(handler, &mut scope, &world, &mut diagnostics);
+                let body = handler_body(&handler.body, &mut scope, &world, &mut diagnostics);
                 [&mut on_take, &mut on_drop][slot]
                     .get_or_insert_default()
                     .0
@@ -1376,6 +1386,24 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
             object.locals = scope.locals();
         }
     }
+    // So are verbs.
+    let verbs: Vec<Verb> = verb_decls
+        .into_iter()
+        .map(|verb| {
+            scope.enter_object();
+            let world = World {
+                event: VERB_DEFAULT,
+                ..world
+            };
+            Verb {
+                name: verb.name.to_string(),
+                span: verb.span,
+                sentences: verb.sentences,
+                default: handler_body(&verb.default.body, &mut scope, &world, &mut diagnostics),
+                locals: scope.locals(),
+            }
+        })
+        .collect();
     for (resource, assigned) in pictures.list.iter_mut().zip(&assigned) {
         resource.used |= assigned.get();
     }
@@ -1455,6 +1483,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
             globals,
             objects,
             managed,
+            verbs,
         }),
         diagnostics,
     )
@@ -1866,6 +1895,15 @@ fn listed<'a>(words: impl Iterator<Item = &'a str>) -> String {
     }
 }
 
+/// Whether `text` is a word the player can type.
+fn is_word(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_alphabetic())
+        && text.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
+const WORD_NOTE: &str =
+    "a word starts with an ASCII letter and continues with ASCII letters and digits";
+
 /// One word of a `words` list: a string literal of ASCII letters and
 /// digits, starting with a letter, lower-cased.
 fn word(value: &Expr) -> Result<Word, Diagnostic> {
@@ -1889,16 +1927,14 @@ fn word(value: &Expr) -> Result<Word, Diagnostic> {
             }
         }
     }
-    let valid = text.starts_with(|c: char| c.is_ascii_alphabetic())
-        && text.chars().all(|c| c.is_ascii_alphanumeric());
-    if !valid {
+    if !is_word(&text) {
         return Err(Diagnostic::error(if text.is_empty() {
             "a word cannot be empty".to_string()
         } else {
             format!("`{text}` is not a word the player can type")
         })
         .with_span(*span)
-        .with_note("a word starts with an ASCII letter and continues with ASCII letters and digits")
+        .with_note(WORD_NOTE)
         .with_note("nouns of more than one word are not supported"));
     }
     Ok(Word {
@@ -2550,12 +2586,12 @@ fn block<'a>(
 /// Checks the body of a handler, and marks its end if it may stop a scripted
 /// walk or a play.
 fn handler_body<'a>(
-    handler: &'a Handler,
+    body: &'a [ast::Stmt],
     scope: &mut Scope<'a>,
     world: &World,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<Stmt> {
-    let mut body = block(&handler.body, scope, world, diagnostics).0;
+    let mut body = block(body, scope, world, diagnostics).0;
     let stops = contain(&body, &|stmt| matches!(stmt, Stmt::Stop { .. }));
     let releases = |stmt: &Stmt| matches!(stmt, Stmt::ReleaseLoop { .. } | Stmt::SetView { .. });
     // `on draw` runs before anything can be under way.
@@ -2706,6 +2742,14 @@ fn call_statement(
         "print" => 1,
         "quit" => 0,
         "default" if world.commanding => 0,
+        "default" if world.event == VERB_DEFAULT => {
+            diagnostics.push(
+                Diagnostic::error("`default` cannot be used in a verb's `default` block")
+                    .with_span(call.callee.span)
+                    .with_note("this block is what `default()` runs"),
+            );
+            return None;
+        }
         "default" => {
             diagnostics.push(
                 Diagnostic::error("`default` can only be used in `on take` or `on drop`")
@@ -3040,7 +3084,7 @@ fn ego_move_statement(
 ) -> Option<Stmt> {
     if !matches!(
         world.event,
-        "key" | "walk_end" | "play_end" | "touch" | "take" | "drop"
+        "key" | "walk_end" | "play_end" | "touch" | "take" | "drop" | VERB_DEFAULT
     ) {
         diagnostics.push(
             Diagnostic::error(format!(
@@ -3054,7 +3098,7 @@ fn ego_move_statement(
             )
             .with_note(
                 "`ego.move_to` can be used in `on key`, `on walk_end`, `on play_end`, \
-                 `on touch`, `on take` and `on drop`",
+                 `on touch`, `on take`, `on drop` and a verb's `default`",
             ),
         );
         return None;
@@ -7550,7 +7594,7 @@ mod tests {
                          cannot move `ego` to a room"
                             .to_string(),
                         "`ego.move_to` can be used in `on key`, `on walk_end`, `on play_end`, \
-                         `on touch`, `on take` and `on drop`"
+                         `on touch`, `on take`, `on drop` and a verb's `default`"
                             .to_string()
                     ]
                 )],
@@ -8558,5 +8602,180 @@ mod tests {
                 ]
             )]
         );
+    }
+
+    /// A game with objects to name, and `verbs`.
+    fn with_verbs(verbs: &str) -> String {
+        format!(
+            "object ego {{ location = hello; }}\n\
+             object fair {{ words = \"fair\", \"Around\"; location = hello; }}\n\
+             object key {{ name = \"a key\"; words = \"key\", \"light\"; location = ego; }}\n\
+             room hello {{}}\n{verbs}"
+        )
+    }
+
+    #[test]
+    fn verbs() {
+        use game::Part;
+        // Names of their own: a verb may share one with anything else. Words
+        // are lower-cased, and several `grammar`s and fragments add up.
+        let game = check_text(&with_verbs(
+            "verb fair { grammar = \"Light <object>\", \"  set light  to <object>\"; }\n\
+             var $lit = 0;\n\
+             verb look { grammar = \"look\"; grammar = \"look north\"; default { ego.move_to(hello); } }\n\
+             verb fair { grammar = \"ignite <object>\"; default { let $n = $lit + 1; $lit = $n; } }\n\
+             verb verb { grammar = \"lend <held> to <object>\"; default {} }",
+        ))
+        .unwrap();
+        let sentences = |verb: usize| {
+            let sentences = &game.verbs[verb].sentences;
+            sentences
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+        let names: Vec<&str> = game.verbs.iter().map(|verb| verb.name.as_str()).collect();
+        assert_eq!(names, ["fair", "look", "verb"]);
+        assert_eq!(
+            sentences(0),
+            ["light <object>", "set light to <object>", "ignite <object>"]
+        );
+        assert_eq!(sentences(1), ["look", "look north"]);
+        assert_eq!(sentences(2), ["lend <held> to <object>"]);
+        assert_eq!(
+            game.verbs[2].sentences[0].places().collect::<Vec<_>>(),
+            [&Part::Held, &Part::Object]
+        );
+        assert_eq!(game.verbs[0].default.len(), 2);
+        assert_eq!(game.verbs[0].locals.len(), 1);
+        assert!(matches!(game.verbs[1].default[..], [Stmt::MoveEgo { .. }]));
+    }
+
+    #[test]
+    fn verb_errors() {
+        for (verbs, expected) in [
+            (
+                "verb v { grammar = \"v\"; }",
+                "verb `v` has no `default` block",
+            ),
+            ("verb v { default {} }", "verb `v` has no `grammar`"),
+            (
+                "verb v { grammar = \"v\"; default {} } verb v { default {} }",
+                "verb `v` has more than one `default` block",
+            ),
+            (
+                "verb v { grammar = \"v\"; words = \"w\"; default {} }",
+                "verbs have no property `words`",
+            ),
+            (
+                "verb touch { grammar = \"touch <object>\"; default {} }",
+                "`touch` is an event, so a verb cannot have its name",
+            ),
+            (
+                "verb inventory { grammar = \"items\"; }",
+                "`inventory` is built in, and cannot be reopened",
+            ),
+            (
+                "verb take { grammar = \"pick up <object>\"; }",
+                "the verb `take` is already declared",
+            ),
+            (
+                "verb v { grammar = \"v\"; default { default(); } }",
+                "`default` cannot be used in a verb's `default` block",
+            ),
+            (
+                "verb v { grammar = \"v\"; default { print(\"$later\"); } } var $later = 1;",
+                "cannot find variable `$later`",
+            ),
+        ] {
+            assert_eq!(messages(&with_verbs(verbs)), [expected], "{verbs}");
+        }
+    }
+
+    #[test]
+    fn sentence_errors() {
+        for (sentences, expected) in [
+            ("1", "each sentence must be a string literal"),
+            ("\"look $x\"", "a sentence cannot interpolate a binding"),
+            ("\" \"", "a sentence cannot be empty"),
+            ("\"<object>\"", "a sentence must start with a word"),
+            ("\"look up!\"", "`up!` is not a word the player can type"),
+            ("\"look <thing>\"", "`<thing>` is not a place for an object"),
+            (
+                "\"look at The key\"",
+                "`the` is ignored in commands, so it cannot be in a sentence",
+            ),
+            (
+                "\"tie <object> <held> <object>\"",
+                "a sentence can name at most 2 objects",
+            ),
+            (
+                "\"look <object>\", \"look\"",
+                "every sentence of `v` must name the same objects",
+            ),
+            (
+                "\"use <object> on <held>\", \"use <held> with <object>\"",
+                "every sentence of `v` must name the same objects",
+            ),
+        ] {
+            let verb = format!("verb v {{ grammar = {sentences}; default {{}} }}");
+            assert_eq!(messages(&with_verbs(&verb)), [expected], "{sentences}");
+        }
+    }
+
+    #[test]
+    fn a_line_means_one_thing() {
+        // Each pair, declared in both orders, and whether one line could
+        // match both. `around` and `light` are objects' words.
+        for (first, second, clash) in [
+            ("look", "look", true),
+            ("look", "Look", true),
+            ("look", "look north", false),
+            ("look <object>", "look <held>", true),
+            ("look <object>", "look around", true),
+            ("look <object>", "look north", false),
+            ("look <object>", "see <object>", false),
+            ("look <object> up", "look <object> down", false),
+            ("put <held> on <object>", "put light on <object>", true),
+            ("put <held> on <object>", "put light on north", false),
+            ("put <held> on <object>", "put <held> on around", true),
+            ("light <object>", "light light", true),
+        ] {
+            for (a, b) in [(first, second), (second, first)] {
+                let text = with_verbs(&format!(
+                    "verb v {{ grammar = \"{a}\"; default {{}} }}\n\
+                     verb w {{ grammar = \"{b}\"; default {{}} }}"
+                ));
+                let expected = clash.then(|| {
+                    let (a, b) = (a.to_lowercase(), b.to_lowercase());
+                    format!("`{b}` can match the same line as `{a}`")
+                });
+                let found = check_text(&text).map_or_else(
+                    |errors| errors.into_iter().map(|error| error.message).collect(),
+                    |_| Vec::new(),
+                );
+                assert_eq!(found, Vec::from_iter(expected), "{a} / {b}");
+            }
+        }
+        // The built-in commands' sentences are declared before any other.
+        for (sentence, clash) in [
+            ("get <held>", Some("get <object>")),
+            ("take light", Some("take <object>")),
+            ("i", Some("i")),
+            ("take cover", None),
+            ("inventory key", None),
+        ] {
+            let text = with_verbs(&format!(
+                "verb v {{ grammar = \"{sentence}\"; default {{}} }}"
+            ));
+            let found = check_text(&text).map_or_else(
+                |errors| errors.into_iter().map(|error| error.message).collect(),
+                |_| Vec::new(),
+            );
+            let expected = clash.map(|first| {
+                format!("`{sentence}` can match the same line as the built-in `{first}`")
+            });
+            assert_eq!(found, Vec::from_iter(expected), "{sentence}");
+        }
     }
 }

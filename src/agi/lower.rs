@@ -745,6 +745,11 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         );
         return Err(diagnostics);
     }
+    if let Some(verb) = game.verbs.first() {
+        diagnostics
+            .push(Diagnostic::error("verbs are not supported on AGI yet").with_span(verb.span));
+        return Err(diagnostics);
+    }
     // Unmanaged objects and managed objects with views are animated
     // objects, numbered together in the order of their first declarations,
     // which their spans' offsets follow, whichever file they are in.
@@ -8256,6 +8261,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         assert_eq!(logics.len(), 2);
@@ -8315,6 +8321,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         assert_eq!(lowered(&game).unwrap().views, [DOT]);
     }
@@ -8336,6 +8343,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         let (main, _) = decode(&logics[0]);
@@ -8415,6 +8423,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         errors_and_labels(&game)
     }
@@ -8495,6 +8504,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         // Without a view, only the screen's bounds apply: no horizon.
         assert!(errors_and_labels(&game("0", "0")).is_empty());
@@ -8560,6 +8570,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -8599,6 +8610,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         let resources = lowered(&game).unwrap();
         // Used pictures are numbered from 0 in declaration order, then the
@@ -8654,6 +8666,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         let resources = lowered(&game).unwrap();
         assert!(resources.pictures.is_empty());
@@ -8704,6 +8717,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         // After the entry block, every cycle: if ego has just walked into
@@ -8743,6 +8757,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         assert_eq!(logics.len(), 4);
@@ -8765,6 +8780,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         let (code, messages) = decode(&lowered(&game).unwrap().logics[1]);
         assert_eq!(messages, [b"a", b"b"]);
@@ -8793,6 +8809,7 @@ mod tests {
                 globals: Vec::new(),
                 objects: Vec::new(),
                 managed: Vec::new(),
+                verbs: Vec::new(),
             };
             let errors = lowered(&game).unwrap_err();
             assert_eq!(errors.len(), 1, "{text}");
@@ -8813,6 +8830,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         assert_eq!(lowered(&game).unwrap_err().len(), 2);
     }
@@ -8833,6 +8851,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -8860,6 +8879,7 @@ mod tests {
                 globals: Vec::new(),
                 objects: Vec::new(),
                 managed: Vec::new(),
+                verbs: Vec::new(),
             };
             assert!(lowered(&game).is_err(), "{text:?}");
         }
@@ -8880,6 +8900,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         // Without spaces, as the formatter writes the most bytes for those.
         assert!(lowered(&game(&"x".repeat(MAX_MESSAGE_CHARS))).is_ok());
@@ -8934,6 +8955,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         assert!(lowered(&game).is_ok());
     }
@@ -8997,6 +9019,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -9021,6 +9044,7 @@ mod tests {
             globals: Vec::new(),
             objects: Vec::new(),
             managed: Vec::new(),
+            verbs: Vec::new(),
         };
         assert_eq!(
             lowered(&game).unwrap_err()[0].message,
