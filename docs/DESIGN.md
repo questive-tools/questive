@@ -1188,8 +1188,9 @@ There are no classes, and no hierarchy of objects. The interpreter facts behind 
 - An object or a trait can have bindings, with `var` and `let`. A trait's belong to the object that has the trait: **each object has its own.** An object does not need a trait to have state.
 - They last for the whole game. They have their first values before anything else runs, and again after a restart, and are saved and restored.
 - **The first value must be known when the game is compiled.** So there is no question of the order in which objects are set up. A `let` takes no storage.
-- An object, or a trait, can start with another value than its trait gives: `$lit = true;`, where a property would be. For a `let` it is an error.
-- An object's handlers and methods use its bindings, and its traits', by their plain names. A trait's see its own bindings and those of the traits it has, and not the object's. As in any scope, a binding is visible from its declaration onwards, and shadows a global one.
+- An object, or a trait, can start with another value than its trait gives: `$lit = true;`, where a property would be. For a `let` it is an error. [What an object gets](#what-an-object-gets) says which value counts when several traits give one.
+- An object's handlers and methods use its bindings, and its traits', by their plain names. A trait's see its own bindings and those of the traits it has, and not the object's. All of them shadow global bindings.
+- **Where a binding is visible.** One that an object or a trait declares itself is visible from its declaration onwards, as in any scope. One that comes from a trait is visible everywhere in the object or trait that has it, in all of its fragments, wherever the trait is declared and whichever fragment lists it. So a handler can use `$lit` before `trait Lamp` in the source. It also means that adding a trait in a later fragment can change what a name in an earlier one refers to, from a global binding to the trait's, as the traits an object has are worked out over all of its fragments first.
 - **Other handlers name the object:** `lantern.$lit` can be read and assigned wherever a global binding can be. So a room can describe a lit lamp, and a gust of wind can put it out. In a string, copy it to a `let` first.
 
 **Declaring and having traits.**
@@ -1200,11 +1201,13 @@ There are no classes, and no hierarchy of objects. The interpreter facts behind 
 - **What can have traits:** managed and unmanaged objects. A trait is neither. What it gives is checked in each object, so a trait with a `location` is an error for an unmanaged object, at the object, with a note at the trait's `location`. `ego`, rooms and areas cannot have traits yet.
 - Traits, like rooms and objects, can be named before they are declared, and can be [reopened](#open-named-declarations). Each fragment of an object or a trait can list more traits.
 
-**What an object gets.** Everything in its traits, and in the traits they have, unless something replaces it:
+<a id="what-an-object-gets"></a>**What an object gets.** Everything in its traits, and in the traits they have, unless something replaces it:
 
 - An object's own property, method or handler replaces its traits', and a trait's replaces those of the traits it has. A property is replaced whole, so an object's `words` are not added to its trait's.
 - Handlers are the same if they have the same event or verb, and the same second object, or both have none.
-- **Traits that disagree are an error.** If two of an object's traits have the same property, method or handler, and neither replaces the other's, it is a source-located error at the object, with a note at each. The order they are listed in never decides. The object settles it by having its own. The same holds for a trait that has several.
+- **Traits that disagree are an error.** If two of an object's traits have the same method or handler, or give a property different values, and neither replaces the other's, it is a source-located error at the object, with a note at each. The order they are listed in never decides. The object settles it by having its own. The same holds for a trait that has several. Two values that are the same do not disagree.
+- **First values follow the same rule** as properties. If `A` and `B` both have `Lamp`, and `A` starts `$lit` as `true` and `B` as `false`, an object with both has one `$lit`, and it is an error until the object gives it a first value of its own. If only `A` gives one, that is the value, as `A` replaced `Lamp`'s on purpose.
+- **A property's type cannot be settled that way.** If two traits [declare a property](#trait-properties) of the same name with different types, no value could suit both, so it is an error at the object, with a note at each, whatever value the object gives. With the same type they are one property, and its value serves both: the object's, or the one the traits give if they do not disagree.
 - **A trait reached in two ways counts once,** such as when `Openable` and `Lockable` both have `Fixture`, and the object has one copy of its state. If only `Openable` replaces a method of `Fixture`, the object gets that one: `Openable` replaced it on purpose, so the two do not disagree.
 - **State cannot be replaced.** Two different bindings of the same name in one object, from two traits or from the object and a trait, are an error. Merging them would break the code that uses them. Telling them apart by their trait may be added later.
 - Rules about a whole object, such as that it needs `x` and `y` together, apply to the result.
@@ -1226,9 +1229,9 @@ There are no classes, and no hierarchy of objects. The interpreter facts behind 
 - **A handler that is replaced cannot be called.** A trait whose behaviour is worth extending puts it in a method, as `Lamp` does, and an object replaces or calls that. The library's traits (M11) should do so.
 - If one declaration has the same handler in several fragments, they all run, as now. A second method of the same name in one declaration is an error.
 
-**`self`** is the object that a method or a handler belongs to, in a trait or in an object. It can be used wherever an object's name can: `self.move_to(ego);`, `ego.has(self)`. A declaration cannot be called `self`.
+**`self`** is the object that a method or a handler belongs to, in a trait or in an object. It can be used wherever an object's name can: `self.move_to(ego);`, `ego.has(self)`. An object, room, area, picture, view or trait cannot be called `self`.
 
-**Properties for objects to fill in.** A trait can declare a property of its own, which each object gives a value:
+<a id="trait-properties"></a>**Properties for objects to fill in.** A trait can declare a property of its own, which each object gives a value:
 
 ```text
 trait Lockable {
@@ -1266,7 +1269,7 @@ object sea_chest : Lockable {
 
 **Contextual keywords.** `trait`, `method` and `property` are recognized only where they are described here, so they remain available as names.
 
-**Existing games.** A game that uses none of this compiles to the same files as before.
+**Existing games.** A game that uses none of this compiles to the same files as before, with one deliberate exception: `self` is reserved, so a game with a room or an object of that name must rename it. The error says so. A binding called `$self` and a verb called `self` are not affected. Letting a declaration keep the name would make `self` mean different things in different games.
 
 **On AGI.** Everything is settled when the game is compiled, and there is nothing to look up as it runs. A trait's handlers are compiled once for each object that has it, and a method's code is copied to each place that calls it. In [the measurements](research/agi-traits.md#cost-for-each-object), three handlers cost about 108 bytes for each object. A method that no one calls costs nothing. Each `var` that is used takes a variable or a flag for each object, and running out is an error, as for other bindings.
 
