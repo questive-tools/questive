@@ -7,6 +7,9 @@ repository = "https://github.com/questive-tools/questive"
 license = "MIT"
 default-run = "qvc"
 
+[workspace]
+members = ["web"]
+
 [[bin]]
 name = "qvc"
 path = "src/main.rs"
@@ -34,6 +37,14 @@ winapi-util = "0.1.11"
 [dev-dependencies]
 flate2 = "1"
 
+# For web/, which a browser downloads. A panic there stops the instance.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
 
 [package.metadata.deb]
 maintainer = "Nobody <devnull@wdlabs.com>"
