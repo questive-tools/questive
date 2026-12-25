@@ -1,6 +1,6 @@
 # The keeper's chest: verbs of your own
 
-An old chest lies on the shore, and the player can look at it, and try to unlock it. This example shows `verb`, which adds commands to a game beyond the built-in `take`, `drop` and `inventory`.
+An old chest lies on the shore, and the player can look at it, and unlock it with the right key. This example shows `verb`, which adds commands to a game beyond the built-in `take`, `drop` and `inventory`, and how objects respond to them.
 
 It stands on its own, outside [the tutorial](../../tutorial/README.md), and assumes you can build and play a game as chapter 1 describes, and know objects and their `words` from chapter 9. It uses [the lighthouse keeper](../lighthouse-keeper/README.md)'s frames and beach picture, through `..` in their paths, which are relative to the source file as always.
 
@@ -8,13 +8,14 @@ It stands on its own, outside [the tutorial](../../tutorial/README.md), and assu
 qvc chest.qv -o build
 ```
 
-Type `look`, `look at chest`, `light lantern`, and, once you have taken the key, `unlock chest with key`. The chest stays shut: for now a verb does the same whatever it is used on, as objects cannot respond to verbs yet.
+Type `look`, `look at chest`, `light lantern`, and, once you have taken the key, `unlock chest with key`. Then try the same on other things, such as `light key` and `unlock chest with lantern`.
 
 ## The game
 
 ```text
-// The keeper's chest: verbs of the author's own, and what they do by
-// default. It uses the lighthouse keeper's frames and beach picture.
+// The keeper's chest: verbs of the author's own, what they do by default,
+// and how objects respond to them. It uses the lighthouse keeper's frames
+// and beach picture.
 
 object ego {
     location = shore;
@@ -33,12 +34,31 @@ view keeper_view {
 }
 
 var $lit = false;
+var $open = false;
 
 // Scenery: with words and a location, but no name, the chest can be named
 // but not carried.
 object chest {
     words = "chest", "box";
     location = shore;
+
+    on examine {
+        if $open {
+            print("It is full of old charts.");
+        } else {
+            print("It has a brass lock.");
+        }
+    }
+
+    // Only for the key. Anything else gets the verb's default.
+    on unlock(key) {
+        if $open {
+            print("It is open already.");
+        } else {
+            $open = true;
+            print("The lock clicks, and the lid creaks open.");
+        }
+    }
 }
 
 object key {
@@ -52,6 +72,24 @@ object lantern {
     name = "a lantern";
     words = "lantern", "light";
     location = ego;
+
+    // The default, and then more.
+    on examine {
+        default();
+
+        if $lit {
+            print("It burns with a steady flame.");
+        }
+    }
+
+    on light {
+        if $lit {
+            print("It is burning already.");
+        } else {
+            $lit = true;
+            print("You strike a match, and the lantern glows.");
+        }
+    }
 }
 
 // A verb without an object.
@@ -77,14 +115,7 @@ verb light {
     grammar = "light <held>";
 
     default {
-        if $lit {
-            print("You have a light already.");
-        } else if ego.has(lantern) {
-            $lit = true;
-            print("You strike a match.");
-        } else {
-            print("It is too damp to burn.");
-        }
+        print("It doesn't burn.");
     }
 }
 
@@ -116,9 +147,17 @@ Before a verb runs, the game checks that each `<object>` is in the room or carri
 
 ## The default block
 
-`default` is what the verb does. Its statements are those an object's `on take` can have, with the global bindings, so `light` remembers in `$lit` that the lantern burns.
+`default` is what the verb does when the object says nothing of its own: `examine key` is answered `You see nothing special about it.` Its statements are those an object's `on take` can have.
 
 The chest has `words` but no `name`, so it is scenery: it can be looked at, but `take chest` is answered `You can't take that.`
+
+## How objects respond
+
+An object responds to a verb with a handler of its own, as it does to `take` and `drop`. `on light` in `lantern` runs for `light lantern` instead of the verb's `default`, and remembers in the global `$lit` that the lantern burns. The checks still come first, so it runs only while the lantern is carried.
+
+A handler is written in the first object of the sentence, and can name the second: `on unlock(key)` in `chest` runs only for `unlock chest with key`. With the lantern, the chest has nothing to say, and the `default` answers `That doesn't work.` An `on unlock` without an object would respond to everything else the player tries.
+
+`default();` runs the verb's `default` block from a handler. The lantern's `on examine` uses it to say what every object says, and then that it burns.
 
 ## One meaning for each line
 
@@ -126,19 +165,19 @@ A line can mean only one thing, and `qvc` checks that no two sentences could mat
 
 ```console
 error: `look <object>` can match the same line as `look around`
-  --> chest.qv:53:55
+  --> chest.qv:91:55
    |
-53 |     grammar = "examine <object>", "look at <object>", "look <object>";
+91 |     grammar = "examine <object>", "look at <object>", "look <object>";
    |                                                       ^^^^^^^^^^^^^^^
 note: the first sentence is here
-  --> chest.qv:44:23
+  --> chest.qv:82:23
    |
-44 |     grammar = "look", "look around";
+82 |     grammar = "look", "look around";
    |                       ^^^^^^^^^^^^^
 note: `around` is a word of `chest`
-  --> chest.qv:25:22
+  --> chest.qv:27:22
    |
-25 |     words = "chest", "around";
+27 |     words = "chest", "around";
    |                      ^^^^^^^^
   = note: a line the player types can mean only one thing
 ```

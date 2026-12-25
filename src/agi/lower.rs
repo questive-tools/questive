@@ -1124,7 +1124,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         Err(_) => diagnostics.push(
             Diagnostic::error("the main logic is too large for AGI").with_note(
                 "it initializes the global bindings, matches what the player types, and runs \
-                 the built-in commands, every object's `on take` and `on drop` and every \
+                 the built-in commands, every object's handlers for commands and every \
                  verb's `default`, and is limited to 64 KiB",
             ),
         ),
@@ -1709,10 +1709,10 @@ struct Commands<'a> {
     animated: &'a code::Animated,
 }
 
-impl Commands<'_> {
+impl<'a> Commands<'a> {
     /// Taking the object with index `index`, which is not yet known to be
     /// in the room.
-    fn take(&self, index: usize, code: &mut Code) -> Vec<Instr> {
+    fn take(&self, index: usize, code: &mut Code<'a>) -> Vec<Instr> {
         let item = code::item(index);
         let here = Cond::ObjInRoom(item, ROOM_VAR);
         let portable = self.game.managed[index].inventory_name.is_some();
@@ -1736,7 +1736,10 @@ impl Commands<'_> {
             }
             action.push(Instr::Print(self.messages.taken));
             match &self.folded.managed[index].on_take {
-                Some(stmts) => code.object_handler(index, stmts, action, &mut taken),
+                Some(stmts) => {
+                    let action = code::Action::BuiltIn(action);
+                    code.object_handler(index, stmts, action, &mut taken);
+                }
                 None => taken = action,
             }
         } else {
@@ -1756,7 +1759,7 @@ impl Commands<'_> {
     /// `ego`'s feet, if `ego` is drawn. Every room has set it up on entry
     /// (see [`animated`]), so dropping it only positions and draws it, which
     /// keeps its phase and loads nothing.
-    fn drop(&self, index: usize, code: &mut Code) -> Vec<Instr> {
+    fn drop(&self, index: usize, code: &mut Code<'a>) -> Vec<Instr> {
         let item = code::item(index);
         let mut drop = vec![Instr::If(
             not(Cond::Has(item)),
@@ -1777,7 +1780,10 @@ impl Commands<'_> {
             action.push(Instr::Print(self.messages.dropped));
             let mut dropped = Vec::new();
             match on_drop {
-                Some(stmts) => code.object_handler(index, stmts, action, &mut dropped),
+                Some(stmts) => {
+                    let action = code::Action::BuiltIn(action);
+                    code.object_handler(index, stmts, action, &mut dropped);
+                }
                 None => dropped = action,
             }
             drop.push(Instr::If(Cond::Has(item), dropped));
@@ -1790,7 +1796,7 @@ impl Commands<'_> {
     /// matched, so a line matches one command at most. A line that matches
     /// none gets a response from the position of its first unknown word, if
     /// any.
-    fn block(&self, code: &mut Code) -> Instr {
+    fn block(&self, code: &mut Code<'a>) -> Instr {
         let mut block = Vec::new();
         for (group, index) in (FIRST_OBJECT_GROUP..).zip(self.named()) {
             let take = self.take(index, code);
@@ -1821,7 +1827,7 @@ impl Commands<'_> {
 
     /// The commands of a game that declares verbs, once [`verbs`] has found
     /// what was typed.
-    fn run(&self, typed: &verbs::Typed, code: &mut Code) -> Vec<Instr> {
+    fn run(&self, typed: &verbs::Typed, code: &mut Code<'a>) -> Vec<Instr> {
         let when = |number, body| Instr::If(Cond::EqualN(typed.verb, number), body);
         let print = |message| vec![Instr::Print(message)];
         let mut commands = vec![
@@ -1845,19 +1851,54 @@ impl Commands<'_> {
             }
         }
         for (index, verb) in self.game.verbs.iter().enumerate() {
+            let mut respond = self.respond(index, typed, code);
             let mut default = Vec::new();
             code.verb_default(index, &self.folded.verbs[index].default, &mut default);
+            if respond.is_empty() {
+                respond = default;
+            } else {
+                // Nothing else has responded.
+                respond.push(when(verbs::number(index), default));
+            }
             // Every sentence of a verb names the same objects.
             let places: Vec<_> = verb.sentences[0].places().collect();
             let checked = typed.check_objects(
                 &places,
                 self.messages.not_here,
                 self.messages.not_carrying,
-                default,
+                respond,
             );
             commands.push(when(verbs::number(index), checked));
         }
         commands
+    }
+
+    /// What objects do for verb `verb`, once their places are checked: the
+    /// first object's handler for the second, or its handler for any. It
+    /// forgets the command first, so that nothing else responds.
+    fn respond(&self, verb: usize, typed: &verbs::Typed, code: &mut Code<'a>) -> Vec<Instr> {
+        let action = code::Action::Verb(verb, &self.folded.verbs[verb].default);
+        let typed_here = Cond::EqualN(typed.verb, verbs::number(verb));
+        let mut respond = Vec::new();
+        for index in self.named() {
+            let handlers = self.folded.managed[index].on_verb.iter();
+            let (exact, any): (Vec<_>, Vec<_>) = handlers
+                .filter(|handler| handler.verb == verb)
+                .partition(|handler| handler.second.is_some());
+            for handler in exact.into_iter().chain(any) {
+                let mut when = vec![
+                    typed_here.clone(),
+                    Cond::EqualN(typed.objects[0], code::item(index)),
+                ];
+                if let Some(second) = handler.second {
+                    when.push(Cond::EqualN(typed.objects[1], code::item(second)));
+                }
+                let mut body = vec![Instr::AssignN(typed.verb, 0)];
+                code.object_handler(index, &handler.body, action.clone(), &mut body);
+                respond.push(Instr::If(Cond::All(when), body));
+            }
+        }
+        respond
     }
 
     /// The objects the player can name.
@@ -1950,15 +1991,19 @@ fn animated(
     animated
 }
 
-/// What typed commands can run: the handlers of portable objects with words,
-/// as only they can be taken and dropped, and verbs' `default` blocks.
+/// What typed commands can run: the handlers of objects with words, of which
+/// only portable ones can be taken and dropped, and verbs' `default` blocks.
 fn live_handlers<'a>(game: &'a Game, folded: &'a fold::Folded) -> impl Iterator<Item = &'a [Stmt]> {
     game.managed
         .iter()
         .zip(&folded.managed)
-        .filter(|(object, _)| object.inventory_name.is_some() && !object.words.is_empty())
-        .flat_map(|(_, folded)| [&folded.on_take, &folded.on_drop])
-        .flatten()
+        .filter(|(object, _)| !object.words.is_empty())
+        .flat_map(|(object, folded)| {
+            let portable = object.inventory_name.is_some();
+            let built_in = folded.on_take.iter().chain(&folded.on_drop);
+            let verbs = folded.on_verb.iter().map(|handler| &handler.body);
+            built_in.filter(move |_| portable).chain(verbs)
+        })
         .chain(folded.verbs.iter().map(|verb| &verb.default))
         .map(Vec::as_slice)
 }
@@ -7819,6 +7864,96 @@ mod tests {
         assert_eq!(warned(&two("\"pqrstuvwxyz\", \"pq\"")).len(), 0);
     }
 
+    /// A chest that says which of its handlers responds, with two keys that
+    /// have their own, and a stick that has none.
+    const RESPONSES: &str = "object ego { location = beach; view = v; x = 70; y = 100; }\n\
+        view v { file = \"v.agv\"; }\n\
+        var $count = 5;\n\
+        object chest { words = \"chest\"; location = beach;\n\
+            on unlock { print(\"Any.\"); }\n\
+            on unlock(brass) { var $a = 7; default(); print(\"Brass $a.\"); default(); }\n\
+            on open { brass.remove(); ego.move_to(cove); }\n\
+            on examine { print(\"Before.\"); } }\n\
+        object brass { name = \"brass\"; words = \"brass\"; location = ego; }\n\
+        object iron { name = \"iron\"; words = \"iron\"; location = ego;\n\
+            on unlock(iron) { print(\"Silly.\"); } }\n\
+        object stick { name = \"stick\"; words = \"stick\"; location = ego; }\n\
+        object chest { on unlock(iron) { print(\"Iron.\"); }\n\
+            on examine { default(); print(\"After.\"); default(); }\n\
+            on unlock { print(\"Any again.\"); } }\n\
+        verb unlock { grammar = \"unlock <object> with <held>\";\n\
+            default { var $b = $count; $count += 1; print(\"Default $b.\"); } }\n\
+        verb examine { grammar = \"examine <object>\"; default { print(\"Nothing.\"); } }\n\
+        verb open { grammar = \"open <object>\"; default { print(\"Shut.\"); } }\n\
+        room beach { on key(F1) { chest.move_to(cove); } on key(F2) { chest.move_to(beach); }\n\
+            on key(F3) { brass.move_to(cove); } on key(F4) { brass.move_to(ego); } }\n\
+        room cove { on enter { print(\"The cove.\"); } }";
+
+    #[test]
+    fn the_most_specific_handler_responds() {
+        let mut game = playing(RESPONSES);
+        says(
+            &mut game,
+            &[
+                // `default()` runs once, and its bindings are its own.
+                ("unlock chest with brass", &["Default 5.", "Brass 7."]),
+                ("unlock chest with iron", &["Iron."]),
+                ("unlock chest with stick", &["Any.", "Any again."]),
+                ("unlock iron with iron", &["Silly."]),
+                ("unlock iron with brass", &["Default 6."]),
+                ("unlock stick with iron", &["Default 7."]),
+                ("examine chest", &["Before.", "Nothing.", "After."]),
+                ("examine iron", &["Nothing."]),
+                ("open iron", &["Shut."]),
+                ("unlock chest with chest", NOT_CARRIED),
+            ],
+        );
+        // The checks come first, and see what a shortcut did.
+        for (key, line, expected) in [
+            (59, "unlock chest with iron", ABSENT),
+            (59, "examine chest", ABSENT),
+            (60, "unlock chest with iron", &["Iron."][..]),
+            (61, "unlock chest with brass", NOT_CARRIED),
+            (62, "unlock chest with brass", &["Default 8.", "Brass 7."]),
+        ] {
+            assert!(!game.press_and_type(key, line), "{line}");
+            assert_eq!(game.printed(), expected, "{line}");
+        }
+        // A handler can move `ego`, and an object the command named.
+        assert!(game.type_line("open chest"));
+        game.settle();
+        assert_eq!(game.printed(), ["The cove."]);
+        assert!(!game.cycle());
+        says(&mut game, &[("examine brass", ABSENT)]);
+    }
+
+    #[test]
+    fn a_default_does_not_end_a_hold_its_handler_goes_on_with() {
+        let mut game = playing(
+            "object ego { location = r; view = v; x = 70; y = 100; }\n\
+             view v { file = \"v.agv\"; } room r {}\n\
+             object rock { words = \"rock\"; location = r;\n\
+                 on poke { default(); if !ego.has_control() { print(\"Held.\"); }\n\
+                     ego.walk(west, 20, 1); }\n\
+                 on push { with ego.suspend_control { ego.walk(east, 20, 1); } }\n\
+                 on kick { default(); } }\n\
+             verb push { grammar = \"push <object>\"; default {} }\n\
+             verb poke { grammar = \"poke <object>\"; default { ego.stop(); } }\n\
+             verb kick { grammar = \"kick <object>\"; default { ego.stop(); } }",
+        );
+        for (line, control, printed) in [
+            ("push rock", false, vec![]),
+            // Stops the walk and starts another, still within the hold.
+            ("poke rock", false, vec!["Held."]),
+            // Stops that one, so nothing is left to wait for.
+            ("kick rock", true, vec![]),
+        ] {
+            assert!(!game.type_line(line));
+            assert_eq!(game.printed(), printed, "{line}");
+            assert_eq!(game.control, control, "{line}");
+        }
+    }
+
     #[test]
     fn a_verb_cannot_change_the_picture() {
         let errors = compile(
@@ -8409,7 +8544,7 @@ mod tests {
         let messages: Vec<_> = errors.iter().map(|error| error.message.as_str()).collect();
         assert_eq!(
             messages,
-            ["an object's `on take` or `on drop` cannot change the picture on AGI"]
+            ["an object's handler for a command cannot change the picture on AGI"]
         );
     }
 

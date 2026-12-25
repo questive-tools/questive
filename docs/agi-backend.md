@@ -338,7 +338,7 @@ In `on draw`, which runs before `ego` is set up for the room, it only assigns `v
 
 The interpreter does the rest (`SetView` and `SetCel` in Sierra's `VIEW.C`). It draws the new view when it next updates the objects on the screen, at the end of the cycle, so a message printed after `set_view` in the same handler appears over `ego` still drawn with its old view, which changes once the message is dismissed; both the stock interpreter and ScummVM do this. `ego` keeps its position. It keeps its loop if the new view has it, and otherwise shows loop 0, and keeps its cel if that loop has it, and otherwise shows cel 0. A standing `ego` already shows cel 0, which the code above sets every cycle it does not move, so it stands in cel 0 of its loop in the new view. A cel that would cross the right or top edge of the screen moves `ego` back inside at once. Other places a cel cannot be, on a control line `ego` may not cross or overlapping an object it may not, are found by `MoveObjs` (`MOVEOBJS.C`), which tests `ego` at each of its move steps whether or not it is moving, and moves it with `FindPosn` as described above.
 
-`load.view` adds a script buffer entry only for a view the room has not loaded yet, so `ego` can be given views any number of times. Each room counts the views `ego` may be given while the player is in it, each once with the room's other views: those named by `set_view` in its `on draw` and `on enter`, in the `on enter` and `on exit` of the areas it is in, and in every object's `on take` and `on drop`, which run in any room. The view `ego` enters with may be any view it can have, so it is one more entry, unless every view `ego` can have is already counted. A room that may record more than 50 entries, without changing its picture, is reported as loading too many views.
+`load.view` adds a script buffer entry only for a view the room has not loaded yet, so `ego` can be given views any number of times. Each room counts the views `ego` may be given while the player is in it, each once with the room's other views: those named by `set_view` in its `on draw` and `on enter`, in the `on enter` and `on exit` of the areas it is in, and in every object's handlers for commands, which run in any room. The view `ego` enters with may be any view it can have, so it is one more entry, unless every view `ego` can have is already counted. A room that may record more than 50 entries, without changing its picture, is reported as loading too many views.
 
 [The gull's feather](examples/the-gulls-feather/README.md) is a runnable example.
 
@@ -369,7 +369,7 @@ if (isset(f205)) {
 
 - The second test matters only when a hold outlasts its block, which needs a scripted walk or a play (see [Scripted walks](#scripted-walks) and [Playing a loop once](#playing-a-loop-once)). Then a restore cannot let an arrow key move `ego`.
 - A block can end in a room change: `ego.move_to` in it runs `new.room`, and its last two instructions never run. So the hold is cleared in the new room, and before the second test, which would otherwise take control from the player for good.
-- The `on exit` handlers such a move runs may have blocks of their own, which must not end the outer hold. In a room's logic `qvc` knows this, and generates only their statements. For a move in an object's `on take` or `on drop`, which reaches the room's logic through `v209`, it does not, so there the block records first whether `f205` was set, and ends the hold only if it was not.
+- The `on exit` handlers such a move runs may have blocks of their own, which must not end the outer hold. In a room's logic `qvc` knows this, and generates only their statements. For a move in an object's handler for a command, which reaches the room's logic through `v209`, it does not, so there the block records first whether `f205` was set, and ends the hold only if it was not.
 
 `ego.x()` and `ego.y()` use `get.posn`. In `on draw` and areas' initializers, `new.room` has already moved an `ego` that walked in to the edge it enters at, so `get.posn` is right for that too, but a starting position and one given to `ego.move_to` are set later, so the code also tests `f201` in the starting room, and `f203` in a game that reserves it. Global initializers use the starting position itself.
 
@@ -405,7 +405,7 @@ if (!lessv(v213, v212)) {
 }
 ```
 
-In an object's `on take` or `on drop`, which run after logic 0 has found `ego` standing and stopped its cels, the last block also resets `f202` and runs `start.cycling(o0)`.
+In an object's handlers for commands, which run after logic 0 has found `ego` standing and stopped its cels, the last block also resets `f202` and runs `start.cycling(o0)`.
 
 The interpreter moves `ego` after the logics have run. In each later cycle, before the room's logic, logic 0 does this while `f206` is set:
 
@@ -951,7 +951,7 @@ A second test game, with two crabs sharing chapter 8's crab view and a gull with
 
 ## Object handlers
 
-An object's `on take` and `on drop` run in logic 0, in the command block, in place of the default action, once the command's checks have passed (see [Built-in commands](#built-in-commands) and [the design](DESIGN.md#overriding-take-and-drop)). The handlers of every fragment follow each other, each in its own block. Only a portable object with words can be taken or dropped, so the handlers of any other object never run: `qvc` warns about them, and generates no code for them.
+An object's `on take` and `on drop` run in logic 0, in the command block, in place of the default action, once the command's checks have passed (see [Built-in commands](#built-in-commands) and [the design](DESIGN.md#overriding-take-and-drop)). The handlers of every fragment follow each other, each in its own block. Only a portable object with words can be taken or dropped, so the handlers of any other object never run: `qvc` warns about them, and generates no code for them. Its handlers for the game's own verbs run in the same way, where [Verbs](#verbs) shows, and need only words, or a `name` too where the sentence has `<held>`.
 
 ```text
 if (said(2, G)) {                   // take
@@ -1042,7 +1042,7 @@ Without a position, `ego` arrives where it is. With one, every room's entry, in 
 
 `new.room` ends the logic, and the cycle's other keys, and logic 0's commands, are not handled: its rescan starts logic 0 again with the controllers cleared and without the typed line. It keeps `ego`'s loop, cel and direction, and `set.view` on entry keeps the loop and cel if the view has them (`NewRoom` in Sierra's `NEWROOM.C`, `SetView` in `VIEW.C`), so `ego` arrives facing the same way, and walking on if it was. Each room starts with an empty script buffer, so moving between rooms any number of times never fills it. Each room counts the picture changes of the `on exit` handlers its keys' moves can run in its script buffer entries, as for its exits (see [Changing pictures](#changing-pictures)).
 
-In an object's `on take` or `on drop`, which run in logic 0 after the room's logic, in whichever room the player is in, the move sets `v209` to the destination's logic number, and the position as above if it has one, and calls the room's logic again:
+In an object's handlers for commands, which run in logic 0 after the room's logic, in whichever room the player is in, the move sets `v209` to the destination's logic number, and the position as above if it has one, and calls the room's logic again:
 
 ```text
 assignn(v207, 10);      // ego.move_to(ROOM, 10, 100) only
@@ -1115,7 +1115,7 @@ if (isset(f2)) {                    // with f2 clear, discards a command
 
 Group 1 matches any word, so the variables are tested first: the interpreter does not run a test after one that fails, and `look <object>` cannot mark `look around` matched. The order of the sentences therefore does not matter, as no line matches two of them.
 
-After the room's logic, logic 0 runs the command. `take` and `drop` run the same code as in a game without verbs, chosen by `vA` rather than by `said()`. A verb checks where its objects are, and then runs its `default` block:
+After the room's logic, logic 0 runs the command. `take` and `drop` run the same code as in a game without verbs, chosen by `vA` rather than by `said()`. A verb checks where its objects are, and then runs what responds, an object's handler or its `default` block:
 
 ```text
 if (equaln(vV, 6)) {                // unlock <object> with <held>
@@ -1132,11 +1132,24 @@ if (equaln(vV, 6)) {                // unlock <object> with <held>
             print("You aren't carrying that.");
         }
         if (equaln(vR, 255)) {
-            ...                     // the default block
+            if (equaln(vV, 6) && equaln(vA, CHEST) && equaln(vB, KEY)) {
+                assignn(vV, 0);     // so that nothing else responds
+                ...                 // the chest's on unlock(key)
+            }
+            if (equaln(vV, 6) && equaln(vA, CHEST)) {
+                assignn(vV, 0);
+                ...                 // the chest's on unlock
+            }
+            ...                     // other objects' handlers
+            if (equaln(vV, 6)) {
+                ...                 // the default block
+            }
         }
     }
 }
 ```
+
+An object's handlers for a second object come before its handler for any, so the most specific one responds. A verb that no object has a handler for runs its `default` block without the last test. `default()` in a handler is the `default` block's code again, in that place, with local bindings of its own, and a flag if more than one could run, as for `take`. So a block that many handlers run is in logic 0 as many times. If the block may stop a scripted walk or a play, the hold it ends (see [Suspending control](#suspending-control-position-and-facing)) ends with the handler, not with the block, as the handler may start another.
 
 `vR` is one of the variables used for matching, which is over by then. The variables come before the game's bindings, and there are at most 12: the command, its two objects, and one for each of the 9 words after the first.
 
@@ -1144,12 +1157,14 @@ if (equaln(vV, 6)) {                // unlock <object> with <held>
 
 What a `default` block's statements do is the same as in [an object's handlers](#object-handlers): it runs in whichever room the player is in, its locals come after every room's bindings, and it cannot change the picture.
 
-Two games were typed at on interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, with [`check.py`](research/agi-verbs/check.py): [`commands.qv`](research/agi-verbs/commands.qv) and [the keeper's chest](examples/the-keepers-chest/README.md). Both interpreters gave the same responses, which were those of the design, for:
+Three games were typed at on interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, with [`check.py`](research/agi-verbs/check.py): [`commands.qv`](research/agi-verbs/commands.qv), [`responses.qv`](research/agi-verbs/responses.qv) and [the keeper's chest](examples/the-keepers-chest/README.md). Both interpreters gave the same responses, which were those of the design, for:
 
 - sentences of one to four words, with a word that is both a verb's and an object's (`light light`), a word where another sentence has an object (`look around`), and a sentence that starts with a built-in command's word (`take cover`);
 - objects that are elsewhere or not carried, including when both are wrong, unknown words, incomplete sentences, and `take`, `get`, `drop` and `i`;
 - a shortcut pressed with Enter that removes the object, puts it back or takes the key away, which the command then sees, and one that leaves the room, which discards the command;
-- a `default` that moves `ego` to another room.
+- a `default` and an object's handler that move `ego` to another room;
+- an object with handlers for two second objects and one for any, in two fragments, with `default()` twice in one of them, which ran once, and with local bindings in the handler and the `default` block, which kept their values;
+- a handler whose `default()` stops the walk a hold waits for, and which then starts another: the player had no control until that one ended.
 
 Whether a shortcut and a line were read in one cycle cannot be seen on the screen. The lowering tests, which run the generated code in a simulator, check that case, and saving, restoring and restarting. Nothing with verbs has been run on physical hardware yet.
 
@@ -1164,9 +1179,9 @@ These produce compilation errors:
 - More different words in verbs' sentences than there are groups for them, about 65,500 (see [Words](#words)). The size of `WORDS.TOK` or of logic 0 is a lower limit in practice.
 - More than 250 verbs, which are numbered in one variable after the built-in commands (see [Verbs](#verbs)).
 - More than 256 pictures used, counting the black picture `qvc` adds for rooms that do not declare one (pictures 0 to 255). Picture assignments can use pictures no room declares, so there can be more pictures than rooms.
-- More than 255 distinct messages in one room, or in logic 0, which holds the built-in commands' responses and the messages of every object's `on take` and `on drop` and of every verb's `default`.
+- More than 255 distinct messages in one room, or in logic 0, which holds the built-in commands' responses and the messages of every object's handlers for commands and of every verb's `default`.
 - A room whose logic exceeds 64 KiB, or a logic 0 that does, with the global bindings' initializers, the code that matches what the player types, the built-in commands, the objects' handlers and the verbs' `default` blocks.
-- A picture change in an object's `on take` or `on drop` (see [Object handlers](#object-handlers)), in a verb's `default` block, or in an `on key` handler (see [Keyboard shortcuts](#keyboard-shortcuts)) or an `on walk_end`, `on play_end` or `on touch` handler (see [Scripted walks](#scripted-walks) and [Contact](#contact)).
+- A picture change in an object's handler for a command (see [Object handlers](#object-handlers)), in a verb's `default` block, or in an `on key` handler (see [Keyboard shortcuts](#keyboard-shortcuts)) or an `on walk_end`, `on play_end` or `on touch` handler (see [Scripted walks](#scripted-walks) and [Contact](#contact)).
 - An `on key` handler for F5, F7 or F9, the standard controls' keys (see [Keyboard shortcuts](#keyboard-shortcuts)).
 - A position given to `ego.move_to` that some cel `ego` can arrive with would not fit at, on the screen and below the horizon (see [Moving ego to a room](#moving-ego-to-a-room)).
 - Game data larger than one volume file (1 MiB). Splitting data across volumes is not supported yet.

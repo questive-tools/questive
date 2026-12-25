@@ -1,0 +1,158 @@
+// Which of an object's handlers responds, for check.py, with shortcuts that
+// move the objects in the same cycle as Enter.
+
+object ego {
+    location = beach;
+    view = keeper_view;
+    x = 80;
+    y = 140;
+}
+
+picture beach_picture {
+    file = "../../examples/lighthouse-keeper/art/beach.agp";
+}
+
+view keeper_view {
+    directory = "../../examples/lighthouse-keeper/art/keeper/";
+}
+
+var $count = 5;
+
+object chest {
+    words = "chest";
+    location = beach;
+
+    on unlock {
+        print("Any.");
+    }
+
+    on unlock(brass) {
+        var $a = 7;
+        default();
+        print("Brass $a.");
+        default();
+    }
+
+    on open {
+        brass.remove();
+        ego.move_to(cove);
+    }
+}
+
+object brass {
+    name = "brass";
+    words = "brass";
+    location = ego;
+}
+
+object iron {
+    name = "iron";
+    words = "iron";
+    location = ego;
+}
+
+object stick {
+    name = "stick";
+    words = "stick";
+    location = ego;
+}
+
+object rock {
+    words = "rock";
+    location = beach;
+
+    on push {
+        with ego.suspend_control {
+            ego.walk(east, 60, 1);
+        }
+    }
+
+    // default() stops the walk, but the player gets control back only when
+    // the whole handler has ended, by when there is another.
+    on poke {
+        default();
+
+        if !ego.has_control() {
+            print("Held.");
+        }
+
+        ego.walk(west, 60, 1);
+    }
+}
+
+object chest {
+    on unlock(iron) {
+        print("Iron.");
+    }
+
+    on unlock {
+        print("Any again.");
+    }
+}
+
+verb unlock {
+    grammar = "unlock <object> with <held>";
+
+    default {
+        var $b = $count;
+        $count += 1;
+        print("Default $b.");
+    }
+}
+
+verb open {
+    grammar = "open <object>";
+
+    default {
+        print("Shut.");
+    }
+}
+
+verb push {
+    grammar = "push <object>";
+
+    default {
+        print("It won't move.");
+    }
+}
+
+verb poke {
+    grammar = "poke <object>";
+
+    default {
+        ego.stop();
+    }
+}
+
+verb ask {
+    grammar = "ask";
+
+    default {
+        if ego.has_control() {
+            print("Control.");
+        } else {
+            print("No control.");
+        }
+    }
+}
+
+room beach {
+    picture = beach_picture;
+
+    on key(F1) {
+        chest.move_to(cove);
+    }
+
+    on key(F2) {
+        chest.move_to(beach);
+        brass.move_to(cove);
+    }
+}
+
+room cove {
+    picture = beach_picture;
+
+    on enter {
+        print("The cove.");
+    }
+}

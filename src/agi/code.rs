@@ -931,12 +931,22 @@ enum Owner {
 }
 
 /// What `default()` runs in an object's handler.
-struct DefaultAction {
+struct DefaultAction<'a> {
     /// The command's default action.
-    action: Vec<Instr>,
+    action: Action<'a>,
     /// The flag that records that it has run, if more than one `default()`
     /// could run.
     once: Option<u8>,
+}
+
+/// The default action of a command.
+#[derive(Clone)]
+pub enum Action<'a> {
+    /// That of a built-in command.
+    BuiltIn(Vec<Instr>),
+    /// The `default` block of a verb, an index into the game's verbs, whose
+    /// code is generated where it runs, among the handler's local bindings.
+    Verb(usize, &'a [Stmt]),
 }
 
 /// Generates the code of one logic.
@@ -993,7 +1003,7 @@ pub struct Code<'a> {
     /// which only the running game knows.
     commanded: bool,
     /// What `default()` runs, in an object's handler.
-    default: Option<DefaultAction>,
+    default: Option<DefaultAction<'a>>,
     /// Whether a local binding in scope did not fit. No code is output
     /// after an error, so the statements that could use it, up to the end
     /// of its block, are only checked, which avoids errors caused by the
@@ -1477,7 +1487,7 @@ impl<'a> Code<'a> {
         &mut self,
         object: usize,
         stmts: &[Stmt],
-        action: Vec<Instr>,
+        action: Action<'a>,
         out: &mut Vec<Instr>,
     ) {
         let locals = std::mem::replace(
@@ -1520,7 +1530,9 @@ impl<'a> Code<'a> {
         let locals = vec![None; self.storage.verb_locals[verb].len()];
         let locals = std::mem::replace(&mut self.locals, locals);
         let owner = self.owner.replace(Owner::Verb(verb));
+        let pools = self.pools;
         self.stmts(stmts, out);
+        self.pools = pools;
         self.locals = locals;
         self.owner = owner;
     }
@@ -1700,14 +1712,25 @@ impl<'a> Code<'a> {
             }
             Stmt::Default { .. } => {
                 let default = self.default.as_ref().expect("`default()` is in a handler");
-                match default.once {
-                    Some(flag) => out.push(Instr::If(
-                        Cond::Not(Box::new(Cond::IsSet(flag))),
-                        std::iter::once(Instr::Set(flag))
-                            .chain(default.action.iter().cloned())
-                            .collect(),
-                    )),
-                    None => out.extend(default.action.iter().cloned()),
+                let once = default.once;
+                let mut code: Vec<Instr> = once.map(Instr::Set).into_iter().collect();
+                match default.action.clone() {
+                    Action::BuiltIn(action) => code.extend(action),
+                    Action::Verb(verb, stmts) => {
+                        // The handler goes on, and ends what this may have
+                        // to at its own end.
+                        let stmts = match stmts {
+                            [stmts @ .., Stmt::EndHandler { .. }] => stmts,
+                            stmts => stmts,
+                        };
+                        self.verb_default(verb, stmts, &mut code);
+                    }
+                }
+                match once {
+                    Some(flag) => {
+                        out.push(Instr::If(Cond::Not(Box::new(Cond::IsSet(flag))), code));
+                    }
+                    None => out.extend(code),
                 }
             }
             // Reported once, before any code is generated, as an area's
@@ -1716,7 +1739,7 @@ impl<'a> Code<'a> {
             Stmt::Picture { span, .. } if self.room.is_none() => {
                 let what = match self.owner {
                     Some(Owner::Verb(_)) => "a verb's `default`",
-                    _ => "an object's `on take` or `on drop`",
+                    _ => "an object's handler for a command",
                 };
                 self.diagnostics.push(
                     Diagnostic::error(format!("{what} cannot change the picture on AGI"))
@@ -1976,7 +1999,7 @@ impl<'a> Code<'a> {
             } else {
                 Diagnostic::error("too many different messages in what commands run for AGI")
                     .with_note(
-                        "the messages of every object's `on take` and `on drop`, and of every \
+                        "the messages of every object's handlers for commands, and of every \
                          verb's `default`, are in the main logic, with the built-in commands' \
                          responses",
                     )

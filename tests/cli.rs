@@ -218,7 +218,7 @@ warning: object `rock` has no `name`, so its `on take` never runs
   |                                             ^^^^^^^
   = note: only an object with a `name` can be taken and dropped
 
-error: an object's `on take` or `on drop` cannot change the picture on AGI
+error: an object's handler for a command cannot change the picture on AGI
  --> game.qv:5:15
   |
 5 |     on take { picture = p; } }
@@ -1449,6 +1449,60 @@ fn shared_words_are_reported_across_files() {
     assert!(
         shown.contains("note: given to `shell` here\n --> world/shore.qv:2:13\n"),
         "{shown}"
+    );
+}
+
+#[test]
+fn verb_handler_diagnostics_are_source_located() {
+    let text = "object ego { location = r; }\n\
+                object box { words = \"box\"; location = r; }\n\
+                object box { on open {} on open(key) {} on open {} on opne {} on inventory {} }\n\
+                object key { words = \"key\"; location = r; }\n\
+                verb open { grammar = \"open <object> with <held>\"; default {} }\n\
+                room r {}\n";
+    let path = source("verb-handlers", "game.qv", text.as_bytes());
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(path.parent().unwrap())
+        .args(["game.qv", "-o", "game"])
+        .output()
+        .expect("run qvc");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        "\
+warning: object `key` has no `name`, so this `on open(key)` never runs
+ --> game.qv:3:25
+  |
+3 | object box { on open {} on open(key) {} on open {} on opne {} on inventory {} }
+  |                         ^^^^^^^
+  = note: only an object with a `name`, the name the inventory shows, can be carried
+
+error: object `box` has more than one `on open` handler
+ --> game.qv:3:41
+  |
+3 | object box { on open {} on open(key) {} on open {} on opne {} on inventory {} }
+  |                                         ^^^^^^^
+note: first handler is here
+ --> game.qv:3:14
+  |
+3 | object box { on open {} on open(key) {} on open {} on opne {} on inventory {} }
+  |              ^^^^^^^
+  = note: an object can have one handler for each verb and second object in each of its fragments
+
+error: unknown event or verb `opne`
+ --> game.qv:3:55
+  |
+3 | object box { on open {} on open(key) {} on open {} on opne {} on inventory {} }
+  |                                                       ^^^^
+  = note: objects have `on take` and `on drop` handlers, and one for each verb
+
+error: `inventory` is built in, and cannot be handled
+ --> game.qv:3:63
+  |
+3 | object box { on open {} on open(key) {} on open {} on opne {} on inventory {} }
+  |                                                               ^^^^^^^^^^^^
+  = note: typing `inventory` or `i` always shows what the player carries
+"
     );
 }
 
