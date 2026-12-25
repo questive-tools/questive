@@ -1,6 +1,6 @@
 # The keeper's chest: verbs of your own
 
-An old chest lies on the shore, and the player can look at it, and unlock it with the right key. This example shows `verb`, which adds commands to a game beyond the built-in `take`, `drop` and `inventory`, and how objects respond to them.
+An old chest lies on the shore, and the player can look at it, and unlock it with the right key. This example shows `verb`, which adds commands to a game beyond the built-in `take`, `drop` and `inventory`, and how objects and rooms respond to them.
 
 It stands on its own, outside [the tutorial](../../tutorial/README.md), and assumes you can build and play a game as chapter 1 describes, and know objects and their `words` from chapter 9. It uses [the lighthouse keeper](../lighthouse-keeper/README.md)'s frames and beach picture, through `..` in their paths, which are relative to the source file as always.
 
@@ -14,8 +14,8 @@ Type `look`, `look at chest`, `light lantern`, and, once you have taken the key,
 
 ```text
 // The keeper's chest: verbs of the author's own, what they do by default,
-// and how objects respond to them. It uses the lighthouse keeper's frames
-// and beach picture.
+// and how objects and rooms respond to them. It uses the lighthouse keeper's
+// frames and beach picture.
 
 object ego {
     location = shore;
@@ -97,7 +97,7 @@ verb look {
     grammar = "look", "look around";
 
     default {
-        print("An old chest lies on the sand, with a brass key beside it.");
+        print("You see nothing special.");
     }
 }
 
@@ -134,6 +134,21 @@ room shore {
     on enter {
         print("Try look, look at chest, light lantern, or unlock chest with key.");
     }
+
+    // What there is to see is the room's to say.
+    on look {
+        if key.is_in(shore) {
+            print("An old chest lies on the sand, with a brass key beside it.");
+        } else {
+            print("An old chest lies on the sand.");
+        }
+    }
+
+    // For anything that has no on drop of its own.
+    on drop {
+        default();
+        print("It sinks a little into the sand.");
+    }
 }
 ```
 
@@ -158,6 +173,14 @@ An object responds to a verb with a handler of its own, as it does to `take` and
 A handler is written in the first object of the sentence, and can name the second: `on unlock(key)` in `chest` runs only for `unlock chest with key`. With the lantern, the chest has nothing to say, and the `default` answers `That doesn't work.` An `on unlock` without an object would respond to everything else the player tries.
 
 `default();` runs the verb's `default` block from a handler. The lantern's `on examine` uses it to say what every object says, and then that it burns.
+
+## How rooms respond
+
+A room can have the same handlers, for whatever the player names. A verb without an object, such as `look`, can only be handled there, since no object is named: `on look` in `shore` says what can be seen on the shore, and another room would say something else.
+
+A room can respond to `take` and `drop` too. `on drop` in `shore` drops the object with `default();`, and adds a line of its own. The usual checks come first, so `drop chest` is still answered `You aren't carrying that.`
+
+An object's own handler comes before the room's, and the room's before one in the area it is in. The verb's `default` is what happens when none of them responds.
 
 ## One meaning for each line
 
