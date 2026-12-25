@@ -14,7 +14,9 @@
 //! branch whose condition is known to be false.
 
 use crate::diagnostic::Diagnostic;
-use crate::game::{BinaryOp, Binding, Branch, Expr, Game, Local, Segment, Stmt, Text, Var};
+use crate::game::{
+    BinaryOp, Binding, Branch, Expr, Game, Local, Segment, Stmt, Text, Var, VerbHandler,
+};
 use crate::source::Span;
 
 /// The target's integers: from 0 to `max`.
@@ -57,6 +59,7 @@ pub struct FoldedVerb {
 pub struct FoldedManaged {
     pub on_take: Option<Vec<Stmt>>,
     pub on_drop: Option<Vec<Stmt>>,
+    pub on_verb: Vec<VerbHandler>,
     /// The object's local bindings, unchanged.
     pub locals: Vec<Local>,
 }
@@ -249,6 +252,15 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
             FoldedManaged {
                 on_take: object.on_take.as_deref().map(|stmts| folder.stmts(stmts)),
                 on_drop: object.on_drop.as_deref().map(|stmts| folder.stmts(stmts)),
+                on_verb: object
+                    .on_verb
+                    .iter()
+                    .map(|handler| VerbHandler {
+                        verb: handler.verb,
+                        second: handler.second,
+                        body: folder.stmts(&handler.body),
+                    })
+                    .collect(),
                 locals: object.locals.clone(),
             }
         })

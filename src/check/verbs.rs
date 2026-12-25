@@ -3,12 +3,12 @@
 
 use std::collections::HashMap;
 
-use crate::ast::{DefaultBlock, Expr, Item, Program, StrPart, VerbDecl};
+use crate::ast::{DefaultBlock, Expr, Handler, Ident, Item, Program, StrPart, VerbDecl};
 use crate::diagnostic::Diagnostic;
 use crate::game::{self, Command, MAX_PLACES, Managed, Part, Sentence};
 use crate::source::Span;
 
-use super::{WORD_NOTE, is_word, listed};
+use super::{Class, Kind, ManagedClass, Objects, WORD_NOTE, is_word, listed};
 
 /// The names of events, which `on` uses, so a verb cannot have them.
 const EVENTS: &[&str] = &[
@@ -26,6 +26,31 @@ pub struct Verb<'a> {
     pub default: &'a DefaultBlock,
 }
 
+/// What handlers need to know about the verbs the program declares.
+#[derive(Default)]
+pub struct Declared<'a>(HashMap<&'a str, DeclaredVerb>);
+
+struct DeclaredVerb {
+    /// Its index in [`game::Game::verbs`], or `None` if its declaration has an
+    /// error, which has been reported.
+    index: Option<usize>,
+    /// The places for objects in its sentences, if it has a valid one.
+    places: Option<Vec<Part>>,
+}
+
+impl Declared<'_> {
+    /// Whether `on NAME` responds to a command, a built-in one or one the
+    /// program declares.
+    pub fn responds(&self, name: &str) -> bool {
+        BUILT_IN.contains(&name) || self.0.contains_key(name)
+    }
+
+    /// Whether the program declares verb `name`.
+    pub fn declares(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+}
+
 /// Checks the program's verbs, in the order of their first declarations,
 /// each with all its fragments. `managed` is the managed objects, whose words
 /// decide which sentences could match the same line. A verb with an error,
@@ -34,7 +59,7 @@ pub fn check<'a>(
     program: &'a Program,
     managed: &[Managed],
     diagnostics: &mut Vec<Diagnostic>,
-) -> Vec<Verb<'a>> {
+) -> (Vec<Verb<'a>>, Declared<'a>) {
     let mut decls: Vec<Vec<&VerbDecl>> = Vec::new();
     let mut index: HashMap<&str, usize> = HashMap::new();
     for item in &program.items {
@@ -51,6 +76,7 @@ pub fn check<'a>(
         decls[at].push(verb);
     }
     let mut verbs = Vec::new();
+    let mut declared = Declared::default();
     // The sentences without errors of their own, wherever they are declared.
     let mut all = Vec::new();
     for fragments in &decls {
@@ -58,6 +84,16 @@ pub fn check<'a>(
         let sentences = sentences(fragments, diagnostics);
         let default = default_block(fragments, diagnostics);
         all.extend(sentences.iter().cloned());
+        let places = sentences
+            .first()
+            .map(|sentence| sentence.places().cloned().collect());
+        declared.0.insert(
+            &name.name,
+            DeclaredVerb {
+                index: default.map(|_| verbs.len()),
+                places,
+            },
+        );
         if let Some(default) = default {
             verbs.push(Verb {
                 name: &name.name,
@@ -69,7 +105,7 @@ pub fn check<'a>(
     }
     all.sort_by_key(|sentence| sentence.span.start);
     ambiguous(&all, managed, diagnostics);
-    verbs
+    (verbs, declared)
 }
 
 /// An error for a declaration of a verb whose name it cannot have.
@@ -345,4 +381,180 @@ fn overlap<'a>(
         }
     }
     Some(shared)
+}
+
+/// Whose handler an `on VERB` in an object is.
+pub struct Response {
+    /// The verb, an index into [`game::Game::verbs`].
+    pub verb: usize,
+    /// The second object, if the handler is for one, an index into
+    /// [`game::Game::managed`].
+    pub second: Option<usize>,
+}
+
+/// Checks an `on VERB` or `on VERB(OBJECT)` handler of the object called
+/// `owner`, for a verb the program declares, apart from its body. `seen` is
+/// where the fragment already has one for each verb and second object.
+///
+/// Returns `None` after an error that leaves the body unchecked, and
+/// `Some(None)` if the verb's or an object's declaration has an error, which
+/// has been reported.
+pub fn handler<'a>(
+    handler: &'a Handler,
+    owner: &str,
+    class: ManagedClass,
+    declared: &Declared,
+    seen: &mut HashMap<(&'a str, Option<&'a str>), Span>,
+    objects: &Objects,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Option<Response>> {
+    let name = handler.event.name.as_str();
+    let verb = &declared.0[name];
+    let span = handler.on.to(handler.event.span);
+    let places = verb.places.as_deref();
+    if places.is_some_and(<[Part]>::is_empty) {
+        diagnostics.push(
+            Diagnostic::error(format!(
+                "`{name}` names no object, so an object cannot respond to it"
+            ))
+            .with_span(span)
+            .with_note("an object responds to a verb whose sentences have `<object>` or `<held>`"),
+        );
+        return None;
+    }
+    let second = match &handler.args {
+        None => None,
+        Some(args) => {
+            if places.is_some_and(|places| places.len() < 2) {
+                diagnostics.push(
+                    Diagnostic::error(format!(
+                        "`{name}` names one object, so `on {name}` takes no argument"
+                    ))
+                    .with_span(args.span)
+                    .with_note("the argument is the second object the player names"),
+                );
+                return None;
+            }
+            let [Expr::Name(second)] = &args.values[..] else {
+                diagnostics.push(
+                    Diagnostic::error(format!("`on {name}` takes one object"))
+                        .with_span(args.span)
+                        .with_note(format!(
+                            "write `on {name}(OBJECT)`, with the second object the player names, \
+                             or `on {name}` for any"
+                        )),
+                );
+                return None;
+            };
+            Some((second, managed(second, name, objects, diagnostics)?))
+        }
+    };
+    let written = match second {
+        Some((second, _)) => format!("on {name}({})", second.name),
+        None => format!("on {name}"),
+    };
+    let key = (name, second.map(|(second, _)| second.name.as_str()));
+    if let Some(&first) = seen.get(&key) {
+        diagnostics.push(
+            Diagnostic::error(format!(
+                "object `{owner}` has more than one `{written}` handler"
+            ))
+            .with_span(span)
+            .with_note_at(first, "first handler is here")
+            .with_note(
+                "an object can have one handler for each verb and second object in each of its \
+                 fragments",
+            ),
+        );
+        return None;
+    }
+    seen.insert(key, span);
+    // The first object that can never be where the verb needs it.
+    let named = [
+        Some((owner, class)),
+        second.map(|(second, class)| (second.name.as_str(), class)),
+    ];
+    let never = named.into_iter().enumerate().find_map(|(index, named)| {
+        let (object, class) = named?;
+        let held = places.is_some_and(|places| places[index] == Part::Held);
+        if !class.words {
+            Some((
+                object,
+                "words",
+                "the player names an object with one of its `words`",
+            ))
+        } else if held && !class.portable {
+            Some((object, "name", super::PORTABLE_NOTE))
+        } else {
+            None
+        }
+    });
+    if let Some((object, lacks, why)) = never {
+        diagnostics.push(
+            Diagnostic::warning(format!(
+                "object `{object}` has no `{lacks}`, so this `{written}` never runs"
+            ))
+            .with_span(span)
+            .with_note(why),
+        );
+    }
+    let second = match second {
+        Some((_, class)) => match class.index {
+            Some(index) => Some(index),
+            None => return Some(None),
+        },
+        None => None,
+    };
+    Some(verb.index.map(|verb| Response { verb, second }))
+}
+
+/// The managed object called `name`, which `on VERB` is for.
+fn managed(
+    name: &Ident,
+    verb: &str,
+    objects: &Objects,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<ManagedClass> {
+    let error = match objects.classes.get(name.name.as_str()) {
+        Some(Class::Managed(class)) => return Some(*class),
+        Some(Class::Unmanaged(_)) => Diagnostic::error(format!(
+            "`on {verb}` cannot be for `{}`, which is unmanaged",
+            name.name
+        ))
+        .with_note("the player can only name managed objects"),
+        None if name.name == "ego" => Diagnostic::error(format!("`on {verb}` cannot be for `ego`"))
+            .with_note("the player can only name managed objects"),
+        None => match objects.names.get(name.name.as_str()) {
+            Some(&(kind, declared)) if kind != Kind::Object => Diagnostic::error(format!(
+                "`on {verb}` takes an object, and `{}` is {} {}",
+                name.name,
+                kind.article(),
+                kind.noun()
+            ))
+            .with_note_at(declared, "declared here"),
+            _ => Diagnostic::error(format!("cannot find object `{}`", name.name)),
+        },
+    };
+    diagnostics.push(error.with_span(name.span));
+    None
+}
+
+/// An error for a handler of a command in a room or an area.
+pub fn not_in_rooms(handler: &Handler) -> Diagnostic {
+    let name = handler.event.name.as_str();
+    if name == "inventory" {
+        return on_inventory(handler);
+    }
+    Diagnostic::error(format!(
+        "`on {name}` is not supported in rooms and areas yet"
+    ))
+    .with_span(handler.on.to(handler.event.span))
+    .with_note("write it in the object the player names first")
+}
+
+/// An error for an `on inventory` handler, wherever it is.
+pub fn on_inventory(handler: &Handler) -> Diagnostic {
+    Diagnostic::error("`inventory` is built in, and cannot be handled")
+        .with_span(handler.on.to(handler.event.span))
+        .with_note("typing `inventory` or `i` always shows what the player carries")
 }

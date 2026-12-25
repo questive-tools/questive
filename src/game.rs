@@ -52,13 +52,15 @@ pub struct Game {
 }
 
 impl Game {
-    /// The statements that typed commands can run: every `on take` and `on
-    /// drop`, and every verb's `default` block.
+    /// The statements that typed commands can run: every object's handlers,
+    /// and every verb's `default` block.
     pub fn commanded(&self) -> impl Iterator<Item = &[Stmt]> {
         self.managed
             .iter()
-            .flat_map(|object| [&object.on_take, &object.on_drop])
-            .flatten()
+            .flat_map(|object| {
+                let verbs = object.on_verb.iter().map(|handler| &handler.body);
+                object.on_take.iter().chain(&object.on_drop).chain(verbs)
+            })
             .chain(self.verbs.iter().map(|verb| &verb.default))
             .map(Vec::as_slice)
     }
@@ -99,6 +101,8 @@ pub struct Managed {
     pub on_take: Option<Vec<Stmt>>,
     /// The statements of its `on drop` handlers, or `None`.
     pub on_drop: Option<Vec<Stmt>>,
+    /// What it does for the author's verbs, instead of their `default`.
+    pub on_verb: Vec<VerbHandler>,
     /// The bindings declared in its handlers and their blocks, in
     /// declaration order.
     pub locals: Vec<Local>,
@@ -148,6 +152,19 @@ pub struct Verb {
     pub default: Vec<Stmt>,
     /// The bindings declared in the block, in declaration order.
     pub locals: Vec<Local>,
+}
+
+/// What an object does when it is the first a verb's sentence names: its `on
+/// VERB` or `on VERB(OBJECT)` handlers. An object has at most one for each
+/// verb and second object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerbHandler {
+    /// An index into [`Game::verbs`].
+    pub verb: usize,
+    /// The only second object it is for, an index into [`Game::managed`], or
+    /// `None` for any that has no handler of its own.
+    pub second: Option<usize>,
+    pub body: Vec<Stmt>,
 }
 
 /// How many objects a sentence can name.
