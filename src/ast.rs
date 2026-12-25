@@ -38,6 +38,8 @@ pub struct Use {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ident {
+    /// The name as written. `self.NAME`, a property that a trait declares, is
+    /// one name, `self.` included, as it stands for one.
     pub name: String,
     pub span: Span,
 }
@@ -52,6 +54,8 @@ pub struct ObjectDecl {
     /// The traits it lists, in order.
     pub traits: Vec<Ident>,
     pub properties: Vec<Property>,
+    /// The properties it declares, which only a trait can.
+    pub declared: Vec<PropertyDecl>,
     /// The object's own bindings, in order.
     pub bindings: Vec<Binding>,
     /// The first values it gives its traits' bindings, in order.
@@ -59,6 +63,58 @@ pub struct ObjectDecl {
     /// The `on take` and `on drop` handlers, or any other event, which the
     /// checker reports.
     pub handlers: Vec<Handler>,
+}
+
+/// `property NAME : TYPE [= VALUE];`: a property that each object with the
+/// trait has a value for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PropertyDecl {
+    pub name: Ident,
+    pub ty: PropertyType,
+    /// The value for objects that are given no other.
+    pub value: Option<Expr>,
+}
+
+/// The type of a property that a trait declares.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PropertyType {
+    Object,
+    Room,
+    View,
+    String,
+    Integer,
+}
+
+impl PropertyType {
+    pub const ALL: [PropertyType; 5] = [
+        PropertyType::Object,
+        PropertyType::Room,
+        PropertyType::View,
+        PropertyType::String,
+        PropertyType::Integer,
+    ];
+
+    /// The type as written.
+    pub fn name(self) -> &'static str {
+        match self {
+            PropertyType::Object => "object",
+            PropertyType::Room => "room",
+            PropertyType::View => "view",
+            PropertyType::String => "string",
+            PropertyType::Integer => "integer",
+        }
+    }
+
+    /// The type with its article.
+    pub fn noun(self) -> &'static str {
+        match self {
+            PropertyType::Object => "an object",
+            PropertyType::Room => "a room",
+            PropertyType::View => "a view",
+            PropertyType::String => "a string",
+            PropertyType::Integer => "an integer",
+        }
+    }
 }
 
 /// `$NAME = VALUE;` directly in an object or a trait: another first value
@@ -317,6 +373,12 @@ pub enum Expr {
         span: Span,
     },
     Name(Ident),
+    /// `self.NAME` of an integer or string property in a trait checked by
+    /// itself, whose value depends on the object. The parser never makes one.
+    Given {
+        name: Ident,
+        ty: PropertyType,
+    },
     /// `true` or `false`.
     Bool {
         value: bool,
@@ -356,7 +418,7 @@ impl Expr {
             | Expr::Int { span, .. }
             | Expr::Bool { span, .. }
             | Expr::Group { span, .. } => *span,
-            Expr::Name(ident) | Expr::Var(ident) => ident.span,
+            Expr::Name(ident) | Expr::Var(ident) | Expr::Given { name: ident, .. } => ident.span,
             Expr::Not { op_span, operand } => op_span.to(operand.span()),
             Expr::Method(call) => call.span,
             Expr::ObjectVar { object, name } => object.span.to(name.span),

@@ -19,7 +19,7 @@ use std::io;
 
 use crate::ast::{
     self, AreaDecl, Call, Expr, Handler, Ident, Item, MethodCall, ObjectDecl, Program, Property,
-    ResourceDecl, RoomDecl, StrPart,
+    PropertyType, ResourceDecl, RoomDecl, StrPart,
 };
 use crate::diagnostic::Diagnostic;
 use crate::game::{
@@ -76,6 +76,9 @@ enum Class {
     /// An unmanaged object, with its index in [`Game::objects`], or `None`
     /// if its declaration has an error, which has been reported.
     Unmanaged(Option<usize>),
+    /// What a property stands for in a trait by itself, where either may be
+    /// meant. Each object's own is checked for that object.
+    Any,
 }
 
 /// What location methods need to know about a managed object, from its
@@ -396,7 +399,7 @@ enum Owner {
 /// stands for no object, so that what uses it is checked in full, and only
 /// ends up in [`Game::unattached`].
 const ANY_OBJECT: ManagedClass = ManagedClass {
-    index: Some(game::ANY_OBJECT),
+    index: Some(game::ANY),
     portable: true,
     words: true,
     view: true,
@@ -404,6 +407,14 @@ const ANY_OBJECT: ManagedClass = ManagedClass {
 };
 
 const ANY_CLASS: Class = Class::Managed(ANY_OBJECT);
+
+/// `names`, with the properties of a trait that stand for a declaration.
+fn with_symbols<'a>(names: &Names<'a>, composed: &'a Composed) -> Names<'a> {
+    let mut names = names.clone();
+    let symbols = composed.symbols.iter();
+    names.extend(symbols.map(|symbol| (symbol.name.as_str(), (symbol.kind, symbol.span))));
+    names
+}
 
 /// Says that a diagnostic about something in trait `source` is about object
 /// `composed`, which has it.
@@ -415,6 +426,23 @@ fn given(found: Diagnostic, composed: &Composed, source: &str) -> Diagnostic {
             composed.name
         ),
     )
+}
+
+/// The same for one in a property's value, if a trait of `composed` gives it
+/// that property.
+fn given_property(found: Diagnostic, composed: &Composed) -> Diagnostic {
+    let source = composed.fragments.iter().find_map(|fragment| {
+        let properties = fragment.decl.properties.iter();
+        let mut values =
+            properties.flat_map(|property| std::iter::once(&property.value).chain(&property.more));
+        fragment
+            .source
+            .filter(|_| values.any(|value| Some(value.span()) == found.span))
+    });
+    match source {
+        Some(source) => given(found, composed, source),
+        None => found,
+    }
 }
 
 /// An error for a name used as an object's, which is not declared.
@@ -599,6 +627,7 @@ fn walking_object(
     let error = match objects.names.get(name.name.as_str()) {
         Some(&(Kind::Object, declared)) => match objects.classes.get(name.name.as_str()) {
             Some(&Class::Unmanaged(index)) => return Some(index),
+            Some(&Class::Any) => return Some(Some(game::ANY)),
             _ => Diagnostic::error(format!("{what} needs an unmanaged object"))
                 .with_span(span)
                 .with_note_at(declared, format!("`{}` is a managed object", name.name))
@@ -837,8 +866,19 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
     let tree = Tree::new(program, &mut diagnostics);
     let names = declare(program, &tree, &mut diagnostics);
     let composition = traits::compose(program, &names, &mut diagnostics);
+    let composing = diagnostics.len();
     let (game, mut diagnostics) =
         check_composed(program, &tree, names, &composition, read, diagnostics);
+    // A property without a value has been reported, so nothing more is said
+    // where `self.NAME` stands for it.
+    let mut index = 0;
+    diagnostics.retain(|found| {
+        index += 1;
+        index <= composing
+            || found
+                .span
+                .is_none_or(|span| !composition.unresolved.contains(&span))
+    });
     // What a trait gives several objects has the same errors in each.
     crate::diagnostic::dedupe(&mut diagnostics);
     (game, diagnostics)
@@ -908,6 +948,7 @@ fn check_composed<'a>(
     let mut owners: Vec<(&[&ObjectDecl], &Composed, Owner)> = Vec::new();
     // Traits come first, so that an error in one is reported there.
     for (fragments, composed) in trait_decls.iter().zip(&composition.traits) {
+        let names = with_symbols(&names, composed);
         check_trait(fragments, &names, &tree.room_index, &mut diagnostics);
         owners.push((fragments, composed, Owner::Trait));
     }
@@ -924,6 +965,7 @@ fn check_composed<'a>(
             }
             ego = Some(fragments.as_slice());
         } else if classify(fragments, &mut diagnostics) {
+            let before = diagnostics.len();
             let checked = check_managed(
                 fragments,
                 &names,
@@ -932,6 +974,9 @@ fn check_composed<'a>(
                 &mut views,
                 &mut diagnostics,
             );
+            let found = diagnostics.split_off(before);
+            let found = found.into_iter();
+            diagnostics.extend(found.map(|found| given_property(found, composed)));
             let index = checked.map(|checked| {
                 managed.push(checked);
                 managed.len() - 1
@@ -1479,11 +1524,6 @@ fn check_composed<'a>(
     // Objects are top-level declarations, so their handlers see the global
     // bindings declared before them, and run in whichever room the player
     // is in.
-    let names_in_traits = {
-        let mut names = names.clone();
-        names.insert("self", (Kind::Object, Span::new(0, 0)));
-        names
-    };
     let mut unattached = Vec::new();
     // Where the traits' handlers have errors, which are not reported again
     // for each object.
@@ -1523,10 +1563,24 @@ fn check_composed<'a>(
         let assigned = vec![Cell::new(false); if is_trait { assigned.len() } else { 0 }];
         let ego_views = RefCell::new(Vec::new());
         // What a trait uses by itself is not used by the game.
+        let (names_in_trait, views_in_trait);
         let world = if is_trait {
-            scope.set_trait(Some(composed.span));
+            scope.set_trait(Some(composed));
+            names_in_trait = {
+                let mut names = with_symbols(&names, composed);
+                names.insert("self", (Kind::Object, composed.span));
+                names
+            };
+            views_in_trait = {
+                let mut views = view_index.clone();
+                let symbols = composed.symbols.iter();
+                let symbols = symbols.filter(|symbol| symbol.kind == Kind::View);
+                views.extend(symbols.map(|symbol| (symbol.name.as_str(), game::ANY)));
+                views
+            };
             World {
-                names: &names_in_traits,
+                names: &names_in_trait,
+                views: &views_in_trait,
                 assigned: &assigned,
                 ego_views: &ego_views,
                 ..world
@@ -1584,7 +1638,7 @@ fn check_composed<'a>(
                 if declared.declares(event) {
                     let class = match scope.objects().classes.get(composed.name) {
                         Some(&Class::Managed(class)) => class,
-                        Some(Class::Unmanaged(_)) => unreachable!("a managed object"),
+                        Some(_) => unreachable!("a managed object"),
                         None => ANY_OBJECT,
                     };
                     let Some(response) = verbs::handler(
@@ -1793,6 +1847,7 @@ fn check_composed<'a>(
         verbs,
         added,
         unattached,
+        given: composition.given.clone(),
     };
     diagnostics.extend(verbs::unreachable(&game));
     (Some(game), diagnostics)
@@ -2016,6 +2071,9 @@ fn check_trait(
     for property in fragments.iter().flat_map(|fragment| &fragment.properties) {
         let name = property.name.name.as_str();
         let error = match name {
+            // It stands for a literal of the right type.
+            "x" | "y" if is_given(&property.value, PropertyType::Integer) => None,
+            "name" if is_given(&property.value, PropertyType::String) => None,
             "location" => starting_location(&property.value, names, rooms).err(),
             "name" => inventory_name(property).err(),
             "words" => {
@@ -2037,12 +2095,21 @@ fn check_trait(
     }
 }
 
+/// Whether `value` is a property of type `ty` in a trait by itself.
+fn is_given(value: &Expr, ty: PropertyType) -> bool {
+    matches!(value, Expr::Given { ty: given, .. } if *given == ty)
+}
+
 fn unsupported_property(property: &Property) -> Diagnostic {
     Diagnostic::error(format!(
         "property `{}` is not supported on managed objects yet",
         property.name.name
     ))
     .with_span(property.name.span)
+    .with_note(format!(
+        "a trait can declare one for its objects, as in `property {} : TYPE;`",
+        property.name.name
+    ))
 }
 
 /// Checks a managed object, given its fragments: its starting `location`,
@@ -2199,7 +2266,24 @@ fn object_words(property: &Property, diagnostics: &mut Vec<Diagnostic>) -> Resul
     let mut words: Vec<Word> = Vec::new();
     // Where each word was first given, for finding repeats.
     let mut given: HashMap<String, Span> = HashMap::new();
+    // The same for the properties that stand for one in a trait by itself.
+    let mut properties: HashMap<&str, Span> = HashMap::new();
     for value in std::iter::once(&property.value).chain(&property.more) {
+        if let Expr::Given {
+            name,
+            ty: PropertyType::String,
+        } = value
+        {
+            // Which word it is, each object says.
+            if let Some(first) = properties.insert(&name.name, name.span) {
+                diagnostics.push(
+                    Diagnostic::error(format!("word `{}` is repeated", name.name))
+                        .with_span(name.span)
+                        .with_note_at(first, "first given here"),
+                );
+            }
+            continue;
+        }
         let word = match word(value) {
             Ok(word) => word,
             Err(error) => {
@@ -2366,7 +2450,8 @@ fn starting_location(
     match value {
         Expr::Name(name) if name.name == "ego" => Ok(Location::Ego),
         _ => resolve(value, "location", Kind::Room, names)
-            .map(|room| Location::Room(rooms[room]))
+            // A trait's property stands for no room yet.
+            .map(|room| Location::Room(rooms.get(room).copied().unwrap_or(game::ANY)))
             .map_err(|diagnostic| {
                 diagnostic.with_note(
                     "an object's `location` names the room it starts in, or `ego` if it \
@@ -3201,6 +3286,13 @@ fn call_statement(
                 },
             })
         }
+        // Its text is checked for each object.
+        ("print", Some(value)) if is_given(value, PropertyType::String) => Some(Stmt::Print {
+            text: Text {
+                segments: Vec::new(),
+                span: value.span(),
+            },
+        }),
         ("print", Some(other)) => {
             diagnostics.push(
                 Diagnostic::error("`print` requires a string literal")
@@ -3291,6 +3383,7 @@ fn managed_object(
         }
         Some(&(Kind::Object, declared)) => match objects.classes[name.name.as_str()] {
             Class::Managed(class) => Some(class),
+            Class::Any => Some(ANY_OBJECT),
             Class::Unmanaged(_) => {
                 diagnostics.push(
                     Diagnostic::error(if method == "has" {
@@ -4166,6 +4259,7 @@ fn method_statement(
         }
         Some(&(Kind::Object, declared)) => match scope.objects().classes[receiver.name.as_str()] {
             Class::Unmanaged(index) => index,
+            Class::Any => Some(game::ANY),
             Class::Managed(_) => {
                 diagnostics.push(
                     Diagnostic::error("`show` can only be called on an unmanaged object")
@@ -5284,7 +5378,8 @@ mod tests {
     /// message, the text at its span, and its notes.
     fn explain(text: &str) -> Vec<(String, &str, Vec<String>)> {
         check_text(text)
-            .unwrap_err()
+            .err()
+            .unwrap_or_default()
             .into_iter()
             .filter(Diagnostic::is_error)
             .map(|d| {
@@ -5709,6 +5804,281 @@ mod tests {
                 boolean,
                 ("`==` cannot compare a boolean with an integer", "=="),
             ],
+        );
+    }
+
+    /// Objects for properties to stand for, and a trait that has one.
+    const KEYS: &str = "object brass { name = \"b\"; words = \"brass\"; } \
+                        object iron { name = \"i\"; words = \"iron\"; } \
+                        trait Lock { property key : object; on use(self.key) {} } ";
+
+    #[test]
+    fn properties_need_a_value() {
+        let a = |body: &str| format!("{KEYS}object a : Lock {{ words = \"a1\"; {body} }}");
+        trait_error(&a("key = brass;"), &[]);
+        for (body, message, at) in [
+            ("", "object `a` has no value for `key`", "a"),
+            ("key = r;", "`key` must name an object", "r"),
+            ("key = 1;", "`key` must name an object", "1"),
+            ("key = tin;", "cannot find object `tin`", "tin"),
+            ("key = ego;", "`key` cannot be `ego`", "ego"),
+            ("key = self;", "the value of `key` cannot be `self`", "self"),
+            (
+                "key = self.key;",
+                "the value of `key` cannot be `self.key`",
+                "self.key",
+            ),
+            (
+                "key = brass; key = iron;",
+                "`key` is set more than once",
+                "key",
+            ),
+            (
+                "key = brass; property n : room;",
+                "only a trait can declare a property",
+                "n",
+            ),
+            (
+                "key = brass; on light { print(self.lock); }",
+                "object `a` has no property `lock`",
+                "self.lock",
+            ),
+        ] {
+            trait_error(&a(body), &[(message, at)]);
+        }
+        let of = |ty: &str, value: &str| {
+            format!("trait T {{ property n : {ty}; }} object a : T {{ n = {value}; }}")
+        };
+        trait_error(&of("string", "1"), &[("`n` must be a string literal", "1")]);
+        trait_error(
+            &of("string", "\"a $b\""),
+            &[("`n` cannot interpolate a binding", "$b")],
+        );
+        trait_error(
+            &of("integer", "1 + 1"),
+            &[("`n` must be an integer literal", "1 + 1")],
+        );
+        trait_error(&of("view", "r"), &[("`n` must name a view", "r")]);
+        // One in a trait is reported once, there.
+        trait_error(
+            "trait T { property n : room = ego; on light { self.move_to(self.n); } } \
+             object a : T { words = \"a1\"; } object b : T { words = \"b1\"; }",
+            &[("`n` must name a room", "ego")],
+        );
+        trait_error(
+            "trait T { property view : view; property n : room; property n : room; } \
+             trait U { property m : integer; m = 1; }",
+            &[
+                ("`view` is a property objects already have", "view"),
+                ("property `n` is declared more than once", "n"),
+                ("trait `U` declares `m` itself", "m"),
+            ],
+        );
+        // What a missing trait may have given is not an error too.
+        trait_error(
+            &format!("{KEYS}object a : Lock, Lost {{ words = \"a1\"; shape = 1; }}"),
+            &[("cannot find trait `Lost`", "Lost")],
+        );
+    }
+
+    #[test]
+    fn traits_that_disagree_about_properties() {
+        let two = "trait M : Lock { key = brass; } trait N : Lock { key = iron; } ";
+        let has = |name: &str, traits: &str, body: &str| {
+            format!("object {name} : {traits} {{ words = \"{name}1\"; {body} }} ")
+        };
+        let message = "traits `M` and `N` of object `a` give `key` different values";
+        trait_error(
+            &format!("{KEYS}{two}{}", has("a", "M, N", "")),
+            &[(message, "a")],
+        );
+        trait_error(
+            &format!("{KEYS}{two}{}", has("a", "M, N", "key = iron;")),
+            &[],
+        );
+        trait_error(&format!("{KEYS}{two}{}", has("a", "M, Lock", "")), &[]);
+        // Reported once, for the trait that has both.
+        trait_error(
+            &format!("{KEYS}{two}trait P : M, N {{}} {}", has("a", "P", "")),
+            &[(
+                "traits `M` and `N` of trait `P` give `key` different values",
+                "P",
+            )],
+        );
+        // Two of one type are one property, and of two types none.
+        let other = |ty: &str| format!("{KEYS}trait O {{ property key : {ty}; }} ");
+        let a = has("a", "Lock, O", "key = brass;");
+        trait_error(&format!("{}{a}", other("object")), &[]);
+        let two_types = "gets property `key` with two different types";
+        trait_error(
+            &format!("{}{a}", other("room")),
+            &[(&format!("object `a` {two_types}"), "a")],
+        );
+        trait_error(
+            &format!(
+                "{}trait P : Lock, O {{}} {}",
+                other("room"),
+                has("a", "P", "key = brass;")
+            ),
+            &[(&format!("trait `P` {two_types}"), "P")],
+        );
+    }
+
+    #[test]
+    fn traits_that_disagree_once_a_property_is_known() {
+        // What `self.NAME` is differs from object to object, so a trait whose
+        // traits may disagree is no error, and an object where they do is.
+        let has = |name: &str, body: &str| {
+            format!("object {name} : C {{ words = \"{name}1\"; {body} }} ")
+        };
+        let handlers = format!("{KEYS}trait B {{ on use(brass) {{}} }} trait C : Lock, B {{}} ");
+        trait_error(
+            &format!(
+                "{handlers}{}{}",
+                has("a", "key = brass;"),
+                has("b", "key = iron;")
+            ),
+            &[(
+                "traits `Lock` and `B` of object `a` both have `on use(brass)`",
+                "a",
+            )],
+        );
+        trait_error(
+            &format!("{handlers}{}", has("a", "key = brass; on use(brass) {}")),
+            &[],
+        );
+        let properties = "room s {} trait A { property at : room; location = self.at; } \
+                          trait B { location = r; } trait C : A, B {} ";
+        trait_error(
+            &format!("{properties}{}{}", has("a", "at = r;"), has("b", "at = s;")),
+            &[(
+                "traits `A` and `B` of object `b` give `location` different values",
+                "b",
+            )],
+        );
+    }
+
+    #[test]
+    fn traits_that_disagree_whatever_a_property_is() {
+        // `B` and `C` disagree for every object, wherever `A`, which may agree
+        // with either, is listed.
+        let traits = "room s {} trait A { property at : room; location = self.at; } \
+                      trait B { location = r; } trait C { location = s; } ";
+        for (list, one, other) in [
+            ("A, B, C", "B", "C"),
+            ("B, A, C", "B", "C"),
+            ("B, C, A", "B", "C"),
+            ("A, C, B", "C", "B"),
+            ("C, A, B", "C", "B"),
+            ("C, B, A", "C", "B"),
+        ] {
+            let message = format!(
+                "traits `{one}` and `{other}` of trait `D` give `location` different values"
+            );
+            let trait_d = format!("{traits}trait D : {list} {{}} ");
+            trait_error(&trait_d, &[(&message, "D")]);
+            // Once, for whatever has `D`.
+            trait_error(
+                &format!("{trait_d}trait E : D {{}} object a : E {{ at = r; }}"),
+                &[(&message, "D")],
+            );
+        }
+    }
+
+    #[test]
+    fn words_that_are_properties() {
+        let trait_n = |words: &str| {
+            format!(
+                "trait N {{ property noun : string; property no_un : string; words = {words}; }} "
+            )
+        };
+        // Nothing is said about what they may be.
+        for words in [
+            "self.noun, \"selfnoun\"",
+            "self.noun, \"noun\"",
+            "self.noun, self.no_un",
+        ] {
+            trait_error(&trait_n(words), &[]);
+            let object = "object a : N { noun = \"chest\"; no_un = \"box\"; }";
+            trait_error(&format!("{}{object}", trait_n(words)), &[]);
+        }
+        // What they are is checked for each object.
+        let two = "object a : N { noun = \"chest\"; no_un = \"box\"; } \
+                   object b : N { noun = \"lid\"; no_un = \"LID\"; }";
+        let text = game_with(&format!("{}{two}", trait_n("self.noun, self.no_un")), "");
+        let errors = explain(&text);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].0, "word `lid` is repeated");
+        assert_eq!(errors[0].1, "self.no_un");
+        assert!(
+            errors[0]
+                .2
+                .contains(&"this is for object `b`, which has trait `N`".to_string())
+        );
+        trait_error(
+            &trait_n("self.noun, self.noun"),
+            &[("word `self.noun` is repeated", "self.noun")],
+        );
+    }
+
+    #[test]
+    fn properties_have_types_in_a_trait() {
+        let bad = "trait T { property o : object; property s : string; property n : integer; \
+                   property p : room; on light { self.move_to(self.o); print(self.n); \
+                   if self.s == 1 {} let $a = self.p; self.p.remove(); self.s.remove(); \
+                   if self.n {} self.q.remove(); } on use(self.p) {} } ";
+        let expected = [
+            // Found as the trait is put together.
+            ("`self.s` is a string, not an object", "self.s"),
+            ("trait `T` has no property `q`", "self.q"),
+            ("`move_to` takes a room or `ego`", "self.o"),
+            ("`print` requires a string literal", "self.n"),
+            (
+                "expected an integer or a boolean, found a string literal",
+                "self.s",
+            ),
+            ("`self.p` is not a value", "self.p"),
+            ("a method can only be called on an object", "self.p"),
+            ("expected a boolean, found an integer", "self.n"),
+            ("`on use` takes an object, and `self.p` is a room", "self.p"),
+        ];
+        trait_error(bad, &expected);
+        // Once, if an object has it too.
+        trait_error(
+            &format!(
+                "{KEYS}{bad}object a : T {{ words = \"a1\"; o = iron; s = \"\"; n = 1; p = r; }}"
+            ),
+            &expected,
+        );
+        // All of these are what some object could do.
+        trait_error(
+            "trait T { property o : object; property s : string; property n : integer; \
+             property p : room; property w : view; view = self.w; x = self.n; y = self.n; \
+             location = self.p; name = self.s; words = self.s, \"t\"; var $n = self.n * 2; \
+             on light { self.move_to(self.p, self.n, $n); self.o.show(self.n, 1); \
+             self.o.move_to(ego); if ego.has(self.o) && self.o.is_in(self.p) { print(self.s); } } \
+             on use(self.o) {} }",
+            &[],
+        );
+        // What the object is matters where it is used.
+        let text = game_with(
+            &format!(
+                "{LAMP}{KEYS}view v {{ file = \"v.agv\"; }} unmanaged object gull {{ view = v; }} \
+                 object a : Lock {{ words = \"a1\"; key = gull; }}"
+            ),
+            "",
+        );
+        let errors = explain(&text);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(
+            errors[0].0,
+            "`on use` cannot be for `gull`, which is unmanaged"
+        );
+        assert_eq!(errors[0].1, "self.key");
+        assert!(
+            errors[0]
+                .2
+                .contains(&"this is for object `a`, which has trait `Lock`".to_string())
         );
     }
 
@@ -6387,6 +6757,7 @@ mod tests {
                 }
                 Expr::HasLoop { number, .. } => expr(number, out),
                 Expr::Int { .. }
+                | Expr::Given { .. }
                 | Expr::Bool { .. }
                 | Expr::IsIn { .. }
                 | Expr::Ego { .. }

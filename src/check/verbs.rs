@@ -583,6 +583,7 @@ fn managed(
 ) -> Option<ManagedClass> {
     let error = match objects.classes.get(name.name.as_str()) {
         Some(Class::Managed(class)) => return Some(*class),
+        Some(Class::Any) => return Some(super::ANY_OBJECT),
         Some(Class::Unmanaged(_)) => Diagnostic::error(format!(
             "`on {verb}` cannot be for `{}`, which is unmanaged",
             name.name

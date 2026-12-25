@@ -7886,13 +7886,77 @@ mod tests {
     }
 
     #[test]
+    fn properties_cost_what_their_values_do() {
+        let world = "object ego { location = beach; view = v; x = 70; y = 100; }\n\
+             view v { file = \"v.agv\"; }\n\
+             unmanaged object gull { view = v; }\n\
+             object brass { words = \"brass\"; name = \"a brass key\"; location = ego; }\n\
+             object iron { words = \"iron\"; name = \"an iron key\"; location = ego; }\n\
+             verb look { grammar = \"look at <object>\"; default { print(\"Nothing.\"); } }\n\
+             verb use { grammar = \"use <object> with <object>\"; default { print(\"No use.\"); } }\n\
+             room beach {}\n";
+        let traits = "trait Lock { property key : object; property bird : object = gull;\n\
+                 property text : string = \"Shut.\"; property tries : integer = 1;\n\
+                 property at : room = beach; property icon : view = v;\n\
+                 location = self.at; view = self.icon; x = self.tries; y = 100;\n\
+                 var $left = self.tries * 2;\n\
+                 on look { if $left > self.tries { print(self.text); }\n\
+                     else { self.bird.show(self.tries + 9, 90); print(\"Open.\"); } }\n\
+                 on use(self.key) { $left -= 1; self.key.move_to(self.at);\n\
+                     if self.key.is_in(self.at) { print(\"Click.\"); } } }\n\
+             trait Rusty : Lock { text = \"Rust.\"; tries = 2; }\n\
+             object chest : Lock { words = \"chest\"; key = brass; }\n\
+             object locker : Rusty { words = \"locker\"; key = iron; tries = 3; }";
+        let written = |name: &str, key: &str, text: &str, tries: u8| {
+            format!(
+                "object {name} {{ words = \"{name}\"; location = beach; view = v; x = {tries};\n\
+                 y = 100; var $left = {tries} * 2;\n\
+                 on look {{ if $left > {tries} {{ print(\"{text}\"); }}\n\
+                     else {{ gull.show({tries} + 9, 90); print(\"Open.\"); }} }}\n\
+                 on use({key}) {{ $left -= 1; {key}.move_to(beach);\n\
+                     if {key}.is_in(beach) {{ print(\"Click.\"); }} }} }}\n"
+            )
+        };
+        let written =
+            written("chest", "brass", "Shut.", 1) + &written("locker", "iron", "Rust.", 3);
+        let files = |items: &str| {
+            let text = format!("{world}{items}");
+            let files = compile(&text, &[("v.agv", DOT.to_vec())]).unwrap();
+            (files.logics, files.words, files.items)
+        };
+        let expected = files(&written);
+        let with_traits = files(traits);
+        // The variables may be numbered in another order.
+        let size = |logics: &[Vec<u8>]| logics.iter().map(Vec::len).collect::<Vec<_>>();
+        assert_eq!(size(&with_traits.0), size(&expected.0));
+        assert_eq!((with_traits.1, with_traits.2), (expected.1, expected.2));
+
+        let mut game = playing(&format!("{world}{traits}"));
+        game.take();
+        says(
+            &mut game,
+            &[
+                ("look at chest", &["Shut."]),
+                ("look at locker", &["Rust."]),
+                ("use chest with iron", &["No use."]),
+                ("use chest with brass", &["Click."]),
+                ("look at chest", &["Open."]),
+                ("use locker with iron", &["Click."]),
+                ("look at locker", &["Rust."]),
+            ],
+        );
+    }
+
+    #[test]
     fn a_trait_that_no_object_has_costs_nothing() {
         let files = |items: &str| {
             let text = format!("{LAMP_WORLD}{}{items}", LAMP_TRAITS[1]);
             let files = compile(&text, &[("v.agv", DOT.to_vec())]).unwrap();
             (files.logics, files.words, files.items)
         };
-        let unused = "\ntrait Lamp { var $lit = false; words = \"glim\"; on light { $lit = true;\n\
+        let unused = "\ntrait Lamp { property n : integer; property o : object; property w : view = v;\n\
+                      let $n = self.n; on look { self.o.remove(); ego.set_view(self.w); }\n\
+                      var $lit = false; words = \"glim\"; on light { $lit = true;\n\
                       ego.set_view(v); print(\"Never $lit.\"); } }";
         assert_eq!(files(unused), files(""));
     }
@@ -9715,6 +9779,7 @@ mod tests {
             verbs: Vec::new(),
             added: Vec::new(),
             unattached: Vec::new(),
+            given: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         assert_eq!(logics.len(), 2);
@@ -9777,6 +9842,7 @@ mod tests {
             verbs: Vec::new(),
             added: Vec::new(),
             unattached: Vec::new(),
+            given: Vec::new(),
         };
         assert_eq!(lowered(&game).unwrap().views, [DOT]);
     }
@@ -9801,6 +9867,7 @@ mod tests {
             verbs: Vec::new(),
             added: Vec::new(),
             unattached: Vec::new(),
+            given: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         let (main, _) = decode(&logics[0]);
@@ -9883,6 +9950,7 @@ mod tests {
             verbs: Vec::new(),
             added: Vec::new(),
             unattached: Vec::new(),
+            given: Vec::new(),
         };
         errors_and_labels(&game)
     }
@@ -9966,6 +10034,7 @@ mod tests {
             verbs: Vec::new(),
             added: Vec::new(),
             unattached: Vec::new(),
+            given: Vec::new(),
         };
         // Without a view, only the screen's bounds apply: no horizon.
         assert!(errors_and_labels(&game("0", "0")).is_empty());
@@ -10034,6 +10103,7 @@ mod tests {
             verbs: Vec::new(),
             added: Vec::new(),
             unattached: Vec::new(),
+            given: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -10076,6 +10146,7 @@ mod tests {
             verbs: Vec::new(),
             added: Vec::new(),
             unattached: Vec::new(),
+            given: Vec::new(),
         };
         let resources = lowered(&game).unwrap();
         // Used pictures are numbered from 0 in declaration order, then the
@@ -10134,6 +10205,7 @@ mod tests {
             verbs: Vec::new(),
             added: Vec::new(),
             unattached: Vec::new(),
+            given: Vec::new(),
         };
         let resources = lowered(&game).unwrap();
         assert!(resources.pictures.is_empty());
@@ -10187,6 +10259,7 @@ mod tests {
             verbs: Vec::new(),
             added: Vec::new(),
             unattached: Vec::new(),
+            given: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         // After the entry block, every cycle: if ego has just walked into
@@ -10229,6 +10302,7 @@ mod tests {
             verbs: Vec::new(),
             added: Vec::new(),
             unattached: Vec::new(),
+            given: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         assert_eq!(logics.len(), 4);
@@ -10254,6 +10328,7 @@ mod tests {
             verbs: Vec::new(),
             added: Vec::new(),
             unattached: Vec::new(),
+            given: Vec::new(),
         };
         let (code, messages) = decode(&lowered(&game).unwrap().logics[1]);
         assert_eq!(messages, [b"a", b"b"]);
@@ -10285,6 +10360,7 @@ mod tests {
                 verbs: Vec::new(),
                 added: Vec::new(),
                 unattached: Vec::new(),
+                given: Vec::new(),
             };
             let errors = lowered(&game).unwrap_err();
             assert_eq!(errors.len(), 1, "{text}");
@@ -10308,6 +10384,7 @@ mod tests {
             verbs: Vec::new(),
             added: Vec::new(),
             unattached: Vec::new(),
+            given: Vec::new(),
         };
         assert_eq!(lowered(&game).unwrap_err().len(), 2);
     }
@@ -10331,6 +10408,7 @@ mod tests {
             verbs: Vec::new(),
             added: Vec::new(),
             unattached: Vec::new(),
+            given: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -10361,6 +10439,7 @@ mod tests {
                 verbs: Vec::new(),
                 added: Vec::new(),
                 unattached: Vec::new(),
+                given: Vec::new(),
             };
             assert!(lowered(&game).is_err(), "{text:?}");
         }
@@ -10384,6 +10463,7 @@ mod tests {
             verbs: Vec::new(),
             added: Vec::new(),
             unattached: Vec::new(),
+            given: Vec::new(),
         };
         // Without spaces, as the formatter writes the most bytes for those.
         assert!(lowered(&game(&"x".repeat(MAX_MESSAGE_CHARS))).is_ok());
@@ -10441,6 +10521,7 @@ mod tests {
             verbs: Vec::new(),
             added: Vec::new(),
             unattached: Vec::new(),
+            given: Vec::new(),
         };
         assert!(lowered(&game).is_ok());
     }
@@ -10507,6 +10588,7 @@ mod tests {
             verbs: Vec::new(),
             added: Vec::new(),
             unattached: Vec::new(),
+            given: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -10534,6 +10616,7 @@ mod tests {
             verbs: Vec::new(),
             added: Vec::new(),
             unattached: Vec::new(),
+            given: Vec::new(),
         };
         assert_eq!(
             lowered(&game).unwrap_err()[0].message,

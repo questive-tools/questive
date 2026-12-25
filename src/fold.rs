@@ -13,9 +13,11 @@
 //! the division is not an error. Statements are always checked, even in a
 //! branch whose condition is known to be false.
 
+use std::collections::HashMap;
+
 use crate::diagnostic::Diagnostic;
 use crate::game::{
-    BinaryOp, Binding, Branch, CommandHandler, Expr, Game, Local, Segment, Stmt, Text, Var,
+    BinaryOp, Binding, Branch, CommandHandler, Expr, Game, Local, Owner, Segment, Stmt, Text, Var,
     VerbHandler,
 };
 use crate::source::Span;
@@ -147,6 +149,7 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
         room_bindings: Vec::new(),
         locals: Vec::new(),
         immutable: Vec::new(),
+        firsts: Vec::new(),
         diagnostics: Vec::new(),
     };
     let globals = game
@@ -158,6 +161,7 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
             binding
         })
         .collect();
+    folder.first_values_that_disagree();
     // An area comes before the areas nested in it and before its rooms,
     // which can use its bindings.
     let areas = game
@@ -292,6 +296,19 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
         folder.enter(&unattached.locals);
         folder.stmts(&unattached.body);
     }
+    for given in &game.given {
+        let value = Expr::Int {
+            digits: given.digits.clone(),
+            span: given.span,
+        };
+        if limits.known(&value).is_none() {
+            // Where it is used has been reported too, but is not the cause.
+            folder
+                .diagnostics
+                .retain(|found| found.span.is_none_or(|span| !given.uses.contains(&span)));
+            literal_out_of_range(&mut folder.diagnostics, limits, given.span);
+        }
+    }
     // What a trait gives several objects has the same errors in each.
     crate::diagnostic::dedupe(&mut folder.diagnostics);
     if folder.diagnostics.is_empty() {
@@ -323,6 +340,32 @@ fn unknown_first(name: &str, value: &Expr) -> Diagnostic {
 enum Value {
     Int(i128),
     Bool(bool),
+    /// Known for each object, in a trait checked by itself, which it is not
+    /// known for: the value of an integer property, or worked out from one.
+    Given,
+}
+
+/// The first values that traits give a binding of `owner`.
+struct FirstValues {
+    owner: Owner,
+    /// The binding's name, and where it is.
+    name: String,
+    span: Span,
+    /// Each that is known, and where it is given.
+    values: Vec<(Span, Value)>,
+}
+
+impl FirstValues {
+    fn pairs(&self) -> impl Iterator<Item = [&(Span, Value); 2]> {
+        let after = |at: usize| self.values[at + 1..].iter();
+        (0..self.values.len())
+            .flat_map(move |at| after(at).map(move |other| [&self.values[at], other]))
+    }
+}
+
+/// Whether two first values differ, whatever a property's value is.
+fn differ((_, one): &(Span, Value), (_, other): &(Span, Value)) -> bool {
+    one != other && ![one, other].contains(&&Value::Given)
 }
 
 struct Folder {
@@ -341,6 +384,8 @@ struct Folder {
     locals: Vec<Option<Value>>,
     /// Whether each of those local bindings is a `let`.
     immutable: Vec<bool>,
+    /// The bindings that traits give more than one first value.
+    firsts: Vec<FirstValues>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -350,6 +395,51 @@ impl Folder {
     fn enter(&mut self, locals: &[Local]) {
         self.locals = vec![None; locals.len()];
         self.immutable = locals.iter().map(|local| !local.mutable).collect();
+    }
+
+    /// Reports the first values that the traits of an object, or of a trait,
+    /// disagree about, unless one of those traits has the same disagreement.
+    fn first_values_that_disagree(&mut self) {
+        let firsts = std::mem::take(&mut self.firsts);
+        let mut disagreeing: HashMap<(&str, usize), &FirstValues> = HashMap::new();
+        for all in &firsts {
+            if all.pairs().any(|[one, other]| differ(one, other)) {
+                disagreeing.insert((&all.owner.name, all.span.start), all);
+            }
+        }
+        for all in &firsts {
+            let reported: Vec<_> = all
+                .owner
+                .traits
+                .iter()
+                .filter_map(|name| disagreeing.get(&(name.as_str(), all.span.start)))
+                .collect();
+            let disagreement = all.pairs().find(|[one, other]| {
+                let in_trait = |has: &FirstValues| {
+                    let has = |at: Span| has.values.iter().any(|&(span, _)| span == at);
+                    has(one.0) && has(other.0)
+                };
+                differ(one, other) && !reported.iter().any(|has| in_trait(has))
+            });
+            let Some([(one, _), (other, _)]) = disagreement else {
+                continue;
+            };
+            let (owner, name) = (&all.owner, &all.name);
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "the traits of `{}` give `{name}` different first values",
+                    owner.name
+                ))
+                .with_span(owner.span)
+                .with_note_at(*one, "one is given here")
+                .with_note_at(*other, "another is given here")
+                .with_note(format!(
+                    "give `{}` a first value of its own, as in `{name} = VALUE;`, which \
+                     replaces both",
+                    owner.name
+                )),
+            );
+        }
     }
 
     /// Folds a binding's initializer, and returns the binding's value if it
@@ -363,32 +453,24 @@ impl Folder {
                 self.diagnostics
                     .push(unknown_first(&binding.name, &binding.value));
             }
+            let mut values = Vec::new();
+            values.extend(known.map(|known| (binding.value.span(), known)));
             for other in &binding.others {
                 let errors = self.diagnostics.len();
                 let value = self.expr(other);
-                let value = self.limits.known(&value);
-                if self.diagnostics.len() > errors || known.is_none() {
-                    continue;
+                match self.limits.known(&value) {
+                    _ if self.diagnostics.len() > errors => {}
+                    Some(value) => values.push((other.span(), value)),
+                    None => self.diagnostics.push(unknown_first(&binding.name, other)),
                 }
-                if value.is_none() {
-                    self.diagnostics.push(unknown_first(&binding.name, other));
-                } else if value != known {
-                    self.diagnostics.push(
-                        Diagnostic::error(format!(
-                            "the traits of `{}` give `{}` different first values",
-                            owner.name, binding.name
-                        ))
-                        .with_span(owner.span)
-                        .with_note_at(binding.value.span(), "one is given here")
-                        .with_note_at(other.span(), "another is given here")
-                        .with_note(format!(
-                            "give `{}` a first value of its own, as in `{} = VALUE;`, which \
-                             replaces both",
-                            owner.name, binding.name
-                        )),
-                    );
-                    break;
-                }
+            }
+            if values.len() > 1 {
+                self.firsts.push(FirstValues {
+                    owner: owner.clone(),
+                    name: binding.name.clone(),
+                    span: binding.span,
+                    values,
+                });
             }
         }
         let known = known.filter(|_| !binding.mutable);
@@ -649,6 +731,7 @@ impl Folder {
             Expr::HasLoop { number, .. } => self.draw_expr_uses(number),
             Expr::Int { .. }
             | Expr::Bool { .. }
+            | Expr::Given { .. }
             | Expr::IsIn { .. }
             | Expr::Ego { .. }
             | Expr::Object { .. } => {}
@@ -712,6 +795,7 @@ impl Folder {
         let known = match self.limits.known(&value) {
             _ if self.diagnostics.len() > errors => None,
             Some(Value::Int(known)) => Some(known),
+            Some(Value::Given) => None,
             _ => {
                 self.diagnostics.push(
                     Diagnostic::error(format!("{what} must be known when the game is compiled"))
@@ -778,9 +862,11 @@ impl Folder {
             }
             // Where an object is is never known when the game is compiled,
             // and neither is anything about `ego` or how an object walks.
-            Expr::Bool { .. } | Expr::IsIn { .. } | Expr::Ego { .. } | Expr::Object { .. } => {
-                expr.clone()
-            }
+            Expr::Bool { .. }
+            | Expr::Given { .. }
+            | Expr::IsIn { .. }
+            | Expr::Ego { .. }
+            | Expr::Object { .. } => expr.clone(),
             Expr::HasLoop { number, span } => Expr::HasLoop {
                 number: Box::new(self.ego_loop(number, "ego.has_loop")),
                 span: *span,
@@ -804,6 +890,7 @@ impl Folder {
                         value: !value,
                         span: *span,
                     },
+                    Some(Value::Given) => Expr::Given { span: *span },
                     _ => Expr::Not {
                         operand: Box::new(operand),
                         span: *span,
@@ -881,6 +968,7 @@ impl Limits {
                 .filter(|&value| value <= self.max)
                 .map(|value| Value::Int(value.into())),
             Expr::Bool { value, .. } => Some(Value::Bool(*value)),
+            Expr::Given { .. } => Some(Value::Given),
             Expr::Var { .. }
             | Expr::Not { .. }
             | Expr::Binary { .. }
@@ -899,6 +987,7 @@ fn literal(value: Value, span: Span) -> Expr {
             span,
         },
         Value::Bool(value) => Expr::Bool { value, span },
+        Value::Given => Expr::Given { span },
     }
 }
 
@@ -906,8 +995,9 @@ fn literal(value: Value, span: Span) -> Expr {
 /// fits.
 /// Division by zero has been ruled out.
 fn apply(op: BinaryOp, left: Value, right: Value) -> Option<Value> {
-    use Value::{Bool, Int};
+    use Value::{Bool, Given, Int};
     Some(match (op, left, right) {
+        (_, Given, _) | (_, _, Given) => Given,
         (BinaryOp::Add, Int(a), Int(b)) => Int(a + b),
         (BinaryOp::Sub, Int(a), Int(b)) => Int(a - b),
         (BinaryOp::Mul, Int(a), Int(b)) => Int(a * b),
@@ -1227,6 +1317,63 @@ mod tests {
             "object a { words = \"a1\"; var $n = self.is_in(r); }",
         ] {
             assert_eq!(errors(items), [unknown("$n", "self.is_in(r)")]);
+        }
+        // An integer property is known, but not in the trait by itself.
+        let counted = format!(
+            "{verb} trait N {{ property n : integer; let $m = self.n + 250; var $k = !(self.n > 3); \
+             on light {{ let $a = 6 / self.n; if self.n == 1 && 1 / 0 == 1 {{}} }} }}"
+        );
+        assert_eq!(errors(&counted), zero);
+        let has =
+            |name: &str, n: &str| format!("object {name} : N {{ words = \"{name}1\"; n = {n}; }}");
+        let range = |at: &str| {
+            let message = "integer out of range for AGI".to_string();
+            (message, at.to_string())
+        };
+        assert_eq!(
+            errors(&format!("{counted} {} {}", has("a", "2"), has("b", "6"))),
+            [range("self.n + 250"), zero[0].clone()]
+        );
+        let by_zero = ("division by zero".to_string(), "self.n".to_string());
+        assert_eq!(
+            errors(&format!("{counted} {}", has("a", "0"))),
+            [by_zero, zero[0].clone()]
+        );
+        // One that is too large is reported where it is given, used or not.
+        assert_eq!(
+            errors(&format!("{counted} {}", has("a", "300"))),
+            [zero[0].clone(), range("300")]
+        );
+        assert_eq!(
+            errors("trait N { property n : integer = 256; }"),
+            [range("256")]
+        );
+        // Nor are two first values compared before they are known.
+        let either = "trait S { var $u = 1; } trait A : S { property n : integer; $u = self.n; } \
+                      trait B : S { $u = 5; } trait C : A, B {} object a : C { n = 5; }";
+        assert!(super::tests::folded(either, "").1.is_ok());
+        assert_eq!(
+            errors(&format!("{either} object b : C {{ n = 6; }}")),
+            [(
+                "the traits of `b` give `$u` different first values".to_string(),
+                "b".to_string()
+            )]
+        );
+        // Two that are known differ wherever one that is not is listed.
+        let three = "trait S { var $u = 1; } trait A : S { property n : integer; $u = self.n; } \
+                     trait B : S { $u = 5; } trait C : S { $u = 6; }";
+        for list in [
+            "A, B, C", "B, A, C", "B, C, A", "A, C, B", "C, A, B", "C, B, A",
+        ] {
+            let of_d = (
+                "the traits of `D` give `$u` different first values".to_string(),
+                "D".to_string(),
+            );
+            let trait_d = format!("{three} trait D : {list} {{}}");
+            assert_eq!(errors(&trait_d), std::slice::from_ref(&of_d), "{list}");
+            // Once, for whatever has `D`.
+            let has = "trait E : D {} object a : E { n = 5; }";
+            assert_eq!(errors(&format!("{trait_d} {has}")), [of_d], "{list}");
         }
         // Traits' first values are compared once they are known.
         let traits = "trait L { var $n = 1; } trait A : L { $n = 2; } trait B : L { $n = 1 + 2; }";

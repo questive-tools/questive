@@ -1141,7 +1141,7 @@ Objects are moved and tested with built-in methods, which follow `show` (see [De
 
 ### Traits and object state
 
-Accepted for M10 (#224): objects can have state of their own, and share properties, state and behaviour through *traits*. State declared in objects, traits and `self` are implemented for AGI 2 (see [the AGI backend](agi-backend.md#traits)). [The two lamps](examples/the-two-lamps/README.md) and [the night watch](examples/the-night-watch/README.md) are examples. Methods and the properties traits declare are not implemented yet.
+Accepted for M10 (#224): objects can have state of their own, and share properties, state and behaviour through *traits*. State declared in objects, traits, `self` and the properties traits declare are implemented for AGI 2 (see [the AGI backend](agi-backend.md#traits)). [The two lamps](examples/the-two-lamps/README.md), [the night watch](examples/the-night-watch/README.md) and [the lighthouse stores](examples/the-lighthouse-stores/README.md) are examples. Methods are not implemented yet.
 
 ```text
 trait Lamp {
@@ -1264,9 +1264,10 @@ object sea_chest : Lockable {
 ```
 
 - `property NAME : TYPE;` declares it, and `= VALUE` gives it a value for objects that give none. An object without a value for one is a source-located error at the object. A trait can give a value to a property of a trait it has.
-- The type is `object`, `room`, `view`, `string` or `integer`. The value is a declaration's name, a string literal without interpolations, or an integer literal.
+- The type is `object`, `room`, `view`, `string` or `integer`. The value is a declaration's name, a string literal without interpolations, or an integer literal. It cannot be another property, `self` or `ego`.
 - A property never changes as the game runs, so it takes no storage. What changes is a binding.
-- `self.NAME` is its value, wherever that kind of value can be written, including as the second object of a handler. `self.` keeps it apart from a world object of the same name. Handlers are compared by the object it stands for.
+- `self.NAME` is its value, wherever that kind of value can be written, including as the second object of a handler. `self.` keeps it apart from a world object of the same name. Handlers are compared by the object it stands for. An object that a property stands for can be used like any other, as in `self.key.remove();`, except that its bindings cannot be used through it yet, as in `self.key.$lit`: which ones it has depends on the object.
+- A trait is checked by itself with only the types of its properties known. What depends on their values, such as whether two traits have a handler for the same second object, is checked for each object.
 - Only traits can declare properties, as an object can write the value where it is needed. A property cannot have the name of a built-in one, such as `location`.
 
 **Contextual keywords.** `trait`, `method` and `property` are recognized only where they are described here, so they remain available as names.

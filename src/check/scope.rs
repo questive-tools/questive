@@ -24,7 +24,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use crate::ast::{self, AreaDecl, BinaryOp, Ident, Item, Program, RoomDecl};
+use crate::ast::{self, AreaDecl, BinaryOp, Ident, Item, Program, PropertyType, RoomDecl};
 use crate::diagnostic::Diagnostic;
 use crate::game::{self, Binding, Expr, Local, Type, Var};
 use crate::source::Span;
@@ -214,6 +214,8 @@ pub struct Scope<'a> {
     ended: HashMap<&'a str, Span>,
     /// The declarations method calls refer to, once known.
     objects: Objects<'a>,
+    /// What `self` adds to them.
+    symbols: Vec<&'a str>,
 }
 
 impl<'a> Scope<'a> {
@@ -304,6 +306,7 @@ impl<'a> Scope<'a> {
             frames: Vec::new(),
             ended: HashMap::new(),
             objects: Objects::default(),
+            symbols: Vec::new(),
         }
     }
 
@@ -342,7 +345,7 @@ impl<'a> Scope<'a> {
         let of = |composed: &'a Composed<'a>| {
             composed.state.iter().map(move |var| Unit {
                 state: Some((composed, var)),
-                binding: var.binding,
+                binding: &var.binding,
             })
         };
         units.extend(composition.objects.iter().flat_map(of));
@@ -391,7 +394,7 @@ impl<'a> Scope<'a> {
         let owner = unit.state.map(|(composed, _)| composed.name);
         let source = unit.state.and_then(|(_, var)| var.source);
         let firsts = unit.state.iter().flat_map(|(_, var)| &var.firsts);
-        let values = firsts.map(|&(value, source)| (value, source));
+        let values = firsts.map(|(value, source)| (value, *source));
         for (value, source) in std::iter::once((&unit.binding.value, source)).chain(values) {
             let mut names = Vec::new();
             names_in(value, &mut names);
@@ -468,11 +471,11 @@ impl<'a> Scope<'a> {
         self.object = Some(composed.name);
         self.source = var.source;
         let class = self.objects.classes.get(composed.name).copied();
-        self.set_self(Some((composed.span, class.unwrap_or(super::ANY_CLASS))));
-        let checked = self.initializer(var.binding, diagnostics);
+        self.set_self(Some((composed, class.unwrap_or(super::ANY_CLASS))));
+        let checked = self.initializer(&var.binding, diagnostics);
         let mut values = Vec::new();
-        for &(first, source) in &var.firsts {
-            self.source = source;
+        for (first, source) in &var.firsts {
+            self.source = *source;
             let Some((value, found)) = self.typed(first, diagnostics) else {
                 continue;
             };
@@ -489,7 +492,7 @@ impl<'a> Scope<'a> {
         (self.object, self.source) = (None, None);
         self.set_self(None);
         self.objects.unready = unready;
-        let mut decl = Decl::new(var.binding);
+        let mut decl = Decl::new(&var.binding);
         // It may be the other of its name that is meant.
         decl.ty = checked.as_ref().map(|(_, ty)| *ty).filter(|_| !var.clashes);
         let index = self.globals.list.len();
@@ -506,9 +509,14 @@ impl<'a> Scope<'a> {
             owner: Some(game::Owner {
                 name: composed.name.to_string(),
                 span: composed.span,
+                traits: composed
+                    .traits
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect(),
             }),
             ..new_binding(
-                var.binding,
+                &var.binding,
                 ty,
                 Expr::Bool {
                     value: false,
@@ -524,25 +532,41 @@ impl<'a> Scope<'a> {
         self.globals.list[index].used.get()
     }
 
-    /// Starts checking the handlers of a trait declared at `span` by itself,
-    /// in which `self` stands for any object that has it, or ends it.
-    pub(super) fn set_trait(&mut self, span: Option<Span>) {
-        self.unattached = span.is_some();
-        self.set_self(span.map(|span| (span, super::ANY_CLASS)));
+    /// Starts checking the handlers of a trait by itself, in which `self`
+    /// stands for any object that has it, or ends it.
+    pub(super) fn set_trait(&mut self, composed: Option<&'a Composed<'a>>) {
+        self.unattached = composed.is_some();
+        self.set_self(composed.map(|composed| (composed, super::ANY_CLASS)));
     }
 
-    /// Says what `self` is in the code checked next: where it is declared,
-    /// and its class.
-    fn set_self(&mut self, declared: Option<(Span, super::Class)>) {
-        match declared {
-            Some((span, class)) => {
-                self.objects.names.insert("self", (Kind::Object, span));
-                self.objects.classes.insert("self", class);
+    /// Says what `self` is in the code checked next, and its class.
+    fn set_self(&mut self, declared: Option<(&'a Composed<'a>, super::Class)>) {
+        let objects = &mut self.objects;
+        for name in std::mem::take(&mut self.symbols) {
+            objects.names.remove(name);
+            objects.classes.remove(name);
+            objects.rooms.remove(name);
+        }
+        let Some((composed, class)) = declared else {
+            return;
+        };
+        objects.names.insert("self", (Kind::Object, composed.span));
+        objects.classes.insert("self", class);
+        self.symbols.push("self");
+        // Its own properties, if they stand for what each object gives.
+        for symbol in &composed.symbols {
+            let name = symbol.name.as_str();
+            objects.names.insert(name, (symbol.kind, symbol.span));
+            match symbol.kind {
+                Kind::Object => {
+                    objects.classes.insert(name, super::Class::Any);
+                }
+                Kind::Room => {
+                    objects.rooms.insert(name, game::ANY);
+                }
+                _ => {}
             }
-            None => {
-                self.objects.names.remove("self");
-                self.objects.classes.remove("self");
-            }
+            self.symbols.push(name);
         }
     }
 
@@ -1092,6 +1116,14 @@ impl<'a> Scope<'a> {
                 },
                 Type::Int,
             )),
+            ast::Expr::Given {
+                name,
+                ty: PropertyType::Integer,
+            } => Some((Expr::Given { span: name.span }, Type::Int)),
+            ast::Expr::Given { name, .. } => {
+                not_a_value(diagnostics, name.span, None);
+                None
+            }
             ast::Expr::Bool { value, span } => Some((
                 Expr::Bool {
                     value: *value,
@@ -1335,6 +1367,7 @@ fn names_in<'e>(expr: &'e ast::Expr, names: &mut Vec<(Option<&'e Ident>, &'e Ide
         ast::Expr::Str { .. }
         | ast::Expr::Int { .. }
         | ast::Expr::Bool { .. }
+        | ast::Expr::Given { .. }
         | ast::Expr::Name(_) => {}
     }
 }

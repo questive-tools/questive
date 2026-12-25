@@ -55,14 +55,17 @@ pub struct Game {
     /// The handlers of each trait by itself, which are not part of the game,
     /// but whose known values are checked, even if no object has it.
     pub unattached: Vec<Unattached>,
+    /// The integers given to the properties that traits declare.
+    pub given: Vec<Given>,
 }
 
-/// The index of the object `self` is in a trait's handlers by themselves,
-/// which is no object's. It is only used in [`Unattached`].
-pub const ANY_OBJECT: usize = usize::MAX;
+/// The index, in a trait's handlers by themselves, of the object `self` is,
+/// and of the object, room or view that a property stands for. It is no
+/// declaration's, and only used in [`Unattached`].
+pub const ANY: usize = usize::MAX;
 
 /// A trait's handlers, and their local bindings. The object with the index
-/// [`ANY_OBJECT`] is any that has the trait.
+/// [`ANY`] is any that has the trait, or that a property stands for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unattached {
     pub body: Vec<Stmt>,
@@ -920,6 +923,18 @@ pub struct Owner {
     pub name: String,
     /// The name in its first declaration.
     pub span: Span,
+    /// Every trait it has, directly or through others.
+    pub traits: Vec<String>,
+}
+
+/// An integer literal given to a property that a trait declares.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Given {
+    pub digits: String,
+    pub span: Span,
+    /// Where `self.NAME` stands for it. A value that is not valid is only
+    /// reported at `span`.
+    pub uses: Vec<Span>,
 }
 
 /// A binding a statement or expression refers to.
@@ -967,6 +982,12 @@ pub enum Expr {
     },
     Bool {
         value: bool,
+        span: Span,
+    },
+    /// An integer property in a trait by itself: known when the game is
+    /// compiled, but different for each object. It is only used in
+    /// [`Unattached`] and in a trait's own bindings.
+    Given {
         span: Span,
     },
     Var {
@@ -1063,6 +1084,7 @@ impl Expr {
         match self {
             Expr::Int { span, .. }
             | Expr::Bool { span, .. }
+            | Expr::Given { span }
             | Expr::Var { span, .. }
             | Expr::Not { span, .. }
             | Expr::Binary { span, .. }
