@@ -16,13 +16,17 @@ name = "qvfmt"
 path = "src/bin/qvfmt.rs"
 
 [dependencies]
+png = { version = "0.18.1", default-features = false }
+unicode-width = "0.2.3"
+
+# What the programs need and the compiler does not, which is left out of a
+# build for a web page.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 clap = { version = "4", features = ["derive"] }
 ctrlc = { version = "3.5", features = ["termination"] }
 ignore = "0.4"
-png = { version = "0.18.1", default-features = false }
 tempfile = "3"
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse"] }
-unicode-width = "0.2.3"
 
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1.11"

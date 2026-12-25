@@ -5,10 +5,14 @@
 //! and parsing it ([`parser`]). It checks the program ([`check`]), reading
 //! the resource files it declares, and produces an engine-independent
 //! [`game::Game`]. The [`agi`] backend compiles that to AGI 2 game files.
+//!
+//! All of that also builds for WebAssembly, where `run` and `config`, which
+//! start other programs, are left out; see `web/`.
 
 pub mod agi;
 pub mod ast;
 pub mod check;
+#[cfg(not(target_family = "wasm"))]
 pub mod config;
 pub mod diagnostic;
 pub mod fold;
@@ -18,6 +22,7 @@ pub mod lexer;
 pub mod load;
 pub mod output;
 pub mod parser;
+#[cfg(not(target_family = "wasm"))]
 pub mod run;
 pub mod source;
 
