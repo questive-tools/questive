@@ -1208,7 +1208,9 @@ M8 adds no `look` or `examine`, no author-declared verbs, no indirect objects or
 
 ### Verbs
 
-Accepted for M9 (#209), and not implemented yet. An author declares a verb with the sentences that mean it and what it does by default. Objects, rooms and areas can respond to it in their own way:
+Accepted for M9 (#209), and partly implemented for AGI 2 (see [the AGI backend](agi-backend.md#verbs)): a game can declare verbs, which run their `default`. Handlers for them in objects, rooms and areas, and sentences added to `take` and `drop`, are not implemented yet. [The keeper's chest](examples/the-keepers-chest/README.md) is an example.
+
+An author declares a verb with the sentences that mean it and what it does by default. Objects, rooms and areas can respond to it in their own way:
 
 ```text
 verb look {

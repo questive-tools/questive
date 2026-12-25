@@ -1,0 +1,91 @@
+// The keeper's chest: verbs of the author's own, and what they do by
+// default. It uses the lighthouse keeper's frames and beach picture.
+
+object ego {
+    location = shore;
+    view = keeper_view;
+    x = 80;
+    y = 140;
+}
+
+picture shore_picture {
+    file = "../lighthouse-keeper/art/beach.agp";
+}
+
+// Four loops: right, left, down and up.
+view keeper_view {
+    directory = "../lighthouse-keeper/art/keeper/";
+}
+
+var $lit = false;
+
+// Scenery: with words and a location, but no name, the chest can be named
+// but not carried.
+object chest {
+    words = "chest", "box";
+    location = shore;
+}
+
+object key {
+    name = "a brass key";
+    words = "key";
+    location = shore;
+}
+
+// Its word light is the verb's too: "light light" lights it.
+object lantern {
+    name = "a lantern";
+    words = "lantern", "light";
+    location = ego;
+}
+
+// A verb without an object.
+verb look {
+    grammar = "look", "look around";
+
+    default {
+        print("An old chest lies on the sand, with a brass key beside it.");
+    }
+}
+
+// "look around" still means the verb above, as no object is called around.
+verb examine {
+    grammar = "examine <object>", "look at <object>", "look <object>";
+
+    default {
+        print("You see nothing special about it.");
+    }
+}
+
+// What is lit must be carried.
+verb light {
+    grammar = "light <held>";
+
+    default {
+        if $lit {
+            print("You have a light already.");
+        } else if ego.has(lantern) {
+            $lit = true;
+            print("You strike a match.");
+        } else {
+            print("It is too damp to burn.");
+        }
+    }
+}
+
+// Two objects: the first must be here, and the second must be carried.
+verb unlock {
+    grammar = "unlock <object> with <held>", "open <object> with <held>";
+
+    default {
+        print("That doesn't work.");
+    }
+}
+
+room shore {
+    picture = shore_picture;
+
+    on enter {
+        print("Try look, look at chest, light lantern, or unlock chest with key.");
+    }
+}
