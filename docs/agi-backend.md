@@ -659,6 +659,8 @@ The code for every object comes first, so all of them are settled before a handl
 - an object overlapping `ego` by one pixel which `on enter` sends away at once, on a first and a second visit;
 - an object that is not shown; a game saved while touching and restored in a new process; and a restart.
 
+[The crab](examples/the-crab/README.md) is a runnable example. On both interpreters it knocked the sailor right as it came from the left and left on its way back, once each time it passed, standing and with an arrow key held. It passed just in front of him and just behind him without touching him, and hit him after a game saved before that was restored in a new process.
+
 `cargo test` checks these and more in its model of the interpreter, such as bodies from 1 to 160 pixels wide at places all over the screen.
 
 **Cost.** [`measure.py`](research/agi-scripted-motion/measure.py) also measures the game with one patrol above with `on touch`, and with `ego` standing still, 90 pixels wide, beside the patrol, so that the two always touch. Drawing the wide `ego` makes these last two games slow. Each was run once:

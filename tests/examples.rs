@@ -231,6 +231,19 @@ fn the_squalls_gull_flies_both_ways() {
     assert_ne!(gull[0][1], gull[0][2]);
 }
 
+/// The crab example's README and handler give the widths of the two, which
+/// are the first cels', and the crab never changes its width.
+#[test]
+fn the_crab_and_the_sailor_are_as_wide_as_the_example_says() {
+    let views = views("crab", "the-crab", "crab.qv");
+    let [sailor, crab] = &views[..] else {
+        panic!("{} views", views.len())
+    };
+    assert_eq!(sailor[0][0][0].len(), 7);
+    assert_eq!(sailor.len(), 6);
+    assert_eq!(shape(crab), vec![vec![(11, 8); 14]]);
+}
+
 /// A loop with each cel turned to face the other way.
 fn mirrored(cels: &[Vec<Vec<Option<u8>>>]) -> Vec<Vec<Vec<Option<u8>>>> {
     cels.iter()
