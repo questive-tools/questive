@@ -1,5 +1,6 @@
-// The keeper's chest: verbs of the author's own, and what they do by
-// default. It uses the lighthouse keeper's frames and beach picture.
+// The keeper's chest: verbs of the author's own, what they do by default,
+// and how objects respond to them. It uses the lighthouse keeper's frames
+// and beach picture.
 
 object ego {
     location = shore;
@@ -18,12 +19,31 @@ view keeper_view {
 }
 
 var $lit = false;
+var $open = false;
 
 // Scenery: with words and a location, but no name, the chest can be named
 // but not carried.
 object chest {
     words = "chest", "box";
     location = shore;
+
+    on examine {
+        if $open {
+            print("It is full of old charts.");
+        } else {
+            print("It has a brass lock.");
+        }
+    }
+
+    // Only for the key. Anything else gets the verb's default.
+    on unlock(key) {
+        if $open {
+            print("It is open already.");
+        } else {
+            $open = true;
+            print("The lock clicks, and the lid creaks open.");
+        }
+    }
 }
 
 object key {
@@ -37,6 +57,24 @@ object lantern {
     name = "a lantern";
     words = "lantern", "light";
     location = ego;
+
+    // The default, and then more.
+    on examine {
+        default();
+
+        if $lit {
+            print("It burns with a steady flame.");
+        }
+    }
+
+    on light {
+        if $lit {
+            print("It is burning already.");
+        } else {
+            $lit = true;
+            print("You strike a match, and the lantern glows.");
+        }
+    }
 }
 
 // A verb without an object.
@@ -62,14 +100,7 @@ verb light {
     grammar = "light <held>";
 
     default {
-        if $lit {
-            print("You have a light already.");
-        } else if ego.has(lantern) {
-            $lit = true;
-            print("You strike a match.");
-        } else {
-            print("It is too damp to burn.");
-        }
+        print("It doesn't burn.");
     }
 }
 
