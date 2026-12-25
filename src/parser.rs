@@ -12,9 +12,10 @@
 //! binding    = ( "var" | "let" ) VAR "=" expr ";"
 //! handler    = "on" IDENT [ "(" [ expr ( "," expr )* ] ")" ] block
 //! block      = "{" stmt* "}"
-//! stmt       = call | method | assign | property | if | with | binding | block
+//! stmt       = call | method | supplied | assign | property | if | with | binding | block
 //! call       = IDENT "(" [ expr ( "," expr )* ] ")" ";"
 //! method     = IDENT "." IDENT "(" [ expr ( "," expr )* ] ")" ";"
+//! supplied   = IDENT "::" IDENT "(" [ expr ( "," expr )* ] ")" ";"
 //! assign     = VAR ( "=" | "+=" | "-=" | "*=" | "/=" | "%=" ) expr ";"
 //! if         = "if" expr block [ "else" ( if | block ) ]
 //! with       = "with" IDENT "." IDENT block
@@ -40,8 +41,9 @@
 
 use crate::ast::{
     AreaDecl, Assign, BinaryOp, Binding, Block, Branch, Call, DefaultBlock, Expr, FirstValue,
-    Handler, HandlerArgs, Ident, If, Item, MethodCall, Modifier, ObjectDecl, Program, Property,
-    PropertyDecl, PropertyType, ResourceDecl, RoomDecl, Stmt, Use, VerbDecl, With,
+    Handler, HandlerArgs, Ident, If, Item, Method, MethodCall, Modifier, ObjectDecl, Program,
+    Property, PropertyDecl, PropertyType, ResourceDecl, RoomDecl, Stmt, SuppliedCall, Use,
+    VerbDecl, With,
 };
 use crate::diagnostic::Diagnostic;
 use crate::lexer::{self, Token, TokenKind};
@@ -369,9 +371,14 @@ impl<'a> Parser<'a> {
         let mut firsts = Vec::new();
         let mut bindings = Vec::new();
         let mut handlers = Vec::new();
+        let mut methods = Vec::new();
         while self.peek().kind != TokenKind::RBrace {
             if self.at_keyword("on") {
                 handlers.push(self.handler()?);
+            } else if self.at_keyword("method")
+                && self.tokens[self.pos + 1].kind == TokenKind::Ident
+            {
+                methods.push(self.method_decl()?);
             } else if self.at_keyword("var") || self.at_keyword("let") {
                 bindings.push(self.binding()?);
             } else if self.peek().kind == TokenKind::Var {
@@ -392,10 +399,26 @@ impl<'a> Parser<'a> {
             traits,
             properties,
             declared,
+            methods,
             firsts,
             bindings,
             handlers,
         })
+    }
+
+    /// `method NAME() { STATEMENT ... }`
+    fn method_decl(&mut self) -> Result<Method, Diagnostic> {
+        self.bump();
+        let name = self.ident("a method name")?;
+        self.expect(TokenKind::LParen, "`(`")?;
+        if self.peek().kind != TokenKind::RParen {
+            return Err(self
+                .unexpected("`)`")
+                .with_note("methods cannot have parameters yet"));
+        }
+        self.bump();
+        let body = self.block()?;
+        Ok(Method { name, body })
     }
 
     /// `property NAME : TYPE;` or `property NAME : TYPE = VALUE;`
@@ -804,6 +827,17 @@ impl<'a> Parser<'a> {
                 args,
             }));
         }
+        if next.kind == TokenKind::ColonColon {
+            self.bump();
+            let method = self.method()?;
+            let (args, close) = self.args()?;
+            return Ok(Stmt::Supplied(SuppliedCall {
+                span: Span::new(name.span.start, close.end),
+                supplier: name,
+                method,
+                args,
+            }));
+        }
         let (args, close) = self.args()?;
         Ok(Stmt::Call(Call {
             span: Span::new(name.span.start, close.end),
@@ -1169,6 +1203,7 @@ mod tests {
                 traits: Vec::new(),
                 bindings: Vec::new(),
                 declared: Vec::new(),
+                methods: Vec::new(),
                 firsts: Vec::new(),
                 handlers: Vec::new(),
             })
@@ -2473,6 +2508,37 @@ mod tests {
                 "self.a.$b",
             ),
             ("on x { self.a; }", "expected `(`, found `;`", ";"),
+        ] {
+            let text = format!("trait T {{ {body} }}");
+            assert_eq!(error_at(&text), (message.to_string(), at), "{text}");
+        }
+    }
+
+    #[test]
+    fn methods() {
+        let program = parse_text(
+            "object a : T { method = 1; method method() { self.go(); T::go(); } method b() {} }",
+        )
+        .unwrap();
+        let [Item::Object(decl)] = &program.items[..] else {
+            panic!("unexpected items: {:?}", program.items);
+        };
+        assert_eq!(decl.properties[0].name.name, "method");
+        let names: Vec<_> = decl.methods.iter().map(|m| &*m.name.name).collect();
+        assert_eq!(names, ["method", "b"]);
+        let [Stmt::Method(own), Stmt::Supplied(supplied)] = &decl.methods[0].body[..] else {
+            panic!("unexpected statements: {:?}", decl.methods[0].body);
+        };
+        assert_eq!((&*own.receiver.name, &*own.method.name), ("self", "go"));
+        assert_eq!(
+            (&*supplied.supplier.name, &*supplied.method.name),
+            ("T", "go")
+        );
+        for (body, message, at) in [
+            ("method a {}", "expected `(`, found `{`", "{"),
+            ("method a($b) {}", "expected `)`, found `$b`", "$b"),
+            ("method a();", "expected `{`, found `;`", ";"),
+            ("method a() { T::b; }", "expected `(`, found `;`", ";"),
         ] {
             let text = format!("trait T {{ {body} }}");
             assert_eq!(error_at(&text), (message.to_string(), at), "{text}");

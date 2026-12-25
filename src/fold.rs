@@ -655,6 +655,10 @@ impl Folder {
             Stmt::Block { body } => Stmt::Block {
                 body: self.stmts(body),
             },
+            Stmt::Call { body, span } => Stmt::Call {
+                body: self.stmts(body),
+                span: *span,
+            },
             Stmt::SuspendControl { body, span } => Stmt::SuspendControl {
                 body: self.stmts(body),
                 span: *span,
@@ -692,7 +696,9 @@ impl Folder {
                     self.draw_uses(otherwise);
                 }
                 Stmt::Declare { value, .. } => self.draw_expr_uses(value),
-                Stmt::Block { body } | Stmt::SuspendControl { body, .. } => self.draw_uses(body),
+                Stmt::Block { body }
+                | Stmt::Call { body, .. }
+                | Stmt::SuspendControl { body, .. } => self.draw_uses(body),
                 Stmt::Show { x, y, .. }
                 | Stmt::Move {
                     position: Some((x, y)),

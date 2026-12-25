@@ -25,6 +25,7 @@ use crate::diagnostic::Diagnostic;
 use crate::game;
 use crate::source::Span;
 
+use super::methods::{self, Method};
 use super::{Kind, Names};
 
 /// The properties that objects have without any trait.
@@ -43,6 +44,12 @@ pub struct Composed<'a> {
     pub fragments: Vec<Fragment<'a>>,
     /// Its own bindings, and those its traits give it, each name once.
     pub state: Vec<StateVar<'a>>,
+    /// Its own methods, in order, then those of each trait it has, even if
+    /// they are replaced, as `TRAIT::METHOD();` can still call them.
+    pub methods: Vec<Method<'a>>,
+    /// Whether it, or a trait it has, lists a trait that is not found, which
+    /// is reported, so that it may lack what that one has.
+    pub incomplete: bool,
     /// For a trait, the properties it has that stand for a declaration.
     pub symbols: Vec<Symbol>,
 }
@@ -141,9 +148,14 @@ struct Decl<'a> {
 
 impl Decl<'_> {
     fn kind(&self, is_trait: bool) -> String {
-        let noun = if is_trait { "trait" } else { "object" };
-        format!("{noun} `{}`", self.name)
+        kind_of(self.name, is_trait)
     }
+}
+
+/// An object or a trait, for errors.
+pub fn kind_of(name: &str, is_trait: bool) -> String {
+    let noun = if is_trait { "trait" } else { "object" };
+    format!("{noun} `{name}`")
 }
 
 /// A handler as traits compare them: its event, and the second object it is
@@ -308,7 +320,7 @@ fn list<'a>(
     }
 }
 
-fn not_a_trait(listed: &Ident, names: &Names) -> Diagnostic {
+pub fn not_a_trait(listed: &Ident, names: &Names) -> Diagnostic {
     match names.get(listed.name.as_str()) {
         Some(&(kind, declared)) if kind != Kind::Trait => Diagnostic::error(format!(
             "`{}` is {} {}, not a trait",
@@ -386,6 +398,15 @@ impl<'a> Composer<'_, 'a> {
                 got.push((name, fragment, resolved));
             }
         }
+        let methods = self.methods(
+            decl,
+            is_trait,
+            &having,
+            &declared,
+            &mut fragments,
+            &mut got,
+            found.diagnostics,
+        );
         let kept = self.kept(decl, is_trait, &having, &fragments, got, found.diagnostics);
         // A trait's own members are checked where they are declared.
         if !is_trait {
@@ -402,7 +423,10 @@ impl<'a> Composer<'_, 'a> {
                 })
             })
             .collect();
+        let incomplete = decl.incomplete || having.iter().any(|name| self.traits[name].incomplete);
         Composed {
+            methods,
+            incomplete,
             name: decl.name,
             span: decl.fragments[0].name.span,
             is_trait,
@@ -411,6 +435,118 @@ impl<'a> Composer<'_, 'a> {
             state,
             symbols,
         }
+    }
+
+    /// The methods `decl` has: those of its `fragments`, and those it `got`
+    /// from the traits in `having`. They are left out of both.
+    #[allow(clippy::too_many_arguments)]
+    fn methods(
+        &self,
+        decl: &Decl<'a>,
+        is_trait: bool,
+        having: &[&'a str],
+        declared: &[Declared<'a>],
+        fragments: &mut [Fragment<'a>],
+        got: &mut [(&'a str, &'a ObjectDecl, ObjectDecl)],
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Vec<Method<'a>> {
+        let this = decl.kind(is_trait);
+        let own = fragments.iter_mut().map(|own| (None, &mut own.decl));
+        let from = got.iter_mut().map(|(name, _, decl)| (Some(*name), decl));
+        let mut all: Vec<Method> = Vec::new();
+        for (source, fragment) in own.chain(from) {
+            for method in std::mem::take(&mut fragment.methods) {
+                let name = method.name.name.as_str();
+                let same = |m: &&Method| m.source == source && m.decl.name.name == name;
+                let error = if source.is_some() {
+                    None
+                } else if decl.name == "ego" && !is_trait {
+                    Some(
+                        Diagnostic::error("`ego` cannot have methods yet")
+                            .with_note("only other objects, and traits, can"),
+                    )
+                } else if methods::BUILT_IN.contains(&name) {
+                    Some(
+                        Diagnostic::error(format!("`{name}` is a built-in method"))
+                            .with_note("a method needs another name"),
+                    )
+                } else if BUILT_IN.contains(&name) {
+                    Some(
+                        Diagnostic::error(format!("`{name}` is a property objects already have"))
+                            .with_note("a method needs another name"),
+                    )
+                } else {
+                    all.iter().find(same).map(|first| {
+                        Diagnostic::error(format!("{this} has more than one method `{name}`"))
+                            .with_note_at(first.decl.name.span, "first declared here")
+                    })
+                };
+                match error {
+                    Some(error) => diagnostics.push(error.with_span(method.name.span)),
+                    // Another in the same trait is reported there.
+                    None if all.iter().any(|m| same(&m)) => {}
+                    None => all.push(Method {
+                        source,
+                        decl: method,
+                    }),
+                }
+            }
+        }
+        let mut seen = BTreeSet::new();
+        for method in &all {
+            let name = method.decl.name.name.as_str();
+            if !seen.insert(name) {
+                continue;
+            }
+            let those: Vec<&Method> = all.iter().filter(|m| m.decl.name.name == name).collect();
+            let sources: Vec<&str> = those.iter().filter_map(|m| m.source).collect();
+            if let Some(property) = declared.iter().find(|d| d.decl.name.name == name) {
+                // Reported for the trait that has both.
+                let reported = property.source.is_some_and(|property| {
+                    let mut sources = sources.iter();
+                    sources.any(|source| self.together(having, source, property))
+                });
+                if reported && method.source.is_some() {
+                    continue;
+                }
+                let (method_at, property_at) = (method.decl.name.span, property.decl.name.span);
+                let error = Diagnostic::error(format!(
+                    "{this} has both a method and a property called `{name}`"
+                ));
+                diagnostics.push(match (method.source, property.source) {
+                    (None, _) => error
+                        .with_span(method_at)
+                        .with_note_at(property_at, "the property is declared here"),
+                    (_, None) => error
+                        .with_span(property_at)
+                        .with_note_at(method_at, "the method is declared here"),
+                    _ => error
+                        .with_span(decl.fragments[0].name.span)
+                        .with_note_at(method_at, "the method is declared here")
+                        .with_note_at(property_at, "the property is declared here"),
+                });
+                continue;
+            }
+            if method.source.is_none() {
+                continue;
+            }
+            let left = self.left(&sources);
+            if let Some((one, other)) = self.disagreement(&left, having, |_, _| true, |_, _| true) {
+                let at = |source: &str| {
+                    let mut those = those.iter();
+                    let found = those.find(|m| m.source == Some(source));
+                    found.expect("a method").decl.name.span
+                };
+                diagnostics.push(disagree(
+                    decl,
+                    is_trait,
+                    &format!("both have a method `{name}`"),
+                    &format!("a method `{name}`"),
+                    [(one, at(one)), (other, at(other))],
+                ));
+            }
+        }
+        all
     }
 
     /// The properties that traits declare which `decl` has, each once.
@@ -681,11 +817,7 @@ impl<'a> Composer<'_, 'a> {
 
     /// Of `those` traits, the ones that no other of them has.
     fn left(&self, those: &[&'a str]) -> Vec<&'a str> {
-        those
-            .iter()
-            .copied()
-            .filter(|name| !those.iter().any(|other| self.reach[other].contains(name)))
-            .collect()
+        methods::left(self.reach, those)
     }
 
     /// Whether one of the traits in `having` has both `one` and `other`, or
@@ -1201,6 +1333,9 @@ impl Naming<'_, '_, '_> {
             }
             self.stmts(&mut handler.body);
         }
+        for method in &mut decl.methods {
+            self.stmts(&mut method.body);
+        }
     }
 
     /// Reports what `self.NAME` cannot be, unless it has been.
@@ -1307,6 +1442,11 @@ impl Naming<'_, '_, '_> {
         for stmt in stmts {
             match stmt {
                 Stmt::Call(call) => {
+                    for arg in &mut call.args {
+                        self.expr(arg);
+                    }
+                }
+                Stmt::Supplied(call) => {
                     for arg in &mut call.args {
                         self.expr(arg);
                     }

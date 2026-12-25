@@ -9,6 +9,7 @@
 //! a missing file is reported at its path like other semantic errors. Their
 //! contents are left to the target to validate.
 
+mod methods;
 mod scope;
 mod traits;
 mod verbs;
@@ -76,8 +77,9 @@ enum Class {
     /// An unmanaged object, with its index in [`Game::objects`], or `None`
     /// if its declaration has an error, which has been reported.
     Unmanaged(Option<usize>),
-    /// What a property stands for in a trait by itself, where either may be
-    /// meant. Each object's own is checked for that object.
+    /// What a property stands for in a trait by itself, or `self` in a
+    /// trait's method, where either may be meant. Each object's own is checked
+    /// for that object.
     Any,
 }
 
@@ -136,6 +138,11 @@ struct World<'a> {
     /// Whether the statements are in a handler for a command,
     /// where `default()` runs the command's default action.
     commanding: bool,
+    /// Whether they are in a method.
+    in_method: bool,
+    /// Whether a call becomes a copy of the method, and not only checked
+    /// because what calls it is checked by itself.
+    expanding: bool,
     /// The event of the handler the statements are in, such as `"enter"`,
     /// which says whether `ego.move_to` can be used, or [`VERB_DEFAULT`]
     /// or [`VERB_HANDLER`].
@@ -395,7 +402,8 @@ enum Owner {
 }
 
 /// What a trait's handlers can do with `self`: whatever some object could.
-/// Each object that has the trait is checked for what it lacks. Its index
+/// Only a managed object can have handlers. Each object that has the trait is
+/// checked for what it lacks. Its index
 /// stands for no object, so that what uses it is checked in full, and only
 /// ends up in [`Game::unattached`].
 const ANY_OBJECT: ManagedClass = ManagedClass {
@@ -414,6 +422,22 @@ fn with_symbols<'a>(names: &Names<'a>, composed: &'a Composed) -> Names<'a> {
     let symbols = composed.symbols.iter();
     names.extend(symbols.map(|symbol| (symbol.name.as_str(), (symbol.kind, symbol.span))));
     names
+}
+
+/// `names` and `views`, with `self` and the properties of the trait
+/// `composed`, for checking it by itself.
+fn trait_names<'a>(
+    names: &Names<'a>,
+    views: &HashMap<&'a str, usize>,
+    composed: &'a Composed,
+) -> (Names<'a>, HashMap<&'a str, usize>) {
+    let mut names = with_symbols(names, composed);
+    names.insert("self", (Kind::Object, composed.span));
+    let mut views = views.clone();
+    let symbols = composed.symbols.iter();
+    let symbols = symbols.filter(|symbol| symbol.kind == Kind::View);
+    views.extend(symbols.map(|symbol| (symbol.name.as_str(), game::ANY)));
+    (names, views)
 }
 
 /// Says that a diagnostic about something in trait `source` is about object
@@ -1075,6 +1099,8 @@ fn check_composed<'a>(
         ego_drawn,
         drawing: false,
         commanding: false,
+        in_method: false,
+        expanding: true,
         event: "",
         suspended: None,
     };
@@ -1086,6 +1112,9 @@ fn check_composed<'a>(
             Ego::default()
         }
     };
+
+    // Methods come before every handler that can call them.
+    let mut unattached = methods::check(composition, &mut scope, &world, &mut diagnostics);
 
     // Verbs are top-level declarations, so their `default` blocks see the
     // global bindings declared before them. They come before every
@@ -1524,7 +1553,6 @@ fn check_composed<'a>(
     // Objects are top-level declarations, so their handlers see the global
     // bindings declared before them, and run in whichever room the player
     // is in.
-    let mut unattached = Vec::new();
     // Where the traits' handlers have errors, which are not reported again
     // for each object.
     let mut trait_errors: Vec<Span> = Vec::new();
@@ -1565,24 +1593,14 @@ fn check_composed<'a>(
         // What a trait uses by itself is not used by the game.
         let (names_in_trait, views_in_trait);
         let world = if is_trait {
-            scope.set_trait(Some(composed));
-            names_in_trait = {
-                let mut names = with_symbols(&names, composed);
-                names.insert("self", (Kind::Object, composed.span));
-                names
-            };
-            views_in_trait = {
-                let mut views = view_index.clone();
-                let symbols = composed.symbols.iter();
-                let symbols = symbols.filter(|symbol| symbol.kind == Kind::View);
-                views.extend(symbols.map(|symbol| (symbol.name.as_str(), game::ANY)));
-                views
-            };
+            scope.set_trait(Some((composed, ANY_CLASS)));
+            (names_in_trait, views_in_trait) = trait_names(&names, &view_index, composed);
             World {
                 names: &names_in_trait,
                 views: &views_in_trait,
                 assigned: &assigned,
                 ego_views: &ego_views,
+                expanding: false,
                 ..world
             }
         } else {
@@ -3055,6 +3073,7 @@ fn handler_body<'a>(
     world: &World,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Vec<Stmt> {
+    scope.calls = 0;
     let mut body = block(body, scope, world, diagnostics).0;
     let stops = contain(&body, &|stmt| matches!(stmt, Stmt::Stop { .. }));
     let releases = |stmt: &Stmt| matches!(stmt, Stmt::ReleaseLoop { .. } | Stmt::SetView { .. });
@@ -3091,7 +3110,9 @@ fn contain(stmts: &[Stmt], wanted: &dyn Fn(&Stmt) -> bool) -> bool {
             branches.iter().any(|branch| contain(&branch.body, wanted))
                 || contain(otherwise, wanted)
         }
-        Stmt::Block { body } | Stmt::SuspendControl { body, .. } => contain(body, wanted),
+        Stmt::Block { body } | Stmt::Call { body, .. } | Stmt::SuspendControl { body, .. } => {
+            contain(body, wanted)
+        }
         _ => wanted(stmt),
     })
 }
@@ -3117,6 +3138,7 @@ fn statement<'a>(
         ast::Stmt::Call(call) => call_statement(call, scope, world, diagnostics),
         ast::Stmt::SetProperty(property) => property_statement(property, world, diagnostics),
         ast::Stmt::Method(call) => method_statement(call, scope, world, diagnostics),
+        ast::Stmt::Supplied(call) => methods::supplied(call, scope, world, diagnostics),
         ast::Stmt::Assign(assign) => {
             let (var, value) = scope.assign(assign, diagnostics)?;
             Some(Stmt::Assign {
@@ -3221,6 +3243,17 @@ fn call_statement(
     let expected = match name {
         "print" => 1,
         "quit" => 0,
+        "default" if world.in_method => {
+            diagnostics.push(
+                Diagnostic::error("`default` cannot be used in a method")
+                    .with_span(call.callee.span)
+                    .with_note(
+                        "a method can run when there is no command; a handler for one can call \
+                         `default()` before or after the method",
+                    ),
+            );
+            return None;
+        }
         "default" if world.commanding => 0,
         "default" if world.event == VERB_DEFAULT => {
             diagnostics.push(
@@ -3241,15 +3274,17 @@ fn call_statement(
             return None;
         }
         _ => {
-            diagnostics.push(
-                Diagnostic::error(format!("cannot find function `{name}`"))
-                    .with_span(call.callee.span)
-                    .with_note(if world.commanding {
-                        "the available functions are `print`, `quit` and `default`"
-                    } else {
-                        "the available functions are `print` and `quit`"
-                    }),
-            );
+            let error = Diagnostic::error(format!("cannot find function `{name}`"))
+                .with_span(call.callee.span)
+                .with_note(if world.commanding && !world.in_method {
+                    "the available functions are `print`, `quit` and `default`"
+                } else {
+                    "the available functions are `print` and `quit`"
+                });
+            diagnostics.push(match methods::needs_self(&call.callee, scope) {
+                Some(note) => error.with_note(note),
+                None => error,
+            });
             return None;
         }
     };
@@ -3568,7 +3603,15 @@ fn ego_move_statement(
 ) -> Option<Stmt> {
     if !matches!(
         world.event,
-        "key" | "walk_end" | "play_end" | "touch" | "take" | "drop" | VERB_DEFAULT | VERB_HANDLER
+        "key"
+            | "walk_end"
+            | "play_end"
+            | "touch"
+            | "take"
+            | "drop"
+            | VERB_DEFAULT
+            | VERB_HANDLER
+            | methods::METHOD
     ) {
         diagnostics.push(
             Diagnostic::error(format!(
@@ -4193,9 +4236,9 @@ fn set_view_statement(
 
 /// Checks a method call statement: `show`, on unmanaged objects, one that
 /// moves a managed object, or `ego.set_view`.
-fn method_statement(
+fn method_statement<'a>(
     call: &MethodCall,
-    scope: &Scope,
+    scope: &mut Scope<'a>,
     world: &World,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<Stmt> {
@@ -4234,10 +4277,7 @@ fn method_statement(
             );
             return None;
         }
-        _ => {
-            diagnostics.push(unknown_method(call));
-            return None;
-        }
+        _ => return methods::call(call, scope, world, diagnostics),
     }
     if world.drawing {
         diagnostics.push(not_in_draw(
@@ -5958,6 +5998,332 @@ mod tests {
         );
     }
 
+    /// A trait with a method, for the tests below.
+    const GLOW: &str = "trait Glow { var $on = false; method light() { $on = true; } } \
+                        object b : Glow {} ";
+
+    #[test]
+    fn methods_that_cannot_be_called() {
+        let cases: &[(&str, &[(&str, &str)])] = &[
+            // Whether a trait's is there does not depend on the object.
+            (
+                "trait T : Glow { method m() { self.light(); Glow::light(); b.light(); } } \
+                 object a : T {}",
+                &[],
+            ),
+            (
+                "trait T { method m() { self.light(); } } object a : T {} object c : T {}",
+                &[("trait `T` has no method `light`", "light")],
+            ),
+            (
+                "object a { method m() { self.light(); self.nope(); lamp.light(); r.light(); } }",
+                &[
+                    ("object `a` has no method `light`", "light"),
+                    ("cannot find method `nope`", "nope"),
+                    ("cannot find object `lamp`", "lamp"),
+                    ("a method can only be called on an object", "r"),
+                ],
+            ),
+            (
+                "trait T : Glow { method m() { Glow::nope(); T::light(); } } \
+                 object a { method m() { Glow::light(); Zed::light(); r::light(); } }",
+                &[
+                    ("trait `Glow` has no method `nope`", "nope"),
+                    ("trait `T` does not have trait `T`", "T"),
+                    ("object `a` does not have trait `Glow`", "Glow"),
+                    ("cannot find trait `Zed`", "Zed"),
+                    ("`r` is a room, not a trait", "r"),
+                ],
+            ),
+            // A trait's code can only name the traits it has itself.
+            (
+                "trait T { method m() { Glow::light(); } } object a : T, Glow {}",
+                &[("trait `T` does not have trait `Glow`", "Glow")],
+            ),
+            (
+                "object a { method m() { b.light(1); if b.light() {} let $x = b.light(); m(); } }",
+                &[
+                    ("`light` takes no arguments", "b.light(1)"),
+                    (
+                        "`light` returns nothing, so it cannot be used as a value",
+                        "light",
+                    ),
+                    (
+                        "`light` returns nothing, so it cannot be used as a value",
+                        "light",
+                    ),
+                    ("cannot find function `m`", "m"),
+                ],
+            ),
+            // What a trait that is not found has is not known.
+            (
+                "object a : Zed { method m() { self.nope(); } }",
+                &[("cannot find trait `Zed`", "Zed")],
+            ),
+            // What a property stands for is checked for each object.
+            (
+                "trait T { property k : object; method m() { self.k.light(); } } \
+                 object a : T { k = b; } object c : T { k = a; }",
+                &[("object `a` has no method `light`", "light")],
+            ),
+            // Nothing more is said where it is called.
+            (
+                "trait T { method m() { self.light(); } method n() { self.m(); } } \
+                 object a : T { words = \"a1\"; on light { self.n(); } }",
+                &[("trait `T` has no method `light`", "light")],
+            ),
+            // Any object may be the one shown, until one has the method.
+            (
+                "trait T { method m() { self.show(1, 90); } method n() { self.remove(); } }",
+                &[],
+            ),
+            // So is whether an object can be shown.
+            (
+                "trait T { method m() { self.show(1, 90); } } object a : T {} \
+                 unmanaged object c : T { view = v; } view v { file = \"v.agv\"; }",
+                &[("`show` can only be called on an unmanaged object", "self")],
+            ),
+        ];
+        for (items, expected) in cases {
+            trait_error(&format!("{GLOW}{items}"), expected);
+        }
+        let errors = |room: &str| {
+            let text = game(&format!("{LAMP}{GLOW}"), room);
+            let errors = explain(&text).into_iter().map(|e| (e.0, e.1.to_string()));
+            errors.collect::<Vec<_>>()
+        };
+        assert_eq!(errors("on enter { b.light(); }"), []);
+        assert_eq!(
+            errors("on enter { Glow::light(); Glow.light(); }"),
+            [
+                (
+                    "`Glow::light` cannot be called here".to_string(),
+                    "Glow::light()".to_string()
+                ),
+                (
+                    "a method can only be called on an object".to_string(),
+                    "Glow".to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn methods_that_cannot_be_declared() {
+        let cases: &[(&str, &[(&str, &str)])] = &[
+            ("object a { method light() {} method on() {} }", &[]),
+            (
+                "object a { method m() {} } object a { method m() {} }",
+                &[("object `a` has more than one method `m`", "m")],
+            ),
+            // For an object, a trait's second one is the trait's error.
+            (
+                "trait T { method m() {} method m() {} } object a : T {}",
+                &[("trait `T` has more than one method `m`", "m")],
+            ),
+            (
+                "object a { method show() {} method words() {} } object ego { method m() {} }",
+                &[
+                    ("`show` is a built-in method", "show"),
+                    ("`words` is a property objects already have", "words"),
+                    ("`ego` cannot have methods yet", "m"),
+                ],
+            ),
+            (
+                "trait T { method m() {} } trait S { method m() {} } object a : T, S {} \
+                 object c : T, S { method m() { T::m(); S::m(); } }",
+                &[(
+                    "traits `T` and `S` of object `a` both have a method `m`",
+                    "a",
+                )],
+            ),
+            // Once, for the trait that has both.
+            (
+                "trait T { method m() {} } trait S { method m() {} } trait U : S, T {} \
+                 object a : U {}",
+                &[(
+                    "traits `S` and `T` of trait `U` both have a method `m`",
+                    "U",
+                )],
+            ),
+            // One replaces the other's.
+            (
+                "trait F { method m() {} } trait T : F { method m() {} } trait S : F {} \
+                 object a : S, T {}",
+                &[],
+            ),
+            (
+                "trait T { property m : integer = 1; } trait S { method m() {} } \
+                 trait U : T, S {} object a : U {} object c : T, S {} \
+                 object d : T { method m() {} } trait V : S { property m : room = r; }",
+                &[
+                    ("trait `U` has both a method and a property called `m`", "U"),
+                    ("trait `V` has both a method and a property called `m`", "m"),
+                    (
+                        "object `c` has both a method and a property called `m`",
+                        "c",
+                    ),
+                    (
+                        "object `d` has both a method and a property called `m`",
+                        "m",
+                    ),
+                ],
+            ),
+        ];
+        for (items, expected) in cases {
+            trait_error(items, expected);
+        }
+    }
+
+    #[test]
+    fn methods_that_call_themselves() {
+        // Each object's own, as the two call different methods.
+        let text = game_with(
+            "trait T { method m() { self.m(); } } \
+             object a : T { method m() { T::m(); } } object b : T {} \
+             object c : T { method m() {} }",
+            "on enter { a.m(); b.m(); c.m(); }",
+        );
+        let errors = explain(&text);
+        let found: Vec<_> = errors.iter().map(|e| (e.0.as_str(), e.1)).collect();
+        assert_eq!(
+            found,
+            [
+                ("method `m` of object `a` calls itself", "self.m()"),
+                ("method `T::m` of object `b` calls itself", "self.m()"),
+            ]
+        );
+        assert_eq!(
+            errors[0].2[..2],
+            [
+                "it calls `T::m` of object `a` here",
+                "this is for object `a`, which has trait `T`"
+            ]
+        );
+        for (items, expected) in [
+            (
+                "object a { method m() { if true { b.m(); } } } object b { method m() { a.m(); } }",
+                vec![("method `m` of object `a` calls itself", "a.m()")],
+            ),
+            // A handler is not a method.
+            (
+                "object a { words = \"a1\"; method m() {} on light { self.m(); self.m(); } }",
+                vec![],
+            ),
+            // One that nothing can call is not followed.
+            (
+                "trait T { method m() { self.n(); } method n() { self.m(); } } \
+                 object a : T { method m() {} }",
+                vec![],
+            ),
+        ] {
+            trait_error(items, &expected);
+        }
+        // Long circles, and many calls, are errors too.
+        let chain = |count: usize, call: &str, last: &str| {
+            let each = |n: usize| {
+                let calls = call.replace('N', &(n + 1).to_string());
+                format!("object o{n} {{ method m() {{ {calls} }} }} ")
+            };
+            let all: String = (0..count).map(each).collect();
+            let items = format!("{all}object o{count} {{ method m() {{ {last} }} }}");
+            let text = game_with(&items, "on enter { o0.m(); }");
+            let errors = explain(&text).into_iter();
+            errors.map(|e| (e.0, e.2.len())).collect::<Vec<_>>()
+        };
+        let error = |message: &str, notes| vec![(message.to_string(), notes)];
+        assert_eq!(chain(60, "oN.m();", ""), []);
+        assert_eq!(
+            chain(80, "oN.m();", ""),
+            error("methods call each other too deeply", 9)
+        );
+        assert_eq!(
+            chain(40, "oN.m(); oN.m();", ""),
+            error("too many method calls in one handler", 9)
+        );
+        assert_eq!(
+            chain(2000, "oN.m();", "o0.m();"),
+            error("method `m` of object `o0` calls itself", 10)
+        );
+    }
+
+    #[test]
+    fn methods_do_what_their_callers_can() {
+        let items = "object a { method m() { print(\"a\"); } method n() { self.m(); } \
+                     method go() { ego.move_to(r); } \
+                     method hold() { with ego.suspend_control {} } } view v { file = \"v.agv\"; } ";
+        let errors = |room: &str| {
+            let text = format!(
+                "{items} object ego {{ location = r; view = v; x = 1; y = 90; }} room r {{ {room} }}"
+            );
+            let errors = explain(&text);
+            let count = |notes: &[String]| {
+                let called = notes.iter().filter(|n| *n == "the method is called here");
+                called.count()
+            };
+            let errors = errors.into_iter().map(|e| (e.0, count(&e.2)));
+            errors.collect::<Vec<_>>()
+        };
+        for (room, expected) in [
+            ("on key(F6) { a.m(); a.n(); a.go(); a.hold(); }", None),
+            (
+                "on draw { a.m(); }",
+                Some(("`print` cannot be used in `on draw`", 1)),
+            ),
+            (
+                "on draw { a.n(); }",
+                Some(("`print` cannot be used in `on draw`", 2)),
+            ),
+            (
+                "on enter { a.go(); }",
+                Some(("`ego.move_to` cannot be used in `on enter`", 1)),
+            ),
+            (
+                "on key(F6) { with ego.suspend_control { a.hold(); } }",
+                Some((
+                    "`with ego.suspend_control` cannot be used inside another",
+                    1,
+                )),
+            ),
+        ] {
+            let expected = expected.map(|(message, calls)| (message.to_string(), calls));
+            assert_eq!(errors(room), Vec::from_iter(expected), "{room}");
+        }
+    }
+
+    #[test]
+    fn methods_are_checked_once() {
+        // Called or not, by one object or several.
+        let bad = "nope(); $x = 1; default(); $g = true;";
+        let expected = [
+            ("cannot find function `nope`", "nope"),
+            ("cannot find variable `$x`", "$x"),
+            ("`default` cannot be used in a method", "default"),
+            ("expected an integer, found a boolean", "true"),
+        ];
+        for items in [
+            format!("var $g = 1; object a {{ method m() {{ {bad} }} }}"),
+            format!("var $g = 1; trait T {{ method m() {{ {bad} }} }}"),
+            format!(
+                "var $g = 1; trait T {{ method m() {{ {bad} }} on light {{ self.m(); }} }} \
+                 object a : T {{ words = \"a1\"; }} \
+                 object b : T {{ words = \"b1\"; method n() {{ self.m(); a.m(); }} }}"
+            ),
+        ] {
+            trait_error(&items, &expected);
+        }
+        // Not the variables of what calls it.
+        let text = game_with(
+            "object a { var $own = 1; method m() { $own = $x + $y; } }",
+            "var $x = 1; on enter { let $y = 2; a.m(); a.m(); }",
+        );
+        let errors: Vec<_> = explain(&text).into_iter().map(|e| e.0).collect();
+        assert_eq!(
+            errors,
+            ["cannot find variable `$x`", "cannot find variable `$y`"]
+        );
+    }
+
     #[test]
     fn traits_that_disagree_whatever_a_property_is() {
         // `B` and `C` disagree for every object, wherever `A`, which may agree
@@ -6776,7 +7142,9 @@ mod tests {
                         expr(x, out);
                         expr(y, out);
                     }
-                    Stmt::Block { body } | Stmt::SuspendControl { body, .. } => stmts(body, out),
+                    Stmt::Block { body }
+                    | Stmt::Call { body, .. }
+                    | Stmt::SuspendControl { body, .. } => stmts(body, out),
                     Stmt::If {
                         branches,
                         otherwise,

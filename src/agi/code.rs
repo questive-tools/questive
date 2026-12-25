@@ -50,7 +50,7 @@
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{self, Diagnostic};
 use crate::fold::Folded;
 use crate::game::{
     BinaryOp, Binding, Branch, Direction, EgoQuery, Expr, Game, Local, Location, Segment, Stmt,
@@ -243,7 +243,7 @@ impl EgoUses {
                     self.suspends = true;
                     self.stmts(body);
                 }
-                Stmt::Block { body } => self.stmts(body),
+                Stmt::Block { body } | Stmt::Call { body, .. } => self.stmts(body),
                 Stmt::If {
                     branches,
                     otherwise,
@@ -486,7 +486,9 @@ pub fn ego_moves(stmts: &[Stmt], found: &mut impl FnMut(usize, bool)) {
                 }
                 ego_moves(otherwise, found);
             }
-            Stmt::Block { body } | Stmt::SuspendControl { body, .. } => ego_moves(body, found),
+            Stmt::Block { body } | Stmt::Call { body, .. } | Stmt::SuspendControl { body, .. } => {
+                ego_moves(body, found)
+            }
             Stmt::Print { .. }
             | Stmt::Quit { .. }
             | Stmt::Picture { .. }
@@ -895,7 +897,9 @@ fn defaults(stmts: &[Stmt]) -> usize {
                     .sum::<usize>()
                     + defaults(otherwise)
             }
-            Stmt::Block { body } | Stmt::SuspendControl { body, .. } => defaults(body),
+            Stmt::Block { body } | Stmt::Call { body, .. } | Stmt::SuspendControl { body, .. } => {
+                defaults(body)
+            }
             _ => 0,
         })
         .sum()
@@ -912,7 +916,9 @@ pub fn first_default(stmts: &[Stmt]) -> Option<Span> {
             .iter()
             .find_map(|branch| first_default(&branch.body))
             .or_else(|| first_default(otherwise)),
-        Stmt::Block { body } | Stmt::SuspendControl { body, .. } => first_default(body),
+        Stmt::Block { body } | Stmt::Call { body, .. } | Stmt::SuspendControl { body, .. } => {
+            first_default(body)
+        }
         _ => None,
     })
 }
@@ -999,6 +1005,9 @@ pub struct Code<'a> {
     /// touch` handler, or one of a room or an area for a command, which cannot
     /// change the picture.
     keying: bool,
+    /// The calls of the methods whose code is being generated, outermost
+    /// first.
+    calls: Vec<Span>,
     /// Where `ego` is about to be put, for its position before the room has
     /// set it up.
     arrival: Option<Arrival>,
@@ -1059,6 +1068,7 @@ impl<'a> Code<'a> {
             world: None,
             drawing: false,
             keying: false,
+            calls: Vec::new(),
             arrival: None,
             arriving: false,
             suspended: false,
@@ -1794,7 +1804,8 @@ impl<'a> Code<'a> {
                     Some(Owner::Verb(_)) => "a verb's `default`",
                     _ => "an object's handler for a command",
                 };
-                self.diagnostics.push(command_picture(what, *span));
+                let error = command_picture(what, *span);
+                self.diagnostics.push(called(error, &self.calls));
             }
             Stmt::Picture { picture, .. } => {
                 let number = self.pictures[*picture].expect("an assigned picture is used");
@@ -1827,6 +1838,11 @@ impl<'a> Code<'a> {
                 otherwise,
             } => self.statement(|code, out| code.if_chain(branches, otherwise, out), out),
             Stmt::Block { body } => self.stmts(body, out),
+            Stmt::Call { body, span } => {
+                self.calls.push(*span);
+                self.stmts(body, out);
+                self.calls.pop();
+            }
             Stmt::SuspendControl { body, span } => self.suspend_control(body, *span, out),
             Stmt::Declare { local, value } => self.declare(*local, value, out),
             Stmt::Walk {
@@ -2268,9 +2284,9 @@ impl<'a> Code<'a> {
                     }
                     self.check_messages(otherwise);
                 }
-                Stmt::Block { body } | Stmt::SuspendControl { body, .. } => {
-                    self.check_messages(body)
-                }
+                Stmt::Block { body }
+                | Stmt::Call { body, .. }
+                | Stmt::SuspendControl { body, .. } => self.check_messages(body),
                 Stmt::Quit { .. }
                 | Stmt::Assign { .. }
                 | Stmt::Declare { .. }
@@ -2622,6 +2638,15 @@ pub fn draw_placed(placed: &Placed) -> [Instr; 3] {
         Instr::Draw(placed.number),
         Instr::GetPosn(placed.number, placed.x, placed.y),
     ]
+}
+
+/// Says where the methods that `error` is in are called, given the calls,
+/// outermost first.
+pub fn called(error: Diagnostic, calls: &[Span]) -> Diagnostic {
+    calls
+        .iter()
+        .rev()
+        .fold(error, |error, &call| diagnostic::called(error, call))
 }
 
 /// An error for a picture change at `span` in `what`, which a command runs.

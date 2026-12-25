@@ -56,6 +56,7 @@ pub struct ObjectDecl {
     pub properties: Vec<Property>,
     /// The properties it declares, which only a trait can.
     pub declared: Vec<PropertyDecl>,
+    pub methods: Vec<Method>,
     /// The object's own bindings, in order.
     pub bindings: Vec<Binding>,
     /// The first values it gives its traits' bindings, in order.
@@ -63,6 +64,13 @@ pub struct ObjectDecl {
     /// The `on take` and `on drop` handlers, or any other event, which the
     /// checker reports.
     pub handlers: Vec<Handler>,
+}
+
+/// `method NAME() { STATEMENT ... }` in an object or a trait.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Method {
+    pub name: Ident,
+    pub body: Vec<Stmt>,
 }
 
 /// `property NAME : TYPE [= VALUE];`: a property that each object with the
@@ -231,6 +239,8 @@ pub enum Stmt {
     Call(Call),
     /// `OBJECT.METHOD(ARGUMENT, ...);`
     Method(MethodCall),
+    /// `TRAIT::METHOD();`
+    Supplied(SuppliedCall),
     Assign(Assign),
     /// `PROPERTY = VALUE;`: an assignment to a property of the room, such
     /// as its `picture`.
@@ -324,6 +334,16 @@ pub struct MethodCall {
     pub method: Ident,
     pub args: Vec<Expr>,
     /// From the receiver to the closing parenthesis.
+    pub span: Span,
+}
+
+/// A call to the method that a trait supplies, on the current object.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SuppliedCall {
+    pub supplier: Ident,
+    pub method: Ident,
+    pub args: Vec<Expr>,
+    /// From the trait's name to the closing parenthesis.
     pub span: Span,
 }
 
