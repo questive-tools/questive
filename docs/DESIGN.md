@@ -1260,14 +1260,15 @@ The interpreter facts behind this are in [the research](research/agi-verbs.md).
 - `verb` and `default` are contextual keywords, so they remain available as names.
 - **Verbs have names of their own.** A verb's name is only used after `verb` and `on`, so an object, room, area or resource may have the same name: a game can have a verb `light` and an object `light`. A verb cannot have the name of an event, such as `enter`, `key` or `touch`.
 - **A verb can be reopened,** like other [named declarations](#open-named-declarations). Each fragment's `grammar` adds sentences to it. Other properties conflict when they are given twice, but sentences add up, as handlers do.
-- `take` and `drop` are already declared, with their own `default`. An author can reopen them to add sentences: `verb take { grammar = "pick up <object>"; }`. A `default` there is an error. `inventory` cannot be reopened.
+- `take` and `drop` are already declared, with their own `default`. An author can reopen them to add sentences: `verb take { grammar = "pick up <object>"; }`. A `default` there is an error.
+- **`inventory` stays entirely built in.** It cannot be reopened, and `on inventory` is a source-located error in objects, rooms and areas. So `inventory`, `i` and Tab always do the same thing.
 
 **Sentences.**
 
 - A sentence is words separated by spaces, and starts with a word. `<object>` stands for an object the player names, and `<held>` for one that must be carried. A sentence has at most two of them, and every sentence of a verb has the same ones in the same order, so that its handlers always mean the same thing.
 - Words follow the rules of an object's `words`. The ignored words, `the`, `a` and `an`, cannot be in a sentence, as the player's are dropped before matching. The target may limit a sentence's length: on AGI, 10 words, and what fits on the input line.
 - A sentence must match the whole line. As for the built-in commands, there are no other forms.
-- **A line can mean only one thing.** Two sentences that could match the same line are a source-located error at the second, with a note at the first. This includes the built-in commands' sentences, and a word that stands where the other sentence has `<object>` if it is also an object's word.
+- **A line can mean only one thing.** Two sentences that could match the same line are a source-located error at the second, with a note at the first. This includes the built-in commands' sentences, and a word that stands where the other sentence has `<object>` or `<held>` if it is also an object's word. If it is not, the two cannot match the same line: `look around` and `look <object>` can both be declared, in either order, when no object has the word `around`, and `look around` then always means the first.
 - **A word can be both a verb's and an object's,** so `light light` can light the light. The words of the built-in commands stay reserved, as they are now.
 
 **What can be named.** `<object>` and `<held>` match managed objects with `words`. An object need not be portable or have a `view`, so scenery needs nothing new: a managed object with `words` and a `location`, but no `name`, can be examined, and `take` answers `You can't take that.`
@@ -1281,7 +1282,9 @@ The interpreter facts behind this are in [the research](research/agi-verbs.md).
 | Each `<object>` is in the current room or carried. | `You don't see that here.` |
 | Each `<held>` is carried. | `You aren't carrying that.` |
 
-`take` and `drop` make their own checks, as now, instead of the last two. An incomplete sentence, such as `unlock` or `unlock chest`, is answered `I don't understand.`; asking "Unlock what?" is future work, and an author can declare another verb for the shorter sentence.
+The first two checks are about the line only. **The others are made just before the command runs,** after everything that comes before it in the same moment, such as a shortcut's handlers or an `on touch`. They see what those handlers did: if one removes the chest, `examine chest` is answered `You don't see that here.`, and if one takes the key from the player, `unlock chest with key` is answered `You aren't carrying that.`
+
+`take` and `drop` make their own checks, as now and at the same time, instead of the last two. An incomplete sentence, such as `unlock` or `unlock chest`, is answered `I don't understand.`; asking "Unlock what?" is future work, and an author can declare another verb for the shorter sentence.
 
 **Handlers.**
 
@@ -1300,11 +1303,17 @@ The interpreter facts behind this are in [the research](research/agi-verbs.md).
 
 So a room's `on examine` is for objects that say nothing of their own, and cannot stop an object that does. A way for a room to act before its objects, for example to stop anything being taken while a guard watches, is future work.
 
-- **Fragments.** If what responds has a handler in several fragments, they all run in effective declaration order, as for [`on take`](#overriding-take-and-drop). A second in one fragment is an error.
+- **Fragments.** If what responds has a handler in several fragments, they all run in effective declaration order, as for [`on take`](#overriding-take-and-drop). Handlers are the same if they have the same verb and the same second object, or both have none, and a second one in a fragment is a source-located error, with a note at the first. So one fragment may have `on unlock(brass_key)`, `on unlock(iron_key)` and `on unlock`, and the list above says which responds.
 - **`default();`** runs the verb's `default` block, not the next handler in the list, at most once per command. It is an error in the `default` block itself.
 - **`take` and `drop`** follow the same list, so rooms and areas can now have `on take` and `on drop`. The checks still come first, and objects' handlers work as before.
 - **What a handler may do** is what `on take` may: every statement except assigning `picture`, and `ego.move_to` ends the command. A `default` block may do the same. It is at the top level, so it sees the global bindings declared before it, as an object's handlers do. Room and area handlers see their own bindings too.
 - **When commands run** is unchanged: once, in a room that is fully entered, after its shortcuts (see [Built-in commands](#built-in-commands)).
+
+**Testing.** Besides each rule above, the tests cover:
+
+- a sentence with a word where another has `<object>` or `<held>`, declared in both orders, with an object's word there, the other sentence's word, and a known word that is neither;
+- a handler earlier in the same moment that moves or removes the object, or gives or takes away the second one, before the command's checks;
+- handlers for several second objects, and one for any, in one fragment and in several.
 
 **Existing games.** A game that declares no verb, and has no `on take` or `on drop` in a room or area, compiles to the same files as before. A game with a verb has an input line, even without objects that have `words`.
 
