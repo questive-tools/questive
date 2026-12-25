@@ -2308,7 +2308,7 @@ impl Vocabulary {
         }
         // Each word of the verbs' sentences, and where it is first given.
         let mut in_sentences: BTreeMap<&str, Span> = BTreeMap::new();
-        for sentence in game.verbs.iter().flat_map(|verb| &verb.sentences) {
+        for (_, sentence) in game.sentences() {
             for part in &sentence.parts {
                 if let Part::Word(word) = part {
                     in_sentences.entry(word).or_insert(sentence.span);
@@ -8236,6 +8236,58 @@ mod tests {
     }
 
     #[test]
+    fn sentences_added_to_take_and_drop_are_those_commands() {
+        const WORLD: &str = "object ego { location = r; view = v; x = 70; y = 100; }\n\
+            view v { file = \"v.agv\"; }\n\
+            verb take { grammar = \"pick up <object>\", \"get hold of <object>\"; }\n\
+            object cup { name = \"cup\"; words = \"cup\"; location = r; view = v; x = 9; y = 99; }\n\
+            object rock { words = \"rock\"; location = r; }\n\
+            object eel { name = \"eel\"; words = \"eel\"; location = r;\n\
+                on take { print(\"Slippery.\"); default(); } }\n\
+            verb drop { grammar = \"put <held> down\"; }\n\
+            verb take { grammar = \"pick <object> up\"; }\n";
+        // With no verb of the author's own, nor a handler in a room.
+        let mut game = playing(&[WORLD, "room r {}"].concat());
+        says(
+            &mut game,
+            &[
+                ("put cup down", NOT_CARRIED),
+                ("pick up the cup", &["Taken."]),
+                ("pick up cup", &["You already have that."]),
+                ("put the cup down", &["Dropped."]),
+                ("get hold of cup", &["Taken."]),
+                ("drop cup", &["Dropped."]),
+                ("take cup", &["Taken."]),
+                ("pick rock up", &["You can't take that."]),
+                ("pick eel up", &["Slippery.", "Taken."]),
+                ("pick up", MISUNDERSTOOD),
+                ("put cup", MISUNDERSTOOD),
+                ("hold cup", MISUNDERSTOOD),
+                ("get cup", &["You already have that."]),
+            ],
+        );
+        // A room's handlers answer them too, and other verbs can share words.
+        let mut game = playing(
+            &[
+                WORLD,
+                "verb put { grammar = \"put <held> on <object>\"; default { print(\"No.\"); } }\n\
+                 room r { on take { print(\"Mine.\"); default(); } on drop { print(\"Bye.\"); } }",
+            ]
+            .concat(),
+        );
+        says(
+            &mut game,
+            &[
+                ("pick cup up", &["Mine.", "Taken."]),
+                ("get hold of eel", &["Slippery.", "Taken."]),
+                ("put cup on rock", &["No."]),
+                ("put cup down", &["Bye."]),
+                ("drop eel", &["Bye."]),
+            ],
+        );
+    }
+
+    #[test]
     fn a_verb_cannot_change_the_picture() {
         let errors = compile(
             "object ego { location = r; } room r {} picture p { file = \"p.agp\"; }\n\
@@ -9289,6 +9341,7 @@ mod tests {
             objects: Vec::new(),
             managed: Vec::new(),
             verbs: Vec::new(),
+            added: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         assert_eq!(logics.len(), 2);
@@ -9349,6 +9402,7 @@ mod tests {
             objects: Vec::new(),
             managed: Vec::new(),
             verbs: Vec::new(),
+            added: Vec::new(),
         };
         assert_eq!(lowered(&game).unwrap().views, [DOT]);
     }
@@ -9371,6 +9425,7 @@ mod tests {
             objects: Vec::new(),
             managed: Vec::new(),
             verbs: Vec::new(),
+            added: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         let (main, _) = decode(&logics[0]);
@@ -9451,6 +9506,7 @@ mod tests {
             objects: Vec::new(),
             managed: Vec::new(),
             verbs: Vec::new(),
+            added: Vec::new(),
         };
         errors_and_labels(&game)
     }
@@ -9532,6 +9588,7 @@ mod tests {
             objects: Vec::new(),
             managed: Vec::new(),
             verbs: Vec::new(),
+            added: Vec::new(),
         };
         // Without a view, only the screen's bounds apply: no horizon.
         assert!(errors_and_labels(&game("0", "0")).is_empty());
@@ -9598,6 +9655,7 @@ mod tests {
             objects: Vec::new(),
             managed: Vec::new(),
             verbs: Vec::new(),
+            added: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -9638,6 +9696,7 @@ mod tests {
             objects: Vec::new(),
             managed: Vec::new(),
             verbs: Vec::new(),
+            added: Vec::new(),
         };
         let resources = lowered(&game).unwrap();
         // Used pictures are numbered from 0 in declaration order, then the
@@ -9694,6 +9753,7 @@ mod tests {
             objects: Vec::new(),
             managed: Vec::new(),
             verbs: Vec::new(),
+            added: Vec::new(),
         };
         let resources = lowered(&game).unwrap();
         assert!(resources.pictures.is_empty());
@@ -9745,6 +9805,7 @@ mod tests {
             objects: Vec::new(),
             managed: Vec::new(),
             verbs: Vec::new(),
+            added: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         // After the entry block, every cycle: if ego has just walked into
@@ -9785,6 +9846,7 @@ mod tests {
             objects: Vec::new(),
             managed: Vec::new(),
             verbs: Vec::new(),
+            added: Vec::new(),
         };
         let logics = lowered(&game).unwrap().logics;
         assert_eq!(logics.len(), 4);
@@ -9808,6 +9870,7 @@ mod tests {
             objects: Vec::new(),
             managed: Vec::new(),
             verbs: Vec::new(),
+            added: Vec::new(),
         };
         let (code, messages) = decode(&lowered(&game).unwrap().logics[1]);
         assert_eq!(messages, [b"a", b"b"]);
@@ -9837,6 +9900,7 @@ mod tests {
                 objects: Vec::new(),
                 managed: Vec::new(),
                 verbs: Vec::new(),
+                added: Vec::new(),
             };
             let errors = lowered(&game).unwrap_err();
             assert_eq!(errors.len(), 1, "{text}");
@@ -9858,6 +9922,7 @@ mod tests {
             objects: Vec::new(),
             managed: Vec::new(),
             verbs: Vec::new(),
+            added: Vec::new(),
         };
         assert_eq!(lowered(&game).unwrap_err().len(), 2);
     }
@@ -9879,6 +9944,7 @@ mod tests {
             objects: Vec::new(),
             managed: Vec::new(),
             verbs: Vec::new(),
+            added: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -9907,6 +9973,7 @@ mod tests {
                 objects: Vec::new(),
                 managed: Vec::new(),
                 verbs: Vec::new(),
+                added: Vec::new(),
             };
             assert!(lowered(&game).is_err(), "{text:?}");
         }
@@ -9928,6 +9995,7 @@ mod tests {
             objects: Vec::new(),
             managed: Vec::new(),
             verbs: Vec::new(),
+            added: Vec::new(),
         };
         // Without spaces, as the formatter writes the most bytes for those.
         assert!(lowered(&game(&"x".repeat(MAX_MESSAGE_CHARS))).is_ok());
@@ -9983,6 +10051,7 @@ mod tests {
             objects: Vec::new(),
             managed: Vec::new(),
             verbs: Vec::new(),
+            added: Vec::new(),
         };
         assert!(lowered(&game).is_ok());
     }
@@ -10047,6 +10116,7 @@ mod tests {
             objects: Vec::new(),
             managed: Vec::new(),
             verbs: Vec::new(),
+            added: Vec::new(),
         };
         let errors = lowered(&game).unwrap_err();
         assert_eq!(errors.len(), 1);
@@ -10072,6 +10142,7 @@ mod tests {
             objects: Vec::new(),
             managed: Vec::new(),
             verbs: Vec::new(),
+            added: Vec::new(),
         };
         assert_eq!(
             lowered(&game).unwrap_err()[0].message,
