@@ -72,6 +72,8 @@ The examples' pictures and frames are original works made for Questive and are M
 
 The squall example's pictures are the lighthouse keeper's and tutorial chapter 4's, where they are.
 
+The crab example has no art of its own: it uses the squall's sailor, the lighthouse keeper's beach picture and tutorial chapter 5's crab view, where they are.
+
 The gull's feather example has no art of its own: it uses the lighthouse keeper's frames and beach picture, and tutorial chapter 4's cove picture, where they are.
 
 The keyboard shortcuts example has none either: it uses the lighthouse keeper's frames and beach picture, tutorial chapter 4's cove picture and chapter 5's crab view, where they are.

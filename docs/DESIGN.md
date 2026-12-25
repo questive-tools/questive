@@ -944,7 +944,7 @@ Saving and restoring keep who is touching and what is left of the 10 cycles.
 
 **Testing.** On interpreter 2.936 and ScummVM, with a small test game: touching from each side, from in front and from behind, at exactly 4 and 5 rows; the last pixel of overlap and the first without, on the left and on the right, for bodies of odd and even widths, while cels are shown that are wider and narrower than the body, by odd and even numbers; pushing away from the middle, with bodies of different widths; a view of another width set on the way; an object slower than, as fast as and faster than the knockback, and one that stands still; `ego` standing inside an object; apart for 9 and for 10 cycles; two objects at once; a touch in the moment in which a reaction, or a leg of a patrol, ends; a touch while `ego` is held; one on arrival, on a first and a second visit, with an object that `on enter` shows overlapping `ego` by one pixel and sends away at once; an object not shown, and one shown on top of `ego`; `ego.move_to` in the handler; handlers in an area and its room; saving, restoring and restarting while touching; and games without `on touch`, which must not change. The compiler's tests also cover the errors, including `ego` without a `view`.
 
-**Implementation.** One ticket for the compiler with its test game, and one for an example. Then the Dino Family demo can let Zza himself knock Graham back, in place of F4.
+**Implementation.** #202 is the compiler and its [test game](research/agi-scripted-motion/README.md#contact-in-questive). The example (#203) is [a crab](examples/the-crab/README.md) that knocks a sailor over. The Dino Family demo can then let Zza himself knock Graham back, in place of F4.
 
 ## Future game-wide initialization
 

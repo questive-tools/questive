@@ -1,0 +1,68 @@
+// The crab: it scuttles to and fro across the beach, and knocks the sailor
+// over if they touch. It uses the squall's sailor, the lighthouse keeper's
+// beach and the tutorial's crab.
+
+object ego {
+    location = beach;
+    view = sailor_view;
+    x = 80;
+    y = 146;
+}
+
+picture beach_picture {
+    file = "../lighthouse-keeper/art/beach.agp";
+}
+
+// Loops 0 to 3 are the sailor walking right, left, down and up. In loop 4
+// he falls facing right, and in loop 5 facing left. He is 7 pixels wide.
+view sailor_view {
+    directory = "../the-squall/art/sailor/";
+    walk_from = 1;
+}
+
+// One loop is enough for an animal that walks sideways. It is 11 pixels
+// wide.
+view crab_view {
+    file = "../../tutorial/05-the-turning-tide/art/crab.agv";
+}
+
+unmanaged object crab {
+    view = crab_view;
+}
+
+room beach {
+    picture = beach_picture;
+
+    on enter {
+        crab.show(10, 158);
+        crab.walk_to(140, 158, 2);
+        print("A crab scuttles across the sand. Mind your toes!");
+    }
+
+    // At each end of its patrol, the crab goes back.
+    on walk_end(crab) {
+        if crab.is_facing(east) {
+            crab.walk_to(10, 158, 2);
+        } else {
+            crab.walk_to(140, 158, 2);
+        }
+    }
+
+    // The sailor falls away from the crab, facing it. x() is the left edge
+    // of each, so half its width more is its middle.
+    on touch(crab) {
+        if ego.has_control() {
+            let $sailor_middle = ego.x() + 3;
+            let $crab_middle = crab.x() + 5;
+            with ego.suspend_control {
+                if $crab_middle < $sailor_middle {
+                    ego.play(5, 2);
+                    ego.walk(east, 8, 2);
+                } else {
+                    ego.play(4, 2);
+                    ego.walk(west, 8, 2);
+                }
+            }
+        }
+    }
+}
