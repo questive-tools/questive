@@ -1,0 +1,161 @@
+// The keeper's chest in the mouth of the cave, the key that opens it, and the
+// logbook inside. This file also says what you see when you look at things.
+
+// Whether the chest has been unlocked. The handlers of objects can only use
+// global bindings, so this is not in the island.
+var $chest_open = false;
+
+// Scenery: these have words, so you can name them, but no name, so you
+// cannot take them. The beach's picture shows them already, so they need no
+// view.
+object lighthouse {
+    words = "lighthouse", "tower";
+    location = beach;
+
+    on examine {
+        print("Its red and white paint is peeling, and its lamp is dark. Nobody has kept it for years.");
+    }
+}
+
+object boat {
+    words = "boat", "rowboat";
+    location = beach;
+
+    // The key is nowhere until you find it.
+    on examine {
+        if key.is_nowhere() {
+            key.move_to(beach);
+            print("You look under the seat of the old rowing boat, and an iron key drops out onto the sand.");
+        } else {
+            print("It is an old rowing boat, and it has not been to sea for years.");
+        }
+    }
+}
+
+// It has no location, so it starts nowhere. Its x and y are where it is
+// drawn when the boat's handler moves it to the beach.
+object key {
+    name = "an iron key";
+    words = "key";
+    view = key_view;
+    x = 64;
+    y = 154;
+
+    on examine {
+        print("It is heavy and rusty. A small anchor is stamped on it.");
+    }
+}
+
+// The chest you can name. The two objects after it draw it.
+object chest {
+    words = "chest", "box";
+    location = cave_mouth;
+
+    on examine {
+        if $chest_open {
+            print("Its lid is up. A small anchor is carved inside it.");
+        } else {
+            print("It is an old sea chest, bound with iron. A small anchor is stamped on its brass lock.");
+        }
+    }
+
+    // Only for the key. With anything else, the verb's default runs.
+    on unlock(key) {
+        if $chest_open {
+            print("It is open already.");
+        } else {
+            $chest_open = true;
+            shut_chest.remove();
+            open_chest.move_to(cave_mouth);
+            logbook.move_to(cave_mouth);
+            print("The key grates in the lock, and the lid creaks open. A book slides out onto the floor of the cave.");
+        }
+    }
+}
+
+// The chest as it is drawn, shut and then open. They have no words, so the
+// player cannot name them.
+object shut_chest {
+    location = cave_mouth;
+    view = shut_chest_view;
+    x = 46;
+    y = 136;
+}
+
+object open_chest {
+    view = open_chest_view;
+    x = 46;
+    y = 136;
+}
+
+object logbook {
+    name = "an old logbook";
+    words = "logbook", "book";
+    view = logbook_view;
+    x = 64;
+    y = 142;
+
+    // The verb's default, and then more.
+    on examine {
+        default();
+        print("Its pages are full of neat writing, though. You could read it.");
+    }
+
+    on read {
+        print("The last page says: No oil left for the lamp, and no sign of the supply boat. I have locked this book away for whoever keeps the light next.");
+        print("For whoever keeps the light next. You look up towards the headland.");
+    }
+}
+
+// The shell was declared in world/things.qv. This adds to it.
+object shell {
+    on examine {
+        print("You hold it to your ear, and hear the sea. Or perhaps it is only the shell.");
+    }
+}
+
+// What you see when you look around. A room's handler runs instead of its
+// area's, and an area's instead of the verb's default.
+area island {
+    room beach {
+        on look {
+            print("The sand curves round to the headland, where the old lighthouse stands. A rowing boat lies on the beach, with an oar beside it.");
+        }
+    }
+
+    // A room's handlers can use the bindings of the room and its areas.
+    room cove {
+        on look {
+            if $pool_covered {
+                print("Cliffs shelter the cove. The sea has covered the rock pool, and a cave opens in the rock to the east.");
+            } else {
+                print("Cliffs shelter the cove. There is a rock pool in the sand, and a cave opens in the rock to the east.");
+            }
+        }
+    }
+
+    area caves {
+        // For every room in the caves without an on look of its own.
+        on look {
+            print("You are under the headland, with rock on every side. Somewhere, water is dripping.");
+        }
+
+        room cave_mouth {
+            on look {
+                if $chest_open {
+                    print("An old sea chest stands open where the daylight reaches into the cave.");
+                } else {
+                    print("An old sea chest stands where the daylight reaches into the cave.");
+                }
+            }
+        }
+
+        // A room can respond to take and drop as well.
+        room underground_pool {
+            on drop {
+                default();
+                print("The sound echoes round the cavern.");
+            }
+        }
+    }
+}

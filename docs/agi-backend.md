@@ -1378,6 +1378,13 @@ Chapter 9 (`docs/tutorial/09-a-light-to-carry`), the first tutorial game with th
 
 Its logics take 636 bytes for logic 0, and 928 to 1,295 for each room's.
 
+Chapter 10 (`docs/tutorial/10-the-keepers-logbook`), the first tutorial game with verbs of its own, as added for #215, was run on 2.936 under DOSBox-X and on ScummVM. One script drove both, and their screenshots showed the same messages, pictures and objects:
+
+- `look` was answered by the beach, the cove and the mouth of the cave, and in the underground pool by the caves' handler. `examine` was answered by the boat, the lighthouse, the shell, the key, the chest and the logbook.
+- Examining the boat put the key on the sand, once. Unlocking the chest with it, with and without the candle, changed the shut chest to the open one and put the logbook beside it. `unlock chest with candle` got the verb's default.
+- `pick up the key` and `put down book` took and dropped them, and dropping the key at the pool ran the pool's `on drop`.
+- A game saved with the chest open was restored after a restart: the chest was open, and the key, the candle and the logbook were in the inventory.
+
 ### Physical hardware
 
 The tutorial games, compiled from commit `ccbdf8e`, were run on interpreter 2.936 on:

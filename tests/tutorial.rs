@@ -494,6 +494,39 @@ fn chapter_9_views_are_packaged_unchanged() {
     );
 }
 
+/// The error shown in chapter 10's "Mistakes" section is what `qvc` reports:
+/// a sentence that another verb has too.
+#[test]
+fn ambiguous_sentence_mistake_matches_qvc() {
+    mistake_in_file_matches_qvc(
+        "10-the-keepers-logbook",
+        "island.qv",
+        "world/verbs.qv",
+        "grammar = \"read <held>\";",
+        "grammar = \"read <held>\", \"look at <held>\";",
+    );
+}
+
+/// Chapter 10's views are chapter 9's, packaged unchanged, then the key's,
+/// the chest's and the logbook's.
+#[test]
+fn chapter_10_views_are_packaged_unchanged() {
+    views_are_packaged_unchanged(
+        "10-the-keepers-logbook",
+        &[
+            "ego.agv",
+            "crab.agv",
+            "gull.agv",
+            "shell.agv",
+            "candle.agv",
+            "key.agv",
+            "shut_chest.agv",
+            "open_chest.agv",
+            "logbook.agv",
+        ],
+    );
+}
+
 /// The tutorial's generated art matches the scripts that generate it.
 #[test]
 fn generated_art_is_up_to_date() {

@@ -1208,7 +1208,7 @@ M8 adds no `look` or `examine`, no author-declared verbs, no indirect objects or
 
 ### Verbs
 
-Accepted for M9 (#209), and implemented for AGI 2 (see [the AGI backend](agi-backend.md#verbs)). [The keeper's chest](examples/the-keepers-chest/README.md) is an example.
+Accepted for M9 (#209), and implemented for AGI 2 (see [the AGI backend](agi-backend.md#verbs)). [Tutorial chapter 10](tutorial/10-the-keepers-logbook/README.md) teaches them, and [the keeper's chest](examples/the-keepers-chest/README.md) is a smaller example.
 
 An author declares a verb with the sentences that mean it and what it does by default. Objects, rooms and areas can respond to it in their own way:
 
