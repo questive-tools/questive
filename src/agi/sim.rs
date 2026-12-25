@@ -823,12 +823,20 @@ impl Machine {
                     *self.item(arg(0)) = 255;
                     2
                 }
+                0x5D => {
+                    *self.item(self.vars[var(0)]) = 255;
+                    2
+                }
                 0x5E => {
                     *self.item(arg(0)) = 0;
                     2
                 }
                 0x5F => {
                     *self.item(arg(0)) = self.vars[var(1)];
+                    3
+                }
+                0x60 => {
+                    *self.item(self.vars[var(0)]) = self.vars[var(1)];
                     3
                 }
                 0x61 => {

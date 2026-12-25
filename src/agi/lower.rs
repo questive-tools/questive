@@ -36,7 +36,8 @@
 //!     restart.game();            // asks first; runs logic 0 again
 //! }
 //! ...                            // find what was typed, if the game
-//!                                // declares verbs (see `verbs.rs`)
+//!                                // declares verbs or rooms respond to
+//!                                // commands (see `verbs.rs`)
 //! call.v(v0);                    // run the current room's logic
 //! ...                            // if ego has a view: show it standing
 //!                                // while it is not moving (see below)
@@ -105,7 +106,8 @@
 //! ```
 //!
 //! The standard controls are tested in logic 0 before the room's logic
-//! runs, and the typed commands after, so the keys come between them. A
+//! runs, and the typed commands after, or at its end if the room or an area
+//! responds to them, so the keys come between them. A
 //! restore or restart that goes ahead, and `new.room`, clear the
 //! controllers, so no key pressed with them is handled afterwards.
 //!
@@ -123,8 +125,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::diagnostic::Diagnostic;
 use crate::fold;
 use crate::game::{
-    COMMAND_WORDS, Command, Coordinate, Direction, Expr, Game, IGNORED_WORDS, Key, Location, Part,
-    Position, Segment, Stmt, Text, Type,
+    COMMAND_WORDS, Command, Coordinate, Direction, Expr, Game, Handled, IGNORED_WORDS, Key,
+    Location, Part, Position, Segment, Stmt, Text, Type,
 };
 use crate::source::Span;
 
@@ -825,6 +827,17 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         }));
     }
     let (areas, rooms) = (&game.areas, &game.rooms);
+    let in_areas = areas.iter().flat_map(|area| &area.on_command);
+    for handler in in_areas.chain(rooms.iter().flat_map(|room| &room.on_command)) {
+        let mut pictures = Vec::new();
+        picture_spans(&handler.body, &mut pictures);
+        let what = "a room's or an area's handler for a command";
+        diagnostics.extend(
+            pictures
+                .into_iter()
+                .map(|span| code::command_picture(what, span)),
+        );
+    }
     let walk_ends = areas
         .iter()
         .flat_map(|area| &area.on_walk_end)
@@ -1251,6 +1264,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         let mut touches = Vec::new();
         let mut contact = Vec::new();
         let mut keys = Vec::new();
+        let mut commands_here = Vec::new();
         let mut commanded_moves = Vec::new();
         let shown = {
             let mut code = Code::new(&storage, Some(index), &mut messages, &mut diagnostics)
@@ -1372,6 +1386,16 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                 if !body.is_empty() {
                     keys.push(Instr::If(Cond::Controller(key_controller(key)), body));
                 }
+            }
+            if let Some(typed) = &storage.typed {
+                RoomCommands {
+                    game,
+                    folded: &folded,
+                    typed,
+                    ego_drawn: ego.is_some(),
+                    animated: &animated,
+                }
+                .run(index, &chain, &mut code, &mut commands_here);
             }
             let mut shown = code.shown().clone();
             shown.extend(&commands_shown);
@@ -1656,6 +1680,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         code.extend(contact);
         code.extend(ends);
         code.extend(keys);
+        code.extend(commands_here);
         code.push(Instr::Return);
         let resource = logic::encode(&code)
             .and_then(|code| logic::resource(&code, &messages.0))
@@ -1825,8 +1850,8 @@ impl<'a> Commands<'a> {
         Instr::If(Cond::IsSet(INPUT_FLAG), block)
     }
 
-    /// The commands of a game that declares verbs, once [`verbs`] has found
-    /// what was typed.
+    /// The commands of a game with verbs, or with handlers for commands in
+    /// rooms, once [`verbs`] has found what was typed.
     fn run(&self, typed: &verbs::Typed, code: &mut Code<'a>) -> Vec<Instr> {
         let when = |number, body| Instr::If(Cond::EqualN(typed.verb, number), body);
         let print = |message| vec![Instr::Print(message)];
@@ -1864,8 +1889,7 @@ impl<'a> Commands<'a> {
             let places: Vec<_> = verb.sentences[0].places().collect();
             let checked = typed.check_objects(
                 &places,
-                self.messages.not_here,
-                self.messages.not_carrying,
+                Some((self.messages.not_here, self.messages.not_carrying)),
                 respond,
             );
             commands.push(when(verbs::number(index), checked));
@@ -1907,6 +1931,105 @@ impl<'a> Commands<'a> {
         objects
             .filter(|(_, object)| !object.words.is_empty())
             .map(|(index, _)| index)
+    }
+}
+
+/// What a room and the areas it is in do for the commands whose first object
+/// says nothing of its own, in the room's logic, which has their bindings.
+struct RoomCommands<'a> {
+    game: &'a Game,
+    folded: &'a fold::Folded,
+    typed: &'a verbs::Typed,
+    ego_drawn: bool,
+    animated: &'a code::Animated,
+}
+
+impl<'a> RoomCommands<'a> {
+    /// The commands room `room` responds to, in areas `chain`, outermost
+    /// first: the room's handler, or else the innermost area's. Each forgets
+    /// the command, so that logic 0 does nothing more for it.
+    fn run(&self, room: usize, chain: &[usize], code: &mut Code<'a>, out: &mut Vec<Instr>) {
+        let of_area = |&area: &usize| (Some(area), &self.folded.areas[area].on_command);
+        let owners = std::iter::once((None, &self.folded.rooms[room].on_command))
+            .chain(chain.iter().rev().map(of_area));
+        let mut handled = Vec::new();
+        for (owner, handlers) in owners {
+            for handler in handlers {
+                if handled.contains(&handler.command) {
+                    continue;
+                }
+                handled.push(handler.command);
+                let names_objects = !verbs::command_places(self.game, handler.command).is_empty();
+                if names_objects && self.silent(handler.command).next().is_none() {
+                    continue;
+                }
+                let action = match handler.command {
+                    Handled::Verb(verb) => {
+                        code::Action::Verb(verb, &self.folded.verbs[verb].default)
+                    }
+                    // Its message is only needed if it is used.
+                    Handled::BuiltIn(command) => {
+                        code::Action::BuiltIn(match code::first_default(&handler.body) {
+                            Some(span) => self.built_in(command, span, code),
+                            None => Vec::new(),
+                        })
+                    }
+                };
+                let mut body = vec![Instr::AssignN(self.typed.verb, 0)];
+                code.command_handler(owner, &handler.body, action, &mut body);
+                out.push(self.typed.in_room(self.game, handler.command, body));
+            }
+        }
+    }
+
+    /// The objects the player can name that leave `command` to the room, at
+    /// least with some second object.
+    fn silent(&self, command: Handled) -> impl Iterator<Item = usize> {
+        let objects = self.game.managed.iter().enumerate();
+        objects
+            .filter(|(_, object)| !object.words.is_empty())
+            .map(|(index, _)| index)
+            .filter(move |&index| {
+                matches!(
+                    verbs::own(self.game, command, index),
+                    verbs::Own::Seconds(_)
+                )
+            })
+    }
+
+    /// What `take` or `drop` does by default to the object the player named,
+    /// for a `default()` at `span`, as [`Commands::take`] and
+    /// [`Commands::drop`] do to one that is known.
+    fn built_in(&self, command: Command, span: Span, code: &mut Code<'a>) -> Vec<Instr> {
+        let named = self.typed.objects[0];
+        let placed = self.silent(Handled::BuiltIn(command)).filter_map(|index| {
+            let placed = self.animated.placed[index].as_ref()?;
+            Some((Cond::EqualN(named, code::item(index)), placed))
+        });
+        let mut action = Vec::new();
+        if command == Command::Take {
+            action.push(Instr::GetV(named));
+            action.extend(
+                placed.map(|(this, placed)| Instr::If(this, vec![Instr::Erase(placed.number)])),
+            );
+            action.push(Instr::Print(code.response(TAKEN, span)));
+        } else {
+            action.push(Instr::PutV(named, ROOM_VAR));
+            if self.ego_drawn {
+                action.extend(placed.map(|(this, placed)| {
+                    // The handler may have moved the object into the room, and
+                    // drawn it, before `default()`.
+                    let mut draw = vec![
+                        Instr::Erase(placed.number),
+                        Instr::GetPosn(EGO, placed.x, placed.y),
+                    ];
+                    draw.extend(code::draw_placed(placed));
+                    Instr::If(this, draw)
+                }));
+            }
+            action.push(Instr::Print(code.response(DROPPED, span)));
+        }
+        action
     }
 }
 
@@ -2174,7 +2297,7 @@ pub(super) struct Vocabulary {
 impl Vocabulary {
     /// The vocabulary, checking each word against the target's
     /// limits. A game in which no object has a `name` or `words`, and that
-    /// declares no verb, has nothing to
+    /// has no verb and no handler for a command in a room, has nothing to
     /// command, and keeps the empty vocabulary of games before M8. Otherwise
     /// the vocabulary always has `a` and `i`, which the parser otherwise
     /// ignores: `a` is ignored and `i` shows the inventory.
@@ -2182,7 +2305,7 @@ impl Vocabulary {
     /// An object's words share a group, and so do a built-in command's, except
     /// those that are in verbs' sentences too, which each have their own.
     fn new(game: &Game, diagnostics: &mut Vec<Diagnostic>) -> Self {
-        let commands = !game.verbs.is_empty()
+        let commands = verbs::finds_first(game)
             || game
                 .managed
                 .iter()
@@ -3201,6 +3324,7 @@ mod tests {
             on_play_end: Vec::new(),
             on_object_walk_end: Vec::new(),
             on_touch: Vec::new(),
+            on_command: Vec::new(),
             locals: Vec::new(),
         }
     }
@@ -7929,29 +8053,193 @@ mod tests {
 
     #[test]
     fn a_default_does_not_end_a_hold_its_handler_goes_on_with() {
-        let mut game = playing(
-            "object ego { location = r; view = v; x = 70; y = 100; }\n\
-             view v { file = \"v.agv\"; } room r {}\n\
-             object rock { words = \"rock\"; location = r;\n\
+        for place in ["object rock {", "area world { room r {", "area world {"] {
+            let mut game = playing(
+                &"object ego { location = r; view = v; x = 70; y = 100; }\n\
+             view v { file = \"v.agv\"; } area world { room r {} }\n\
+             object rock { words = \"rock\"; location = r; }\n\
+                 PLACE\n\
                  on poke { default(); if !ego.has_control() { print(\"Held.\"); }\n\
                      ego.walk(west, 20, 1); }\n\
                  on push { with ego.suspend_control { ego.walk(east, 20, 1); } }\n\
-                 on kick { default(); } }\n\
+                 on kick { default(); } END\n\
              verb push { grammar = \"push <object>\"; default {} }\n\
              verb poke { grammar = \"poke <object>\"; default { ego.stop(); } }\n\
-             verb kick { grammar = \"kick <object>\"; default { ego.stop(); } }",
-        );
-        for (line, control, printed) in [
-            ("push rock", false, vec![]),
-            // Stops the walk and starts another, still within the hold.
-            ("poke rock", false, vec!["Held."]),
-            // Stops that one, so nothing is left to wait for.
-            ("kick rock", true, vec![]),
-        ] {
-            assert!(!game.type_line(line));
-            assert_eq!(game.printed(), printed, "{line}");
-            assert_eq!(game.control, control, "{line}");
+             verb kick { grammar = \"kick <object>\"; default { ego.stop(); } }"
+                    .replace("PLACE", place)
+                    .replace("END", &"}".repeat(place.matches('{').count())),
+            );
+            for (line, control, printed) in [
+                ("push rock", false, vec![]),
+                // Stops the walk and starts another, still within the hold.
+                ("poke rock", false, vec!["Held."]),
+                // Stops that one, so nothing is left to wait for.
+                ("kick rock", true, vec![]),
+            ] {
+                assert!(!game.type_line(line));
+                assert_eq!(game.printed(), printed, "{place}: {line}");
+                assert_eq!(game.control, control, "{place}: {line}");
+            }
         }
+    }
+
+    /// Nested areas and rooms that respond to commands, with objects that
+    /// have their own handlers and objects that have none.
+    const PLACES: &str = "object ego { location = hall; view = v; x = 70; y = 100; }\n\
+        view v { file = \"v.agv\"; }\n\
+        object chest { words = \"chest\"; location = hall; on open(key) { print(\"Click.\"); } }\n\
+        object key { name = \"key\"; words = \"key\"; location = ego;\n\
+            on examine { print(\"Brass.\"); } }\n\
+        object coin { name = \"coin\"; words = \"coin\"; location = hall; view = v; x = 9; y = 99; }\n\
+        object jar { words = \"jar\"; location = vault; }\n\
+        object ring { name = \"ring\"; words = \"ring\"; location = hall;\n\
+            on take { print(\"Stuck.\"); } on drop { print(\"Still stuck.\"); } }\n\
+        verb look { grammar = \"look\"; default { print(\"Nothing.\"); } }\n\
+        verb examine { grammar = \"examine <object>\"; default { print(\"Plain.\"); } }\n\
+        verb open { grammar = \"open <object> with <held>\";\n\
+            default { var $d = 3; print(\"Shut $d.\"); } }\n\
+        verb leave { grammar = \"leave\"; default { print(\"How?\"); } }\n\
+        area house { var $seen = 0;\n\
+            on look { $seen += 1; print(\"House $seen.\"); }\n\
+            on examine { print(\"House.\"); }\n\
+            on take { print(\"House take.\"); default(); }\n\
+            area cellar {\n\
+                on examine { print(\"Cellar.\"); }\n\
+                room vault { on look { print(\"Vault.\"); } on enter { print(\"In vault.\"); } } }\n\
+            room hall { let $h = 40; var $n = 0;\n\
+                on key(F1) { coin.remove(); } on key(F2) { coin.move_to(hall); }\n\
+                on key(F3) { key.move_to(garden); } on key(F4) { key.move_to(ego); }\n\
+                on examine { $n += 1; print(\"Hall $n.\"); default(); }\n\
+                on open { var $x = $h + 2; default(); print(\"Hall open $x.\"); default(); }\n\
+                on drop { print(\"Clink.\"); default(); default(); }\n\
+                on leave { ego.move_to(vault); print(\"No.\"); } }\n\
+            room hall { on examine { print(\"Again.\"); default(); } } }\n\
+        room garden { }";
+
+    #[test]
+    fn rooms_and_areas_respond_for_objects_that_say_nothing() {
+        let mut game = playing(PLACES);
+        says(
+            &mut game,
+            &[
+                // The object, then the room, then the innermost area.
+                ("examine key", &["Brass."]),
+                ("examine coin", &["Hall 1.", "Plain.", "Again."]),
+                ("examine chest", &["Hall 2.", "Plain.", "Again."]),
+                ("look", &["House 1."]),
+                ("look", &["House 2."]),
+                // Only for the second object the chest has a handler for.
+                ("open chest with key", &["Click."]),
+                ("open coin with key", &["Shut 3.", "Hall open 42."]),
+                ("open coin with coin", NOT_CARRIED),
+                // The built-in checks, and objects' own handlers, come first.
+                ("take chest", &["You can't take that."]),
+                ("take key", &["You already have that."]),
+                ("take ring", &["Stuck."]),
+                ("drop coin", NOT_CARRIED),
+                ("take coin", &["House take.", "Taken."]),
+                ("take coin", &["You already have that."]),
+                ("open chest with coin", &["Shut 3.", "Hall open 42."]),
+                ("drop coin", &["Clink.", "Dropped."]),
+                ("examine sky", UNKNOWN),
+                ("examine", MISUNDERSTOOD),
+            ],
+        );
+        // A handler earlier in the same moment moves an object.
+        for (key, line, expected) in [
+            (59, "examine coin", ABSENT),
+            (59, "take coin", ABSENT),
+            (60, "examine coin", &["Hall 3.", "Plain.", "Again."][..]),
+            (61, "open coin with key", NOT_CARRIED),
+            (62, "open coin with key", &["Shut 3.", "Hall open 42."]),
+        ] {
+            assert!(!game.press_and_type(key, line), "{line}");
+            assert_eq!(game.printed(), expected, "{line}");
+        }
+        // The move ends the handler, and the command does not run again in
+        // the next room, which has its own.
+        assert!(game.type_line("leave"));
+        game.settle();
+        assert_eq!(game.printed(), ["In vault."]);
+        assert!(!game.cycle());
+        assert!(game.printed().is_empty());
+        says(
+            &mut game,
+            &[
+                ("look", &["Vault."]),
+                ("examine key", &["Brass."]),
+                ("examine jar", &["Cellar."]),
+                ("examine coin", ABSENT),
+                ("leave", &["How?"]),
+                ("drop key", &["Dropped."]),
+                ("take key", &["House take.", "Taken."]),
+                ("open key with key", &["Shut 3."]),
+            ],
+        );
+    }
+
+    /// Dropping and taking in a room that handles them does to the object
+    /// what they do elsewhere.
+    #[test]
+    fn a_rooms_default_takes_and_drops_what_was_named() {
+        let world = |handlers: &str| {
+            playing(&format!(
+                "object ego {{ location = r; view = v; x = 70; y = 100; }}\n\
+                 view v {{ file = \"v.agv\"; }}\n\
+                 object a {{ name = \"a1\"; words = \"red\"; location = r; view = v; x = 9; y = 99; }}\n\
+                 object b {{ name = \"b1\"; words = \"blue\"; location = r; view = v; x = 40; y = 99; }}\n\
+                 room r {{ {handlers} }}"
+            ))
+        };
+        let mut plain = world("");
+        let mut handled = world("on take { default(); } on drop { default(); }");
+        for line in [
+            "take blue",
+            "drop red",
+            "take red",
+            "drop blue",
+            "take blue",
+            "drop red",
+            "drop blue",
+        ] {
+            for game in [&mut plain, &mut handled] {
+                assert!(!game.type_line(line));
+            }
+            assert_eq!(plain.printed(), handled.printed(), "{line}");
+            for object in 1..=2 {
+                assert_eq!(
+                    plain.objects[object].drawn, handled.objects[object].drawn,
+                    "{line}"
+                );
+                assert_eq!(
+                    (plain.objects[object].x, plain.objects[object].y),
+                    (handled.objects[object].x, handled.objects[object].y),
+                    "{line}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_handler_for_a_command_cannot_change_the_picture_in_a_room_or_an_area() {
+        let text = "object ego { location = r; }\n\
+            picture p { file = \"p.agp\"; }\n\
+            object box { words = \"box\"; location = r; on poke { default(); } }\n\
+            object cup { words = \"cup\"; location = r; }\n\
+            verb look { grammar = \"look\"; default {} }\n\
+            verb poke { grammar = \"poke <object>\"; default { picture = p; } }\n\
+            area a { on look { picture = p; } room r { on poke { default(); } }\n\
+                room s { on look { picture = p; } } }";
+        let errors = compile(text, &[("p.agp", vec![0xFF])]).unwrap_err();
+        let found: Vec<_> = errors.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(
+            found,
+            [
+                "a room's or an area's handler for a command cannot change the picture on AGI",
+                "a room's or an area's handler for a command cannot change the picture on AGI",
+                "a verb's `default` cannot change the picture on AGI",
+            ]
+        );
     }
 
     #[test]

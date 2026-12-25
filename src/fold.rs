@@ -15,7 +15,8 @@
 
 use crate::diagnostic::Diagnostic;
 use crate::game::{
-    BinaryOp, Binding, Branch, Expr, Game, Local, Segment, Stmt, Text, Var, VerbHandler,
+    BinaryOp, Binding, Branch, CommandHandler, Expr, Game, Local, Segment, Stmt, Text, Var,
+    VerbHandler,
 };
 use crate::source::Span;
 
@@ -79,6 +80,8 @@ pub struct FoldedArea {
     pub on_object_walk_end: Vec<(usize, Vec<Stmt>)>,
     /// Its `on touch` handlers, in the same order.
     pub on_touch: Vec<(usize, Vec<Stmt>)>,
+    /// Its handlers for commands, in the same order.
+    pub on_command: Vec<CommandHandler>,
     /// The area's local bindings, unchanged.
     pub locals: Vec<Local>,
 }
@@ -98,6 +101,8 @@ pub struct FoldedRoom {
     pub on_object_walk_end: Vec<(usize, Vec<Stmt>)>,
     /// Its `on touch` handlers, in the same order.
     pub on_touch: Vec<(usize, Vec<Stmt>)>,
+    /// Its handlers for commands, in the same order.
+    pub on_command: Vec<CommandHandler>,
     /// The room's local bindings, unchanged.
     pub locals: Vec<Local>,
 }
@@ -111,6 +116,7 @@ impl FoldedArea {
             .chain(&self.on_play_end)
             .chain(self.on_object_walk_end.iter().map(|(_, body)| body))
             .chain(self.on_touch.iter().map(|(_, body)| body))
+            .chain(self.on_command.iter().map(|handler| &handler.body))
             .map(Vec::as_slice)
     }
 }
@@ -124,6 +130,7 @@ impl FoldedRoom {
             .chain(&self.on_play_end)
             .chain(self.on_object_walk_end.iter().map(|(_, body)| body))
             .chain(self.on_touch.iter().map(|(_, body)| body))
+            .chain(self.on_command.iter().map(|handler| &handler.body))
             .map(Vec::as_slice)
     }
 }
@@ -179,6 +186,7 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
             let on_play_end = area.on_play_end.iter().map(|b| folder.stmts(b)).collect();
             let on_object_walk_end = folder.object_handlers(&area.on_object_walk_end);
             let on_touch = folder.object_handlers(&area.on_touch);
+            let on_command = folder.command_handlers(&area.on_command);
             FoldedArea {
                 bindings,
                 on_enter,
@@ -188,6 +196,7 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
                 on_play_end,
                 on_object_walk_end,
                 on_touch,
+                on_command,
                 locals: area.locals.clone(),
             }
         })
@@ -227,6 +236,7 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
             let on_play_end = room.on_play_end.iter().map(|b| folder.stmts(b)).collect();
             let on_object_walk_end = folder.object_handlers(&room.on_object_walk_end);
             let on_touch = folder.object_handlers(&room.on_touch);
+            let on_command = folder.command_handlers(&room.on_command);
             FoldedRoom {
                 bindings,
                 on_draw,
@@ -236,6 +246,7 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
                 on_play_end,
                 on_object_walk_end,
                 on_touch,
+                on_command,
                 locals: room.locals.clone(),
             }
         })
@@ -348,6 +359,16 @@ impl Folder {
 
     fn stmts(&mut self, stmts: &[Stmt]) -> Vec<Stmt> {
         stmts.iter().map(|stmt| self.stmt(stmt)).collect()
+    }
+
+    fn command_handlers(&mut self, handlers: &[CommandHandler]) -> Vec<CommandHandler> {
+        handlers
+            .iter()
+            .map(|handler| CommandHandler {
+                command: handler.command,
+                body: self.stmts(&handler.body),
+            })
+            .collect()
     }
 
     fn object_handlers(&mut self, handlers: &[(usize, Vec<Stmt>)]) -> Vec<(usize, Vec<Stmt>)> {

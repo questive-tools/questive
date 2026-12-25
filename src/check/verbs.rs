@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::ast::{DefaultBlock, Expr, Handler, Ident, Item, Program, StrPart, VerbDecl};
 use crate::diagnostic::Diagnostic;
-use crate::game::{self, Command, MAX_PLACES, Managed, Part, Sentence};
+use crate::game::{self, Command, Handled, MAX_PLACES, Managed, Part, Sentence};
 use crate::source::Span;
 
 use super::{Class, Kind, ManagedClass, Objects, WORD_NOTE, is_word, listed};
@@ -539,17 +539,52 @@ fn managed(
     None
 }
 
-/// An error for a handler of a command in a room or an area.
-pub fn not_in_rooms(handler: &Handler) -> Diagnostic {
+/// Checks an `on VERB`, `on take` or `on drop` handler in a room or an area,
+/// `owner`, such as "room `beach`", apart from its body. `seen` is where the
+/// fragment already has one for each command.
+///
+/// Returns `None` after an error that leaves the body unchecked, and
+/// `Some(None)` if the verb's declaration has an error, which has been
+/// reported.
+pub fn room_handler<'a>(
+    handler: &'a Handler,
+    owner: &str,
+    declared: &Declared,
+    seen: &mut HashMap<&'a str, Span>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Option<Option<Handled>> {
     let name = handler.event.name.as_str();
+    let span = handler.on.to(handler.event.span);
     if name == "inventory" {
-        return on_inventory(handler);
+        diagnostics.push(on_inventory(handler));
+        return None;
     }
-    Diagnostic::error(format!(
-        "`on {name}` is not supported in rooms and areas yet"
-    ))
-    .with_span(handler.on.to(handler.event.span))
-    .with_note("write it in the object the player names first")
+    if let Some(args) = &handler.args {
+        diagnostics.push(
+            Diagnostic::error(format!(
+                "`on {name}` takes no argument in a room or an area"
+            ))
+            .with_span(args.span)
+            .with_note("it responds whatever objects the player names")
+            .with_note("only an object's handler can be for one second object"),
+        );
+        return None;
+    }
+    if let Some(&first) = seen.get(name) {
+        diagnostics.push(
+            Diagnostic::error(format!("{owner} has more than one `on {name}` handler"))
+                .with_span(span)
+                .with_note_at(first, "first handler is here")
+                .with_note(super::ONE_HANDLER_NOTE),
+        );
+        return None;
+    }
+    seen.insert(name, span);
+    Some(match name {
+        "take" => Some(Handled::BuiltIn(Command::Take)),
+        "drop" => Some(Handled::BuiltIn(Command::Drop)),
+        _ => declared.0[name].index.map(Handled::Verb),
+    })
 }
 
 /// An error for an `on inventory` handler, wherever it is.

@@ -52,8 +52,8 @@ pub struct Game {
 }
 
 impl Game {
-    /// The statements that typed commands can run: every object's handlers,
-    /// and every verb's `default` block.
+    /// The statements that typed commands can run in any room: every object's
+    /// handlers, and every verb's `default` block.
     pub fn commanded(&self) -> impl Iterator<Item = &[Stmt]> {
         self.managed
             .iter()
@@ -63,6 +63,13 @@ impl Game {
             })
             .chain(self.verbs.iter().map(|verb| &verb.default))
             .map(Vec::as_slice)
+    }
+
+    /// Whether a room or an area has a handler for a command.
+    pub fn rooms_respond(&self) -> bool {
+        let areas = self.areas.iter().map(|area| &area.on_command);
+        let rooms = self.rooms.iter().map(|room| &room.on_command);
+        areas.chain(rooms).any(|handlers| !handlers.is_empty())
     }
 }
 
@@ -123,6 +130,24 @@ pub enum Command {
     Take,
     Drop,
     Inventory,
+}
+
+/// A command that handlers can respond to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handled {
+    /// `take` or `drop`.
+    BuiltIn(Command),
+    /// A verb the author declares, an index into [`Game::verbs`].
+    Verb(usize),
+}
+
+/// What a room or an area does for a command whose first object has no
+/// handler of its own: its `on VERB`, `on take` or `on drop` handlers. It has
+/// at most one for each command.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandHandler {
+    pub command: Handled,
+    pub body: Vec<Stmt>,
 }
 
 /// The words that start the built-in commands.
@@ -299,6 +324,9 @@ pub struct Area {
     pub on_object_walk_end: Vec<(usize, Vec<Stmt>)>,
     /// Its `on touch(OBJECT)` handlers, likewise. They all run.
     pub on_touch: Vec<(usize, Vec<Stmt>)>,
+    /// Its handlers for commands, for the rooms in it that nothing more
+    /// specific responds in.
+    pub on_command: Vec<CommandHandler>,
     /// The bindings declared in the area's handlers and their blocks, in
     /// declaration order.
     pub locals: Vec<Local>,
@@ -337,6 +365,8 @@ pub struct Room {
     pub on_object_walk_end: Vec<(usize, Vec<Stmt>)>,
     /// As [`Area::on_touch`].
     pub on_touch: Vec<(usize, Vec<Stmt>)>,
+    /// Its handlers for commands.
+    pub on_command: Vec<CommandHandler>,
     /// The bindings declared in the room's handlers and their blocks, in
     /// declaration order. Each is initialized by a [`Stmt::Declare`].
     pub locals: Vec<Local>,
@@ -345,7 +375,7 @@ pub struct Room {
 impl Area {
     /// The bodies of the handlers that can run any number of times while
     /// the player stays in a room: those of keys, of the ends of walks and
-    /// plays, and of contact.
+    /// plays, of contact, and of commands.
     pub fn repeated(&self) -> impl Iterator<Item = &[Stmt]> {
         repeated(
             &self.on_key,
@@ -353,6 +383,7 @@ impl Area {
             &self.on_play_end,
             &self.on_object_walk_end,
             &self.on_touch,
+            &self.on_command,
         )
     }
 }
@@ -366,6 +397,7 @@ impl Room {
             &self.on_play_end,
             &self.on_object_walk_end,
             &self.on_touch,
+            &self.on_command,
         )
     }
 }
@@ -376,6 +408,7 @@ fn repeated<'a>(
     on_play_end: &'a [Vec<Stmt>],
     on_object_walk_end: &'a [(usize, Vec<Stmt>)],
     on_touch: &'a [(usize, Vec<Stmt>)],
+    on_command: &'a [CommandHandler],
 ) -> impl Iterator<Item = &'a [Stmt]> {
     on_key
         .iter()
@@ -387,6 +420,7 @@ fn repeated<'a>(
                 .chain(on_touch)
                 .map(|(_, body)| body.as_slice()),
         )
+        .chain(on_command.iter().map(|handler| handler.body.as_slice()))
 }
 
 /// A `var` or `let` binding declared in a handler or a block. It lives
