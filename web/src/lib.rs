@@ -31,19 +31,44 @@ fn not_found() -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, "there is no such file")
 }
 
+/// What the paths of the files in the directory at `path` start with. The
+/// project's root is the empty path.
+fn prefix(path: &str) -> String {
+    if path.is_empty() {
+        String::new()
+    } else {
+        format!("{path}/")
+    }
+}
+
+/// The files in the directory at `path` and below it, by path from there.
+/// There are none if there is no such directory, as directories are only
+/// known from the files in them.
+fn files_in<'a>(project: &'a Project, path: &str) -> impl Iterator<Item = &'a str> {
+    let prefix = prefix(path);
+    project
+        .range(prefix.clone()..)
+        .map_while(move |(path, _)| path.strip_prefix(&prefix))
+}
+
 /// The path from the project's root of `path`, which is relative to `dir`.
-fn resolve(dir: &str, path: &str) -> io::Result<String> {
-    let mut parts = Vec::new();
+///
+/// As on a filesystem, what a path goes through has to be a directory which
+/// exists, even if `..` leaves it again.
+fn resolve(project: &Project, dir: &str, path: &str) -> io::Result<String> {
+    let mut resolved = String::new();
     for part in dir.split('/').chain(path.split('/')) {
+        if files_in(project, &resolved).next().is_none() {
+            return Err(not_found());
+        }
         match part {
             "" | "." => {}
-            ".." => {
-                parts.pop().ok_or_else(not_found)?;
-            }
-            _ => parts.push(part),
+            ".." if resolved.is_empty() => return Err(not_found()),
+            ".." => resolved.truncate(resolved.rfind('/').unwrap_or(0)),
+            _ => resolved = prefix(&resolved) + part,
         }
     }
-    Ok(parts.join("/"))
+    Ok(resolved)
 }
 
 /// Splits a path into its directory and name.
@@ -58,7 +83,7 @@ struct Sources<'a> {
 
 impl Host for Sources<'_> {
     fn read_source(&mut self, path: &str) -> io::Result<(PathBuf, Vec<u8>)> {
-        let path = resolve(self.dir, path)?;
+        let path = resolve(self.project, self.dir, path)?;
         let bytes = self.project.get(&path).ok_or_else(not_found)?.clone();
         Ok((path.into(), bytes))
     }
@@ -67,31 +92,33 @@ impl Host for Sources<'_> {
 struct Resources<'a>(&'a Project);
 
 impl Resources<'_> {
-    fn path(dir: &Path, path: &str) -> io::Result<String> {
+    fn path(&self, dir: &Path, path: &str) -> io::Result<String> {
         // `Sources` made it from a string.
-        resolve(dir.to_str().ok_or_else(not_found)?, path)
+        resolve(self.0, dir.to_str().ok_or_else(not_found)?, path)
     }
 }
 
 impl ResourceHost for Resources<'_> {
-    fn read(&mut self, dir: &Path, path: &str, _: FileKind) -> io::Result<Vec<u8>> {
-        let path = Self::path(dir, path)?;
-        self.0.get(&path).cloned().ok_or_else(not_found)
+    fn read(&mut self, dir: &Path, path: &str, kind: FileKind) -> io::Result<Vec<u8>> {
+        // Just past the largest the AGI target accepts, as `qvc` reads, so
+        // that declaring a huge file many times cannot use up the memory.
+        let limit = match kind {
+            FileKind::Resource => questive::agi::MAX_RESOURCE_LEN,
+            FileKind::Frame => questive::agi::view::frames::MAX_FRAME_LEN,
+        };
+        let path = self.path(dir, path)?;
+        let data = self.0.get(&path).ok_or_else(not_found)?;
+        Ok(data[..data.len().min(limit + 1)].to_vec())
     }
 
     fn list(&mut self, dir: &Path, path: &str) -> io::Result<Vec<Entry>> {
-        let prefix = Self::path(dir, path)? + "/";
-        // Directories are only known from the files in them.
-        let mut names = BTreeSet::new();
-        for path in self.0.keys() {
-            if let Some(rest) = path.strip_prefix(&prefix) {
-                let (name, is_dir) = match rest.split_once('/') {
-                    Some((name, _)) => (name, true),
-                    None => (rest, false),
-                };
-                names.insert((name, is_dir));
-            }
-        }
+        let path = self.path(dir, path)?;
+        let names: BTreeSet<_> = files_in(self.0, &path)
+            .map(|file| match file.split_once('/') {
+                Some((name, _)) => (name, true),
+                None => (file, false),
+            })
+            .collect();
         if names.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -237,9 +264,40 @@ mod tests {
 
     #[test]
     fn paths_stay_in_the_project() {
+        let project = project(&[("a/b/x", ""), ("a/c/d.agp", ""), ("d.agp", "")]);
+        let resolve = |dir, path| resolve(&project, dir, path);
         assert_eq!(resolve("a/b", "../c/./d.agp").unwrap(), "a/c/d.agp");
         assert_eq!(resolve("", "d.agp").unwrap(), "d.agp");
+        assert_eq!(resolve("a", "..").unwrap(), "");
+        assert_eq!(resolve("", ".").unwrap(), "");
         assert!(resolve("a", "../../d.agp").is_err());
+    }
+
+    #[test]
+    fn paths_go_through_directories() {
+        let project = project(&[("a/x", ""), ("d.agp", "")]);
+        let resolve = |path| resolve(&project, "", path);
+        assert_eq!(resolve("a/../d.agp").unwrap(), "d.agp");
+        assert!(resolve("missing/../d.agp").is_err());
+        assert!(resolve("a/x/../../d.agp").is_err());
+        assert!(resolve("d.agp/").is_err());
+    }
+
+    #[test]
+    fn reads_are_bounded() {
+        let project = Project::from([("a".to_owned(), vec![0; 3 << 20])]);
+        let read = |kind| {
+            let data = Resources(&project).read(Path::new(""), "a", kind);
+            data.unwrap().len()
+        };
+        assert_eq!(
+            read(FileKind::Resource),
+            questive::agi::MAX_RESOURCE_LEN + 1
+        );
+        assert_eq!(
+            read(FileKind::Frame),
+            questive::agi::view::frames::MAX_FRAME_LEN + 1
+        );
     }
 
     #[test]
@@ -252,6 +310,10 @@ mod tests {
         assert!(matches!(found[0].kind, EntryKind::File));
         assert!(matches!(found[1].kind, EntryKind::Directory));
         assert!(list("x").is_err());
+        // The project's root.
+        let found = list("..").unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "a");
     }
 
     #[test]
