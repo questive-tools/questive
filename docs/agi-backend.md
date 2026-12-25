@@ -1244,6 +1244,16 @@ Chapter 7 with dark caves, compiled from commit `d506f6d`, in which each cave ro
 - Restoring the dark save while the lit pool was on the screen went from the restore dialog to the dark pool, with no frame of the lit one, on both interpreters, and no handler ran.
 - The next trip after leaving the caves, and the first trip after restarting, showed the lit cave mouth.
 
+Chapter 9 (`docs/tutorial/09-a-light-to-carry`), the first tutorial game with things to carry and typed commands, compiled from commit `47c8509`, was run on 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, with the generated Tab, F5, F7 and F9. One script drove both, and their screenshots showed the same messages, pictures and objects:
+
+- `take the shell`, `get shell`, `drop seashell` and `i` worked, with the shell disappearing when taken and reappearing at `ego`'s feet when dropped. The other responses were "You already have that.", "You aren't carrying that.", "You don't see that here.", "I don't understand that word." for `take xyzzy`, and "I don't understand." for `shell take`.
+- A game saved with the shell carried was restored after dropping it: the shell was off the beach and in the inventory again. After a restart, it was at its declared place, and the inventory showed `nothing`.
+- Without the candle, the cave mouth and the pool were dark. With it, both were lit and charted.
+- On the second visit to the pool, the candle burned low. On the third, it went out, the pool went dark and the inventory showed `nothing`.
+- Back in the cove, a new candle lay beside the rock pool, though the first had been dropped elsewhere and taken again on the way.
+
+Its logics take 636 bytes for logic 0, and 928 to 1,295 for each room's.
+
 ### Physical hardware
 
 The tutorial games, compiled from commit `ccbdf8e`, were run on interpreter 2.936 on:
@@ -1267,7 +1277,7 @@ Chapter 7, compiled from commit `d920232`, was run on the same NuXT, from a 1.44
 
 Chapter 7 with dark caves, compiled from commit `d506f6d`, was run on the same NuXT, from a 1.44 MB floppy image, and checked by the maintainer. The pool went dark when the candle went out, walking back and forth afterwards showed both rooms dark with no flash of the lit pictures, saving and restoring did not flash either, and leaving the caves or restarting with F9 gave a new, lit candle. `MEM` reported 589,104 bytes of free conventional memory both before and after running the game.
 
-Chapter 9, compiled from commit `fe6fab2`, was run on the same NuXT, from a 1.44 MB floppy image, and checked by the maintainer. The inventory screen, shown with Tab or `i`, took a moment to appear, and its text blinked. *Space Quest II* on the same machine did the same, so this is the interpreter on this hardware, not the game. Sierra's `Status()` (`STATUS.C`) switches to text mode and writes black on white, attribute `F0h`, whose top bit makes the text blink unless the video driver turns blinking off, and only the PCjr driver in the recovered source does. Under DOSBox-X, the screen is steady, bright white. The delay is probably the monitor adjusting to the switch from graphics to text mode and back.
+Chapter 9, compiled from commit `fe6fab2`, was run on the same NuXT, from a 1.44 MB floppy image, and checked by the maintainer. The inventory screen, shown with Tab or `i`, took a moment to appear, and its text blinked. *Space Quest II* on the same machine did the same, so this is the interpreter on this hardware, not the game. Sierra's `Status()` (`STATUS.C`) switches to text mode and writes black on white, attribute `F0h`, whose top bit makes the text blink unless the video driver turns blinking off, and only the PCjr driver in the recovered source does. Under DOSBox-X, the screen is steady, bright white. The delay is probably the monitor adjusting to the switch from graphics to text mode and back. Since that commit, the chapter's game has changed only in where the new candle washes up: beside the rock pool, not where the last one was dropped. That has not been run on the NuXT.
 
 [The lighthouse keeper](examples/lighthouse-keeper/README.md), whose views `qvc` builds from PNG frames, was run on the same NuXT from a 1.44 MB floppy image, with the game files identical to those commit `cf02913` compiles, and checked by the maintainer. The keeper and the gull had the colours and shapes they were drawn with, at their double-width scale, with the beach showing through their transparent pixels. The keeper walked in all four directions with the loops drawn for each, and stopped at the edges of the room, which has no exits.
 
