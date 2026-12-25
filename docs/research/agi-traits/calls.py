@@ -13,7 +13,7 @@ small method, on the stock interpreter only, at about the speed of an XT:
     inline    the method's code, copied to each place
     loaded    a call of a logic that load.logics loaded
     unloaded  a call of a logic that is read from disk each time (ROUNDS runs)
-    shared    the code, on a flag whose number is in a variable
+    indirect  the code, copied too, on a flag whose number is in a variable
 
 Needs what ../agi-scripted-motion/emulators.py needs.
 """
@@ -32,12 +32,12 @@ OUT = f"{ROOT}/target/calls"
 ROUNDS, COPIES = 250, 20
 STATE, NUMBER = 60, 61  # the object's flag, and a variable that holds its number
 LOAD, CALL = 0x14, 0x16
-TIMED = ("empty", "inline", "loaded", "unloaded", "shared")
+TIMED = ("empty", "inline", "loaded", "unloaded", "indirect")
 
 
-def method(shared=False):
+def method(indirect=False):
     """Turns the state on if it is off, and off if it is on."""
-    if shared:
+    if indirect:
         on, turn_on, turn_off = bytes([0x08, NUMBER]), bytes([0x0F, NUMBER]), bytes([0x10, NUMBER])
     else:
         on, turn_on, turn_off = isset(STATE), bytes([0x0C, STATE]), bytes([0x0D, STATE])
@@ -49,7 +49,7 @@ def method(shared=False):
 def timed_game(name):
     body = {"empty": b"", "inline": method() * COPIES,
             "loaded": bytes([CALL, 2]) * COPIES, "unloaded": bytes([CALL, 2]),
-            "shared": (assign(NUMBER, STATE) + method(shared=True)) * COPIES}[name]
+            "indirect": (assign(NUMBER, STATE) + method(indirect=True)) * COPIES}[name]
     body += bytes([0x01, 50])  # increment
     # An `if` that jumps back to the start while v50 is below the limit.
     test = b"\xff" + bytes([0x03, 50, ROUNDS]) + b"\xff" + (3).to_bytes(2, "little")
@@ -93,7 +93,7 @@ def main():
     write_game(f"{OUT}/works/game", *works_game())
     for name in TIMED:
         write_game(f"{OUT}/{name}/game", *timed_game(name))
-    print(f"the method is {len(method())} bytes, or {len(method(shared=True))} shared")
+    print(f"the method is {len(method())} bytes, or {len(method(indirect=True))} indirect")
     runs = [("works", "scummvm"), ("works", "dosbox"), *((name, "dosbox") for name in TIMED)]
     for name, emulator in runs:
         remove(f"{OUT}/{name}/{name}-{emulator}.png")
