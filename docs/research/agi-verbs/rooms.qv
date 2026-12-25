@@ -1,5 +1,5 @@
 // Which of a room, the areas it is in, and an object responds, for check.py,
-// with objects that are drawn, and shortcuts that move them in the same cycle
+// with sentences added to take and drop, objects that are drawn, and shortcuts that move them in the same cycle
 // as Enter.
 
 object ego {
@@ -97,6 +97,14 @@ verb leave {
     default {
         print("How?");
     }
+}
+
+verb take {
+    grammar = "pick up <object>", "get hold of <object>";
+}
+
+verb drop {
+    grammar = "put <held> down";
 }
 
 area island {

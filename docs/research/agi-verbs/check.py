@@ -74,13 +74,18 @@ ROOMS = {
              + typed("take shell", "take crab") + " shot Return .4 shot "
              + typed("drop shell") + " shot Return .4 shot " + typed("drop ring") + " "
              + typed("drop crab") + " shot Return .4 shot",
+    # The same, with the sentences added to take and drop.
+    "added": typed("pick up rock", "put shell down", "pick up shell") + " shot Return .4 shot "
+             + typed("get hold of shell", "get hold of the crab") + " shot Return .4 shot "
+             + typed("put ring down", "put the shell down") + " shot Return .4 shot "
+             + typed("pick up", "drop crab") + " shot Return .4 shot",
 }
 CHEST = {
     "chest": ".5 shot Return .4 " + typed(
         "look", "look at chest", "take chest", "examine light", "light light",
         "light lantern", "unlock chest with key", "unlock chest with lantern", "take key",
         "open box with key", "open box with key", "look at chest", "light key",
-        "look", "drop key")
+        "look", "put down key")
         + " shot Return .4 " + typed("examine lantern") + " shot Return",
 }
 GAMES = {

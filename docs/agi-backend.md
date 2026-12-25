@@ -878,7 +878,7 @@ The words the player can type are in `WORDS.TOK`, laid out as [WORDS.TOK](resear
 | An object's `words` | 5 for the first object with words, then one more for each, in declaration order |
 | Each word of the sentences of the game's [verbs](#verbs), including one that is also in a row above | One of its own, after those |
 
-Groups 1 and 9999 have meanings of their own in `said()`, so they are not used. A game that declares no verbs, has no handler for a command in a room or an area, and in which no managed object has a `name` or `words`, has nothing to command, and keeps the empty vocabulary of games before M8, so the tutorials' files are unchanged. Every other game lists `a` and `i`, which the parser skips when they are not listed, and has the [built-in commands](#built-in-commands). A word has at most 33 characters, so that `take ` or `drop ` and the word fit on the input line of every interpreter: 2.936 takes 40 characters, but ScummVM 2026.1.0 only 38 (see [WORDS.TOK](research/agi-inventory-input.md#wordstok)).
+Groups 1 and 9999 have meanings of their own in `said()`, so they are not used. A game that declares no verbs, adds no sentences to `take` and `drop`, has no handler for a command in a room or an area, and in which no managed object has a `name` or `words`, has nothing to command, and keeps the empty vocabulary of games before M8, so the tutorials' files are unchanged. Every other game lists `a` and `i`, which the parser skips when they are not listed, and has the [built-in commands](#built-in-commands). A word has at most 33 characters, so that `take ` or `drop ` and the word fit on the input line of every interpreter: 2.936 takes 40 characters, but ScummVM 2026.1.0 only 38 (see [WORDS.TOK](research/agi-inventory-input.md#wordstok)).
 
 A game with words was run on interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0: both loaded its `WORDS.TOK` and played as without words. The probe that established the layout read the same encoding on both (see [the probe](research/agi-inventory-input.md#the-probe)), and `cargo test` checks that `qvc` writes the bytes the probe wrote for the same vocabulary.
 
@@ -1079,7 +1079,7 @@ The test comes first so that a command typed in the cycle the room is entered, w
 
 ## Verbs
 
-A game that declares a [verb](DESIGN.md#verbs) matches what the player types in another way, described in [the research](research/agi-verbs.md): one `said()` for each verb and object would take the slowest machines too long. Logic 0 first finds the objects, whatever the sentence, and then the sentence, whatever the objects. A game without verbs, and without handlers for commands in rooms and areas, has the code of [Built-in commands](#built-in-commands), unchanged.
+A game that declares a [verb](DESIGN.md#verbs) matches what the player types in another way, described in [the research](research/agi-verbs.md): one `said()` for each verb and object would take the slowest machines too long. Logic 0 first finds the objects, whatever the sentence, and then the sentence, whatever the objects. So does a game that adds sentences to `take` or `drop`, which are matched as the verbs' are. A game with neither, and without handlers for commands in rooms and areas, has the code of [Built-in commands](#built-in-commands), unchanged.
 
 Before it calls the room's logic, logic 0 keeps the command and its objects in variables. Here `vV` is the command, `vA` and `vB` its objects, and `vP2` and `vP4` the objects named by the 2nd and 4th words of the line, one for each place where any sentence has an object:
 
@@ -1191,6 +1191,7 @@ Four games were typed at on interpreter 2.936 under DOSBox-X 2026.01.02 and on S
 - an object with handlers for two second objects and one for any, in two fragments, with `default()` twice in one of them, which ran once, and with local bindings in the handler and the `default` block, which kept their values;
 - handlers in a room, in the area it is in and in one nested in that, for commands with no object, one and two, where the object, then the room, then the innermost area responded, with bindings of the area, the room, the handler and the `default` block;
 - `take` in an area and `drop` in a room, after the usual checks, whose `default()` took the object that was named, erased it, and drew it at `ego`'s feet;
+- sentences added to `take` and `drop`, with the checks, handlers and responses of `take` and `drop`;
 - a room's handler that moves `ego` to another room, which has its own handlers: the command did not run again there;
 - a handler whose `default()` stops the walk a hold waits for, and which then starts another: the player had no control until that one ended.
 

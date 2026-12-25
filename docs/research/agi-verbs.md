@@ -61,7 +61,7 @@ An emulator's cycle count is not a measurement of a real XT.
 
 What the implementation follows (see [Verbs](../agi-backend.md#verbs) in the AGI backend):
 
-- **Games without verbs** of their own, or handlers for commands in rooms and areas, keep today's code, and compile to the same files.
+- **Games without verbs** or sentences of their own, or handlers for commands in rooms and areas, keep today's code, and compile to the same files.
 - **Matching** happens in logic 0 before the room's logic is called, and keeps the verb and the objects in variables. It only says which sentence was typed. Where the objects are is tested just before the command runs, after the room's shortcuts and its other handlers, which can move them. Handlers in rooms and areas need the room's bindings, so they run in the room's logic, after its entry code and its shortcuts. Handlers in objects and a verb's default run in logic 0 after it, as `on take` does now.
 - **Changing rooms.** `new.room` clears flag 2, and logic 0 runs again from the start. It must clear the kept verb whenever flag 2 is clear, so that a command is not run in the next room.
 - **Groups.** Each word used both in a sentence and as a noun, or by several sentences, needs a group of its own. An object whose words are in several groups needs a test for each.

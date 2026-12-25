@@ -926,7 +926,11 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
         }
     }
 
-    let (verb_decls, declared) = verbs::check(program, &managed, &mut diagnostics);
+    let verbs::Checked {
+        verbs: verb_decls,
+        added,
+        declared,
+    } = verbs::check(program, &managed, &mut diagnostics);
 
     // Global initializers can test where objects are, so objects are
     // classified first.
@@ -1639,6 +1643,7 @@ pub fn check(program: &Program, read: &mut dyn Files) -> (Option<Game>, Vec<Diag
         objects,
         managed,
         verbs,
+        added,
     };
     diagnostics.extend(verbs::unreachable(&game));
     (Some(game), diagnostics)
@@ -8846,8 +8851,34 @@ mod tests {
                 "`inventory` is built in, and cannot be reopened",
             ),
             (
-                "verb take { grammar = \"pick up <object>\"; }",
-                "the verb `take` is already declared",
+                "verb take { grammar = \"pick up <object>\"; default {} } verb drop { default {} }",
+                "`take` cannot be given a `default` block|`drop` cannot be given a `default` block",
+            ),
+            (
+                "verb take { grammar = \"pick up <held>\"; }",
+                "a sentence of `take` must name one `<object>`",
+            ),
+            (
+                "verb take { grammar = \"take <object> with <held>\", \"grab\"; }",
+                "a sentence of `take` must name one `<object>`|\
+                 a sentence of `take` must name one `<object>`",
+            ),
+            (
+                "verb drop { grammar = \"put down <object>\"; }",
+                "a sentence of `drop` must name one `<held>`",
+            ),
+            (
+                "verb drop { words = \"dump\"; }",
+                "verbs have no property `words`",
+            ),
+            (
+                "verb take { grammar = \"get <object>\"; }",
+                "`get <object>` can match the same line as the built-in `get <object>`",
+            ),
+            (
+                "verb take { grammar = \"lift <object>\"; }\n\
+                 verb raise { grammar = \"raise <object>\", \"lift <object>\"; default {} }",
+                "`lift <object>` can match the same line as `lift <object>`",
             ),
             (
                 "verb v { grammar = \"v\"; default { default(); } }",
@@ -8858,8 +8889,34 @@ mod tests {
                 "cannot find variable `$later`",
             ),
         ] {
-            assert_eq!(messages(&with_verbs(verbs)), [expected], "{verbs}");
+            let found = messages(&with_verbs(verbs)).join("|");
+            assert_eq!(found, expected, "{verbs}");
         }
+    }
+
+    #[test]
+    fn take_and_drop_gain_sentences() {
+        let game = check_text(&with_verbs(
+            "verb drop { grammar = \"put down <held>\"; }\n\
+             verb take { grammar = \"pick up <object>\", \"lift <object>\"; } verb take {}\n\
+             verb drop { grammar = \"let go of <held>\"; }",
+        ))
+        .unwrap();
+        assert!(game.verbs.is_empty());
+        let added: Vec<_> = game
+            .added
+            .iter()
+            .map(|(command, sentence)| (*command, sentence.to_string()))
+            .collect();
+        assert_eq!(
+            added,
+            [
+                (game::Command::Drop, "put down <held>".to_string()),
+                (game::Command::Take, "pick up <object>".to_string()),
+                (game::Command::Take, "lift <object>".to_string()),
+                (game::Command::Drop, "let go of <held>".to_string()),
+            ]
+        );
     }
 
     #[test]

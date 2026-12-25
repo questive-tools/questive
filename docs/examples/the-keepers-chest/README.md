@@ -128,6 +128,15 @@ verb unlock {
     }
 }
 
+// More ways to say take and drop, which are built in.
+verb take {
+    grammar = "pick up <object>";
+}
+
+verb drop {
+    grammar = "put down <held>";
+}
+
 room shore {
     picture = shore_picture;
 
@@ -160,6 +169,8 @@ The player can still add `the`, `a` or `an` anywhere, and type in capitals: `Loo
 
 Before a verb runs, the game checks that each `<object>` is in the room or carried, and that each `<held>` is carried, and otherwise answers `You don't see that here.` or `You aren't carrying that.`
 
+`take` and `drop` can have more sentences too. `verb take` adds `pick up <object>` to the ones that are built in, so `pick up key` does exactly what `take key` does, with the same checks, handlers and responses. A sentence of `take` has one `<object>`, and one of `drop` has one `<held>`. They have a `default` of their own, so they cannot be given another.
+
 ## The default block
 
 `default` is what the verb does when the object says nothing of its own: `examine key` is answered `You see nothing special about it.` Its statements are those an object's `on take` can have.
@@ -187,6 +198,20 @@ An object's own handler comes before the room's, and the room's before one in th
 A line can mean only one thing, and `qvc` checks that no two sentences could match the same one. `look around` and `look <object>` are fine together while no object is called `around`. If the chest had that word, `qvc` would point at the second sentence:
 
 ```console
+error: the verb `take` is already declared
+   --> chest.qv:117:6
+    |
+117 | verb take {
+    |      ^^^^
+  = note: adding sentences to it is not supported yet
+
+error: the verb `drop` is already declared
+   --> chest.qv:121:6
+    |
+121 | verb drop {
+    |      ^^^^
+  = note: adding sentences to it is not supported yet
+
 error: `look <object>` can match the same line as `look around`
   --> chest.qv:91:55
    |

@@ -113,6 +113,15 @@ verb unlock {
     }
 }
 
+// More ways to say take and drop, which are built in.
+verb take {
+    grammar = "pick up <object>";
+}
+
+verb drop {
+    grammar = "put down <held>";
+}
+
 room shore {
     picture = shore_picture;
 

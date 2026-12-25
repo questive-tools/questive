@@ -1547,6 +1547,48 @@ warning: `on examine` in room `r` never runs
 }
 
 #[test]
+fn errors_in_sentences_added_to_take_and_drop_are_source_located() {
+    let text = "object ego { location = r; }\n\
+                verb take { grammar = \"pick up <held>\"; }\n\
+                verb drop { grammar = \"put down <held>\"; default {} }\n\
+                verb inventory { grammar = \"pockets\"; }\n\
+                room r {}\n";
+    let path = source("added-sentences", "game.qv", text.as_bytes());
+    let out = Command::new(env!("CARGO_BIN_EXE_qvc"))
+        .current_dir(path.parent().unwrap())
+        .args(["-c", "game.qv"])
+        .output()
+        .expect("run qvc");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        stderr(&out),
+        "\
+error: `inventory` is built in, and cannot be reopened
+ --> game.qv:4:6
+  |
+4 | verb inventory { grammar = \"pockets\"; }
+  |      ^^^^^^^^^
+  = note: typing `inventory` or `i` always shows what the player carries
+
+error: a sentence of `take` must name one `<object>`
+ --> game.qv:2:23
+  |
+2 | verb take { grammar = \"pick up <held>\"; }
+  |                       ^^^^^^^^^^^^^^^^ this names `<held>`
+  = note: it means the same as `take <object>`, which is built in
+
+error: `drop` cannot be given a `default` block
+ --> game.qv:3:42
+  |
+3 | verb drop { grammar = \"put down <held>\"; default {} }
+  |                                          ^^^^^^^
+  = note: it is built in, with a `default` of its own
+  = note: an object, a room or an area can have an `on drop` handler instead
+"
+    );
+}
+
+#[test]
 fn verb_diagnostics_are_source_located() {
     let text = "object ego { location = r; }\n\
                 object fair { words = \"around\"; location = r; }\n\

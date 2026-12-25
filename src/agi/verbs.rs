@@ -89,9 +89,10 @@ pub fn handled_number(command: Handled) -> u8 {
 }
 
 /// Whether logic 0 finds what was typed before it calls the room's logic: the
-/// game declares verbs, or a room or an area has a handler for a command.
+/// game declares verbs or adds sentences to built-in ones, or a room or an
+/// area has a handler for a command.
 pub fn finds_first(game: &Game) -> bool {
-    !game.verbs.is_empty() || game.rooms_respond()
+    game.sentences().next().is_some() || game.rooms_respond()
 }
 
 /// The variables that keep what was typed, in a game that [`finds_first`].
@@ -119,7 +120,7 @@ impl Typed {
         if names_objects(game) {
             // The object of `take` and `drop`.
             positions.insert(2);
-            for sentence in game.verbs.iter().flat_map(|verb| &verb.sentences) {
+            for (_, sentence) in game.sentences() {
                 positions.extend(places(sentence).map(|(position, _)| position));
             }
         }
@@ -163,23 +164,21 @@ impl Typed {
                 }
             }
         }
-        for (index, verb) in game.verbs.iter().enumerate() {
-            for sentence in &verb.sentences {
-                let places: Vec<usize> = places(sentence).map(|(position, _)| position).collect();
-                // No line matches a sentence that names an object in a game
-                // where none has words.
-                if !places.is_empty() && self.at.is_empty() {
-                    continue;
-                }
-                let said = sentence.parts.iter().map(|part| match part {
-                    Part::Word(word) => vocabulary.group(word),
-                    Part::Object | Part::Held => ANY_WORD,
-                });
-                find.push(self.sentence(number(index), &places, said.collect()));
+        for (command, sentence) in game.sentences() {
+            let places: Vec<usize> = places(sentence).map(|(position, _)| position).collect();
+            // No line matches a sentence that names an object in a game where
+            // none has words.
+            if !places.is_empty() && self.at.is_empty() {
+                continue;
             }
+            let said = sentence.parts.iter().map(|part| match part {
+                Part::Word(word) => vocabulary.group(word),
+                Part::Object | Part::Held => ANY_WORD,
+            });
+            find.push(self.sentence(handled_number(command), &places, said.collect()));
         }
-        let unknown = Cond::GreaterN(UNKNOWN_WORD_VAR, 0);
         find.extend(self.find_own(game));
+        let unknown = Cond::GreaterN(UNKNOWN_WORD_VAR, 0);
         let typed = vec![
             Instr::AssignN(self.verb, NOT_UNDERSTOOD),
             Instr::If(
@@ -358,7 +357,7 @@ pub fn check_limits(game: &Game) -> Vec<Diagnostic> {
                 .with_note(backend),
         );
     }
-    for sentence in game.verbs.iter().flat_map(|verb| &verb.sentences) {
+    for (_, sentence) in game.sentences() {
         let words = sentence.parts.len();
         if words > MAX_WORDS {
             diagnostics.push(
@@ -423,7 +422,7 @@ pub fn warnings(game: &Game) -> Vec<Diagnostic> {
         .collect();
     shortest.sort_by_key(|(word, _)| std::cmp::Reverse(word.text.len()));
     let mut diagnostics = Vec::new();
-    for sentence in game.verbs.iter().flat_map(|verb| &verb.sentences) {
+    for (_, sentence) in game.sentences() {
         // The longest words that can be in each place: the longest two there,
         // as one object is not in both.
         let candidates: Vec<Vec<&Word>> = sentence

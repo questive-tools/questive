@@ -53,6 +53,14 @@ impl Declared<'_> {
     }
 }
 
+/// What the program declares about commands.
+pub struct Checked<'a> {
+    pub verbs: Vec<Verb<'a>>,
+    /// The sentences added to `take` and `drop`, in source order.
+    pub added: Vec<(Command, Sentence)>,
+    pub declared: Declared<'a>,
+}
+
 /// Checks the program's verbs, in the order of their first declarations,
 /// each with all its fragments. `managed` is the managed objects, whose words
 /// decide which sentences could match the same line. A verb with an error,
@@ -61,14 +69,26 @@ pub fn check<'a>(
     program: &'a Program,
     managed: &[Managed],
     diagnostics: &mut Vec<Diagnostic>,
-) -> (Vec<Verb<'a>>, Declared<'a>) {
+) -> Checked<'a> {
     let mut decls: Vec<Vec<&VerbDecl>> = Vec::new();
     let mut index: HashMap<&str, usize> = HashMap::new();
+    // The fragments of `take` and `drop`.
+    let mut reopened: [(Command, Vec<&VerbDecl>); 2] =
+        [Command::Take, Command::Drop].map(|command| (command, Vec::new()));
     for item in &program.items {
         let Item::Verb(verb) = item else { continue };
         let name = verb.name.name.as_str();
         if let Some(error) = reserved(verb) {
             diagnostics.push(error);
+            continue;
+        }
+        let built_in = match name {
+            "take" => Some(0),
+            "drop" => Some(1),
+            _ => None,
+        };
+        if let Some(at) = built_in {
+            reopened[at].1.push(verb);
             continue;
         }
         let at = *index.entry(name).or_insert_with(|| {
@@ -83,7 +103,7 @@ pub fn check<'a>(
     let mut all = Vec::new();
     for fragments in &decls {
         let name = &fragments[0].name;
-        let sentences = sentences(fragments, diagnostics);
+        let sentences = sentences(fragments, None, diagnostics);
         let default = default_block(fragments, diagnostics);
         all.extend(sentences.iter().cloned());
         let places = sentences
@@ -105,9 +125,33 @@ pub fn check<'a>(
             });
         }
     }
+    let mut added = Vec::new();
+    for (command, fragments) in &reopened {
+        for block in fragments.iter().flat_map(|fragment| &fragment.defaults) {
+            let name = &fragments[0].name.name;
+            diagnostics.push(
+                Diagnostic::error(format!("`{name}` cannot be given a `default` block"))
+                    .with_span(block.span)
+                    .with_note("it is built in, with a `default` of its own")
+                    .with_note(format!(
+                        "an object, a room or an area can have an `on {name}` handler instead"
+                    )),
+            );
+        }
+        if !fragments.is_empty() {
+            let sentences = sentences(fragments, Some(*command), diagnostics);
+            all.extend(sentences.iter().cloned());
+            added.extend(sentences.into_iter().map(|sentence| (*command, sentence)));
+        }
+    }
+    added.sort_by_key(|(_, sentence)| sentence.span.start);
     all.sort_by_key(|sentence| sentence.span.start);
     ambiguous(&all, managed, diagnostics);
-    (verbs, declared)
+    Checked {
+        verbs,
+        added,
+        declared,
+    }
 }
 
 /// An error for a declaration of a verb whose name it cannot have.
@@ -121,9 +165,6 @@ fn reserved(verb: &VerbDecl) -> Option<Diagnostic> {
     } else if name == "inventory" {
         Diagnostic::error("`inventory` is built in, and cannot be reopened")
             .with_note("typing `inventory` or `i` always shows what the player carries")
-    } else if BUILT_IN.contains(&name) {
-        Diagnostic::error(format!("the verb `{name}` is already declared"))
-            .with_note("adding sentences to it is not supported yet")
     } else {
         return None;
     };
@@ -160,8 +201,13 @@ fn default_block<'a>(
     first
 }
 
-/// The valid sentences of a verb, given its fragments.
-fn sentences(fragments: &[&VerbDecl], diagnostics: &mut Vec<Diagnostic>) -> Vec<Sentence> {
+/// The valid sentences of a verb, given its fragments, or those added to
+/// `built_in`.
+fn sentences(
+    fragments: &[&VerbDecl],
+    built_in: Option<Command>,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Vec<Sentence> {
     let name = &fragments[0].name;
     let mut sentences: Vec<Sentence> = Vec::new();
     let mut given = false;
@@ -170,7 +216,11 @@ fn sentences(fragments: &[&VerbDecl], diagnostics: &mut Vec<Diagnostic>) -> Vec<
             diagnostics.push(
                 Diagnostic::error(format!("verbs have no property `{}`", property.name.name))
                     .with_span(property.name.span)
-                    .with_note("a verb has a `grammar` and a `default` block"),
+                    .with_note(if built_in.is_some() {
+                        "only sentences can be added to it, with `grammar`"
+                    } else {
+                        "a verb has a `grammar` and a `default` block"
+                    }),
             );
             continue;
         }
@@ -183,7 +233,25 @@ fn sentences(fragments: &[&VerbDecl], diagnostics: &mut Vec<Diagnostic>) -> Vec<
                     continue;
                 }
             };
-            if let Some(first) = sentences.first()
+            if let Some(command) = built_in {
+                let place = command.place();
+                if !sentence.places().eq(place) {
+                    let place = place.expect("`inventory` is not reopened");
+                    diagnostics.push(
+                        Diagnostic::error(format!(
+                            "a sentence of `{}` must name one `{place}`",
+                            name.name
+                        ))
+                        .with_span(sentence.span)
+                        .with_label(format!("this names {}", places(&sentence)))
+                        .with_note(format!(
+                            "it means the same as `{} {place}`, which is built in",
+                            name.name
+                        )),
+                    );
+                    continue;
+                }
+            } else if let Some(first) = sentences.first()
                 && !first.places().eq(sentence.places())
             {
                 diagnostics.push(
@@ -204,7 +272,7 @@ fn sentences(fragments: &[&VerbDecl], diagnostics: &mut Vec<Diagnostic>) -> Vec<
             sentences.push(sentence);
         }
     }
-    if !given {
+    if !given && built_in.is_none() {
         diagnostics.push(
             Diagnostic::error(format!("verb `{}` has no `grammar`", name.name))
                 .with_span(name.span)
@@ -319,9 +387,7 @@ fn ambiguous(sentences: &[Sentence], managed: &[Managed], diagnostics: &mut Vec<
         .iter()
         .map(|&(word, command)| {
             let mut parts = vec![Part::Word(word.to_string())];
-            if command != Command::Inventory {
-                parts.push(Part::Object);
-            }
+            parts.extend(command.place().cloned());
             Sentence {
                 parts,
                 span: Span::new(0, 0),

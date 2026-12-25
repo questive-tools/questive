@@ -49,6 +49,8 @@ pub struct Game {
     /// The verbs the author declares, in the order of their first
     /// declarations.
     pub verbs: Vec<Verb>,
+    /// The sentences the author adds to `take` and `drop`, in source order.
+    pub added: Vec<(Command, Sentence)>,
 }
 
 impl Game {
@@ -65,13 +67,22 @@ impl Game {
             .map(Vec::as_slice)
     }
 
+    /// Every sentence the author declares, and its command: those added to
+    /// built-in commands, and then the verbs'.
+    pub fn sentences(&self) -> impl Iterator<Item = (Handled, &Sentence)> {
+        let added = self.added.iter();
+        let added = added.map(|(command, sentence)| (Handled::BuiltIn(*command), sentence));
+        added.chain(self.verbs.iter().enumerate().flat_map(|(index, verb)| {
+            let sentences = verb.sentences.iter();
+            sentences.map(move |sentence| (Handled::Verb(index), sentence))
+        }))
+    }
+
     /// The objects command `command` names, in order: every sentence of a
     /// verb names the same.
     pub fn command_places(&self, command: Handled) -> Vec<&Part> {
         match command {
-            Handled::BuiltIn(Command::Take) => vec![&Part::Object],
-            Handled::BuiltIn(Command::Drop) => vec![&Part::Held],
-            Handled::BuiltIn(Command::Inventory) => Vec::new(),
+            Handled::BuiltIn(command) => command.place().into_iter().collect(),
             Handled::Verb(verb) => self.verbs[verb].sentences[0].places().collect(),
         }
     }
@@ -224,6 +235,17 @@ pub struct CommandHandler {
     /// The first of the handlers.
     pub span: Span,
     pub body: Vec<Stmt>,
+}
+
+impl Command {
+    /// The object its sentences name, if any.
+    pub fn place(self) -> Option<&'static Part> {
+        match self {
+            Command::Take => Some(&Part::Object),
+            Command::Drop => Some(&Part::Held),
+            Command::Inventory => None,
+        }
+    }
 }
 
 /// The words that start the built-in commands.
