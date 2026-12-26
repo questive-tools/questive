@@ -409,7 +409,10 @@ pub fn call<'a>(
                     Some(Class::Any)
                 ) =>
         {
-            return nothing;
+            // No method takes any, whichever it is.
+            return no_args(name, &call.args, call.span, diagnostics)
+                .then_some(nothing)
+                .flatten();
         }
         Some(&(Kind::Object, _)) => composition.find(scope.owner(receiver)),
         Some(&(kind, declared)) if exists(composition, name) => {

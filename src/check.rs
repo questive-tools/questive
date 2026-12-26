@@ -6083,6 +6083,16 @@ mod tests {
                  unmanaged object c : T { view = v; } view v { file = \"v.agv\"; }",
                 &[("`show` can only be called on an unmanaged object", "self")],
             ),
+            // No method takes arguments, whichever object it is.
+            (
+                "trait T { property k : object; method m() { self.k.light(); self.k.turn(4); } }",
+                &[("`turn` takes no arguments", "self.k.turn(4)")],
+            ),
+            (
+                "trait T { property k : object; method m() { self.k.light(4); } } \
+                 object a : T { k = b; }",
+                &[("`light` takes no arguments", "self.k.light(4)")],
+            ),
         ];
         for (items, expected) in cases {
             trait_error(&format!("{GLOW}{items}"), expected);
