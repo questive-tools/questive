@@ -1474,7 +1474,7 @@ So a room's `on examine` is for objects that say nothing of their own, and canno
 
 ### The standard library
 
-For M11 (#236). Importing the library, `--std-dir` and the licence (#238), the options that list, print and export the library (#239), checking for a view (#240), the verbs and `Described` (#241), and `Openable` and `Lockable` (#242) are implemented, and the traits for doors are not yet. [The library's reference](library.md) describes what there is. The library is Questive source that comes with `qvc`: verbs and traits that most adventure games would otherwise declare for themselves. It needs no new language features, and one [change to how traits are checked](#checking-for-a-view). A prototype of it, and what it costs on AGI, are in [the research](research/agi-library.md).
+For M11 (#236). Importing the library, `--std-dir` and the licence (#238), the options that list, print and export the library (#239), checking for a view (#240), the verbs and `Described` (#241), `Openable` and `Lockable` (#242), and `Door` and `LockedDoor` (#243) are implemented. The tutorial chapter (#244) is still to come. [The library's reference](library.md) describes what there is. The library is Questive source that comes with `qvc`: verbs and traits that most adventure games would otherwise declare for themselves. It needs no new language features, and one [change to how traits are checked](#checking-for-a-view). A prototype of it, and what it costs on AGI, are in [the research](research/agi-library.md).
 
 ```text
 use std::traits::lockable;

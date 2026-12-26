@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use crate::agi::lower::lower;
 use crate::agi::sim::Machine;
+use crate::agi::view;
 use crate::diagnostic::Report;
 use crate::load::{Host, Main};
 
@@ -26,15 +27,23 @@ fn check(text: &str) -> (Option<crate::Game>, Report) {
     crate::check_program(
         main,
         &mut OnlyLibrary,
-        &mut |_: &std::path::Path, _: &str| unreachable!("the game has no resources"),
+        &mut |_: &std::path::Path, path: &str| match path {
+            "ego.agv" => Ok(DOT.to_vec()),
+            _ => Err(io::Error::other("no such file")),
+        },
     )
 }
 
-/// Starts a game whose `ego` has no view.
+/// A view of one cel, of one pixel, which every game can read as `ego.agv`.
+const DOT: &[u8] = &[1, 1, 1, 0, 0, 7, 0, 1, 3, 0, 1, 1, 0, 0x41, 0];
+
+/// Starts a game.
 pub fn play(text: &str) -> Machine {
     let (game, report) = check(text);
     assert!(report.diagnostics.is_empty(), "{}", report.render());
-    let resources = lower(&game.unwrap(), &[]).unwrap();
+    let game = game.unwrap();
+    let views: Vec<_> = game.views.iter().map(|v| view::check(v).ok()).collect();
+    let resources = lower(&game, &views).unwrap();
     let mut game =
         Machine::with_items(resources.logics, &resources.items).with_words(&resources.words);
     game.settle();
@@ -284,6 +293,21 @@ fn the_example_in_the_reference_plays_as_it_says() {
         ("close chest", &["You close it."]),
         ("open chest", &["The lid creaks open."]),
         ("lock chest with key", &["You have to close it first."]),
+    ] {
+        assert_eq!(says(&mut game, line), said, "{line}");
+    }
+    // So is the lighthouse, after the block that replaces a method.
+    block();
+    let mut game = play(block());
+    for (line, said) in [
+        ("enter door", &["It is shut."][..]),
+        ("unlock door with key", &["You unlock it."]),
+        ("open door", &["The door swings open."]),
+        ("enter door", &["You are in the lamp room."]),
+        ("go through door", &["You don't see that here."]),
+        ("climb stairs", &["You are on the beach."]),
+        ("enter door", &["You are in the lamp room."]),
+        ("enter stairs", &["You are on the beach."]),
     ] {
         assert_eq!(says(&mut game, line), said, "{line}");
     }
@@ -580,4 +604,169 @@ fn locks_are_saved_restored_and_restarted() {
     game.restart();
     game.printed();
     assert_eq!(says(&mut game, "state"), ["locked"]);
+}
+
+/// A path with an open door, `DOOR`, and a locked one, `GATE`, that lead to
+/// two rooms, each with a way back.
+const DOORS: &str = "\
+use std::traits::locked_door;
+view ego_view { file = \"ego.agv\"; }
+object ego { location = path; view = ego_view; x = 80; y = 140; }
+object iron { words = \"iron\"; name = \"an iron key\"; location = ego; }
+object brass { words = \"brass\"; name = \"a brass key\"; location = ego; }
+object door : Door {
+    words = \"door\"; location = path; description = \"A door.\";
+    leads_to = hut; arrive_x = 30; arrive_y = 150;
+}
+object gate : LockedDoor {
+    words = \"gate\"; location = path; description = \"A gate.\"; key = iron;
+    leads_to = yard; arrive_x = 120; arrive_y = 100;
+    method opened() { print(\"<opened>\"); }
+    method closed() { print(\"<closed>\"); }
+    method locked() { print(\"<locked>\"); }
+    method unlocked() { print(\"<unlocked>\"); }
+}
+object stairs { words = \"stairs\"; location = hut; on traverse { ego.move_to(path, 60, 145); } }
+verb leave { grammar = \"leave\"; default { ego.move_to(path, 61, 146); } }
+verb force { grammar = \"force\"; default { gate.open(); } }
+verb pass { grammar = \"pass\"; default { gate.traverse(); print(\"never\"); } }
+verb state {
+    grammar = \"state\";
+    default {
+        if gate.$open { print(\"open\"); } else { print(\"shut\"); }
+        if gate.$locked { print(\"locked\"); } else { print(\"unlocked\"); }
+    }
+}
+room path { on enter { print(\"path\"); } }
+room hut { on enter { print(\"hut\"); } }
+room yard { on enter { print(\"yard\"); } }
+";
+
+/// Where `ego` is standing.
+fn stands(game: &Machine) -> (u8, u8) {
+    (game.objects[0].x, game.objects[0].y)
+}
+
+#[test]
+fn an_open_door_leads_to_its_room() {
+    let mut game = play(DOORS);
+    for line in ["enter door", "go through door"] {
+        assert_eq!(says(&mut game, line), ["It is shut."], "{line}");
+        assert_eq!(stands(&game), (80, 140), "{line}");
+    }
+    assert_eq!(says(&mut game, "examine door"), ["A door.", "It is shut."]);
+    assert_eq!(says(&mut game, "open door"), ["You open it."]);
+    assert_eq!(says(&mut game, "examine door"), ["A door.", "It is open."]);
+    for line in ["enter door", "go through door"] {
+        assert_eq!(says(&mut game, line), ["hut"], "{line}");
+        assert_eq!(stands(&game), (30, 150), "{line}");
+        // The way back is the game's own. The door stays open.
+        assert_eq!(says(&mut game, "enter stairs"), ["path"]);
+        assert_eq!(stands(&game), (60, 145));
+    }
+    assert_eq!(says(&mut game, "close door"), ["You close it."]);
+    assert_eq!(says(&mut game, "enter door"), ["It is shut."]);
+    // It has no lock.
+    let said = says(&mut game, "unlock door with iron");
+    assert_eq!(said, ["That doesn't work."]);
+}
+
+#[test]
+fn a_locked_door_has_one_state_of_being_open() {
+    let mut game = play(DOORS);
+    for (line, said) in [
+        ("state", &["shut", "locked"][..]),
+        ("open gate", &["It is locked."]),
+        ("enter gate", &["It is shut."]),
+        ("unlock gate with brass", &["That doesn't work."]),
+        ("unlock gate with iron", &["You unlock it.", "<unlocked>"]),
+        // Unlocking it does not open it.
+        ("enter gate", &["It is shut."]),
+        ("state", &["shut", "unlocked"]),
+        ("open gate", &["You open it.", "<opened>"]),
+        ("state", &["open", "unlocked"]),
+        ("examine gate", &["A gate.", "It is open."]),
+        ("lock gate with iron", &["You have to close it first."]),
+    ] {
+        assert_eq!(says(&mut game, line), said, "{line}");
+        assert_eq!(stands(&game), (80, 140), "{line}");
+    }
+    assert_eq!(says(&mut game, "enter gate"), ["yard"]);
+    assert_eq!(stands(&game), (120, 100));
+    assert_eq!(says(&mut game, "leave"), ["path"]);
+    for (line, said) in [
+        ("close gate", &["You close it.", "<closed>"][..]),
+        ("lock gate with iron", &["You lock it.", "<locked>"]),
+        ("enter gate", &["It is shut."]),
+        ("force", &["<unlocked>", "<opened>"]),
+        ("force", &[]),
+        ("enter gate", &["yard"]),
+    ] {
+        assert_eq!(says(&mut game, line), said, "{line}");
+    }
+}
+
+#[test]
+fn a_game_takes_ego_through_a_door() {
+    // Even one that is locked, which it leaves as it is. The handler ends
+    // there.
+    let mut game = play(DOORS);
+    assert_eq!(says(&mut game, "pass"), ["yard"]);
+    assert_eq!(stands(&game), (120, 100));
+    assert_eq!(says(&mut game, "state"), ["shut", "locked"]);
+}
+
+#[test]
+fn doors_are_saved_restored_and_restarted() {
+    let mut game = play(DOORS);
+    let locked = game.save();
+    says(&mut game, "force");
+    says(&mut game, "enter gate");
+    let through = game.save();
+    game.restore(&locked);
+    game.settle();
+    game.printed();
+    assert_eq!(says(&mut game, "state"), ["shut", "locked"]);
+    assert_eq!(says(&mut game, "enter gate"), ["It is shut."]);
+    game.restore(&through);
+    game.settle();
+    game.printed();
+    assert_eq!(stands(&game), (120, 100));
+    assert_eq!(says(&mut game, "state"), ["open", "unlocked"]);
+    says(&mut game, "leave");
+    assert_eq!(says(&mut game, "enter gate"), ["yard"]);
+    game.restart();
+    assert_eq!(game.printed(), ["path"]);
+    assert_eq!(stands(&game), (80, 140));
+    assert_eq!(says(&mut game, "state"), ["shut", "locked"]);
+}
+
+#[test]
+fn doors_need_ego_to_have_a_view_only_when_used() {
+    let seen = "view ego_view { file = \"ego.agv\"; } room r {} \
+                object ego { location = r; view = ego_view; x = 80; y = 140; } ";
+    let unseen = "room r {} object ego { location = r; } ";
+    for (module, name, key) in [
+        ("door", "Door", ""),
+        ("locked_door", "LockedDoor", "key = k; "),
+    ] {
+        let import = format!("use std::traits::{module}; ");
+        let used = format!(
+            "object k {{ words = \"k\"; name = \"a key\"; }} \
+             object d : {name} {{ words = \"d\"; location = r; description = \"A door.\"; \
+             {key}leads_to = r; arrive_x = 1; arrive_y = 150; }} "
+        );
+        for ego in [seen, unseen] {
+            let mut game = play(&format!("{import}{ego}"));
+            assert_eq!(says(&mut game, "enter"), ["I don't understand."]);
+        }
+        let mut game = play(&format!("{import}{used}{seen}"));
+        assert_eq!(says(&mut game, "open d").len(), 1);
+        let found = errors(&format!("{import}{used}{unseen}"));
+        assert_eq!(found.matches("error: ").count(), 1, "{found}");
+        let line = "ego.move_to(self.leads_to, self.arrive_x, self.arrive_y);";
+        assert!(found.contains("--> std/traits/door.qv:"), "{found}");
+        assert!(found.contains(line), "{found}");
+        assert!(found.contains("--> game.qv:1:"), "{found}");
+    }
 }

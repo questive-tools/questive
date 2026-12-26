@@ -1,0 +1,5 @@
+// A door with a lock.
+use std::traits::door;
+use std::traits::lockable;
+
+trait LockedDoor : Door, Lockable {}

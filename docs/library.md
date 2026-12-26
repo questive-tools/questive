@@ -188,3 +188,84 @@ method try_unlock() {
     }
 }
 ```
+
+### `Door`
+
+`std::traits::door`, which imports `std::verbs::traverse` and `std::traits::openable`. A door to another room, which the player goes through by typing `enter door` or `go through door`. It has everything that `Openable` has, and:
+
+| | | |
+|---|---|---|
+| Property | `leads_to` | The room it leads to, which each object has to give. |
+| Property | `arrive_x` | Where the player stands on arriving, as for `ego.move_to`. Each object has to give both. |
+| Property | `arrive_y` | |
+| Method | `traverse()` | Takes the player there, open or not, and prints nothing. |
+| Method | `try_traverse()` | Takes the player there if it is open, or says that it is shut. |
+| Responds to | `traverse` | Calls `try_traverse()`. |
+
+- **`ego` needs a `view`** in a game that has a door, since it arrives at a position. Importing the module without having a door needs none.
+- **A door has one side.** The way back is another object, or an exit of the room it leads to.
+- **Only a command goes through it.** Walking into it does nothing.
+- **`traverse()` ends the handler that calls it,** as `ego.move_to` does. What comes after it does not run, so do anything else first.
+
+### `LockedDoor`
+
+`std::traits::locked_door`, which imports `std::traits::door` and `std::traits::lockable`. A door with a lock. It has everything that `Door` and `Lockable` have, and nothing else. It starts shut and locked.
+
+This is a lighthouse, whose stairs lead back to the beach:
+
+```text
+use std::traits::locked_door;
+
+view ego_view {
+    file = "ego.agv";
+}
+
+object ego {
+    location = beach;
+    view = ego_view;
+    x = 80;
+    y = 140;
+}
+
+object latchkey {
+    words = "key", "latchkey";
+    name = "a brass latchkey";
+    location = ego;
+}
+
+object door : LockedDoor {
+    words = "door";
+    location = beach;
+    description = "It is a stout oak door.";
+    key = latchkey;
+    opens_text = "The door swings open.";
+    leads_to = lamp_room;
+    arrive_x = 46;
+    arrive_y = 146;
+}
+
+verb traverse {
+    grammar = "climb <object>";
+}
+
+object stairs {
+    words = "stairs", "steps";
+    location = lamp_room;
+
+    on traverse {
+        ego.move_to(beach, 138, 126);
+    }
+}
+
+room beach {
+    on enter {
+        print("You are on the beach.");
+    }
+}
+
+room lamp_room {
+    on enter {
+        print("You are in the lamp room.");
+    }
+}
+```

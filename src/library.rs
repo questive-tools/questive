@@ -19,7 +19,12 @@ const MODULES: &[(&str, &str)] = &[
         "traits/described",
         include_str!("../std/traits/described.qv"),
     ),
+    ("traits/door", include_str!("../std/traits/door.qv")),
     ("traits/lockable", include_str!("../std/traits/lockable.qv")),
+    (
+        "traits/locked_door",
+        include_str!("../std/traits/locked_door.qv"),
+    ),
     ("traits/openable", include_str!("../std/traits/openable.qv")),
     ("verbs/close", include_str!("../std/verbs/close.qv")),
     ("verbs/examine", include_str!("../std/verbs/examine.qv")),
