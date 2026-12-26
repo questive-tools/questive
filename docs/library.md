@@ -63,7 +63,7 @@ A trait's module imports the verbs that the trait responds to, and the other tra
 
 An object can replace any property, handler or method that a trait gives it. The library's handlers only call a method, so it is best to replace the method: that also changes what happens when something else calls it, and the new one can call the library's, as in `Described::describe();`.
 
-To give several objects the same changes, declare a trait with another name that has the library's:
+A game cannot reopen a library trait. To give several objects the same changes, declare a trait with another name that has the library's:
 
 ```text
 trait Humming : Described {
