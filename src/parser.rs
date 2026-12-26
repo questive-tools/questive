@@ -103,6 +103,13 @@ const LISTS: &[&str] = &["words", "grammar"];
 /// Words that are never names. Other keywords are recognized by position.
 const RESERVED: &[&str] = &["false", "true", "with"];
 
+/// Whether `word` can be a name.
+pub(crate) fn is_name(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !RESERVED.contains(&word)
+}
+
 /// The method `with` takes, which is not reserved.
 const SUSPEND_CONTROL: &str = "suspend_control";
 

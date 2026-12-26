@@ -2011,3 +2011,183 @@ fn diagnostics_name_built_in_files() {
     assert!(stderr.contains("game.qv:2:13\n"), "{stderr}");
     assert!(stderr.contains("--> std/verbs/look.qv:5:5\n"), "{stderr}");
 }
+
+#[test]
+fn the_library_is_listed_and_printed() {
+    let out = qvc(&["--list-std"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let modules = String::from_utf8(out.stdout).unwrap();
+    assert!(modules.lines().any(|module| module == "std::verbs::look"));
+    assert!(modules.lines().is_sorted(), "{modules}");
+    // Every module that is listed can be printed and imported.
+    for module in modules.lines() {
+        let out = qvc(&["--print-std", module]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        let path = module.replace("::", "/");
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("{path}.qv"));
+        assert_eq!(out.stdout, std::fs::read(file).unwrap());
+    }
+}
+
+#[test]
+fn a_library_in_a_directory_is_listed_and_printed() {
+    let modules = [
+        ("verbs/look.qv", "// Another\n"),
+        ("traits/deep/thing.qv", ""),
+        ("top.qv", ""),
+        // None of these can be imported.
+        ("README.md", ""),
+        ("my-notes.qv", ""),
+        ("true.qv", ""),
+        (".git/hidden.qv", ""),
+        ("a-b/thing.qv", ""),
+        ("folder.qv/inside.qv", ""),
+    ];
+    let (_, library) = library_game("std_list", &modules);
+    #[cfg(unix)]
+    {
+        // A link back to a directory above, and one that leads nowhere.
+        std::os::unix::fs::symlink(&library, library.join("traits/again")).unwrap();
+        std::os::unix::fs::symlink("nowhere", library.join("broken.qv")).unwrap();
+    }
+    let library = library.to_str().unwrap();
+    let out = qvc(&["--std-dir", library, "--list-std"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "std::top\nstd::traits::deep::thing\nstd::verbs::look\n"
+    );
+    let out = qvc(&["--std-dir", library, "--print-std", "std::verbs::look"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(out.stdout, b"// Another\n");
+    // The built-in library is not used for what the directory does not have.
+    let out = qvc(&["--std-dir", library, "--print-std", "std::verbs::examine"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(stderr(&out).starts_with("error: cannot read `"));
+
+    let missing = format!("{library}/none");
+    let out = qvc(&["--std-dir", &missing, "--list-std"]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = stderr(&out);
+    assert!(
+        stderr.starts_with("error: cannot read the standard library in `"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn only_modules_are_printed() {
+    let (_, library) = library_game("std_print", &[("lib/look.qv", LOOK)]);
+    std::fs::write(library.with_file_name("outside.qv"), "secret").unwrap();
+    let library = library.to_str().unwrap();
+    let names = [
+        "",
+        "std",
+        "std::",
+        "verbs::look",
+        "std::verbs",
+        "std::verbs/look",
+        "std::..::outside",
+        "std::../outside",
+        "std::missing",
+    ];
+    for name in names {
+        let out = qvc(&["--print-std", name]);
+        assert_eq!(out.status.code(), Some(1), "{name}");
+        assert!(out.stdout.is_empty(), "{name}");
+        let expected = format!("error: the standard library has no module `{name}`\n");
+        assert!(stderr(&out).starts_with(&expected), "{}", stderr(&out));
+        let out = qvc(&["--std-dir", library, "--print-std", name]);
+        assert_eq!(out.status.code(), Some(1), "{name}");
+        assert!(out.stdout.is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn an_exported_library_gives_the_same_game() {
+    let (path, _) = library_game("std_export", &[]);
+    let dir = path.with_file_name("exported");
+    let _ = std::fs::remove_dir_all(&dir);
+    let dir = dir.join("nested");
+    let export = dir.to_str().unwrap();
+    let out = qvc(&["--export-std", export]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(out.stdout.is_empty() && out.stderr.is_empty());
+    let listed = |args: &[&str]| qvc(args).stdout;
+    assert_eq!(
+        listed(&["--list-std"]),
+        listed(&["--std-dir", export, "--list-std"])
+    );
+    let game = library_build(&path, "built_in", &[]);
+    assert!(game == library_build(&path, "from_export", &["--std-dir", export]));
+
+    // It does not replace files, and then writes nothing.
+    let look = dir.join("verbs").join("look.qv");
+    std::fs::write(&look, "mine").unwrap();
+    std::fs::write(dir.join("extra.qv"), "also mine").unwrap();
+    let out = qvc(&["--export-std", export]);
+    assert_eq!(out.status.code(), Some(1));
+    let message = stderr(&out);
+    assert!(
+        message.contains("already contains files that would be replaced: `verbs/look.qv`"),
+        "{message}"
+    );
+    assert_eq!(std::fs::read(&look).unwrap(), b"mine");
+    let out = qvc(&["--force", "--export-std", export]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(std::fs::read(&look).unwrap(), LOOK.as_bytes());
+    assert_eq!(std::fs::read(dir.join("extra.qv")).unwrap(), b"also mine");
+
+    // It never replaces a directory.
+    std::fs::remove_file(&look).unwrap();
+    std::fs::create_dir(&look).unwrap();
+    let out = qvc(&["--force", "--export-std", export]);
+    assert_eq!(out.status.code(), Some(1));
+    let message = stderr(&out);
+    assert!(
+        message.contains("contains directories named like library files: `verbs/look.qv`"),
+        "{message}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn exporting_replaces_links_and_does_not_follow_them() {
+    let (path, library) = library_game("std_export_link", &[("verbs/look.qv", "")]);
+    let target = path.with_file_name("target.qv");
+    std::fs::write(&target, "precious").unwrap();
+    let look = library.join("verbs/look.qv");
+    std::fs::remove_file(&look).unwrap();
+    std::os::unix::fs::symlink(&target, &look).unwrap();
+    let export = library.to_str().unwrap();
+    assert_eq!(qvc(&["--export-std", export]).status.code(), Some(1));
+    assert!(qvc(&["-f", "--export-std", export]).status.success());
+    assert_eq!(std::fs::read(&target).unwrap(), b"precious");
+    assert_eq!(std::fs::read(&look).unwrap(), LOOK.as_bytes());
+}
+
+#[test]
+fn library_options_are_used_alone() {
+    let wrong: &[&[&str]] = &[
+        &["--list-std", "game.qv"],
+        &["--list-std", "--check"],
+        &["--list-std", "--force"],
+        &["--list-std", "--windowed"],
+        &["--list-std", "--print-std", "std::verbs::look"],
+        &["--list-std", "--export-std", "lib"],
+        &["--print-std", "std::verbs::look", "game.qv"],
+        &["--print-std", "std::verbs::look", "-o", "out"],
+        &["--print-std", "std::verbs::look", "--force"],
+        &["--print-std", "std::verbs::look", "--export-std", "lib"],
+        &["--export-std", "lib", "game.qv"],
+        &["--export-std", "lib", "--run"],
+        &["--export-std", "lib", "--std-dir", "other"],
+        &["--print-std"],
+        &["--export-std"],
+    ];
+    for args in wrong {
+        let out = qvc(args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
+    }
+}

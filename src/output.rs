@@ -22,6 +22,9 @@ pub enum OutputError {
     Conflicts(Vec<String>),
     /// Entries that cannot be replaced because they are directories.
     Directories(Vec<String>),
+    /// Entries where the files need directories, and which are something
+    /// else, such as links.
+    NotDirectories(Vec<String>),
     /// A file system operation failed.
     Io { path: PathBuf, error: io::Error },
 }
@@ -68,16 +71,19 @@ pub fn write_files(dir: &Path, files: &[OutputFile], overwrite: bool) -> Result<
     }
     for file in files {
         let path = dir.join(file.name);
-        // `create_new` fails rather than following anything that appeared
-        // at this path since the preflight.
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .and_then(|mut out| out.write_all(&file.data))
-            .map_err(io_error(&path))?;
+        create(&path, &file.data).map_err(io_error(&path))?;
     }
     Ok(())
+}
+
+/// Writes a new file. `create_new` fails rather than following anything that
+/// appeared at this path since it was found to be free.
+pub(crate) fn create(path: &Path, data: &[u8]) -> io::Result<()> {
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?
+        .write_all(data)
 }
 
 #[cfg(test)]

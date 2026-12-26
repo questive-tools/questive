@@ -50,6 +50,16 @@ qvc --std-dir my-stdlib hello.qv -o hello
 
 `use std::verbs::look;` then imports `my-stdlib/verbs/look.qv`. This replaces the whole library: a module that is not in the directory is an error, even if it is built in.
 
+To read the built-in library, or to start one of your own from it:
+
+```sh
+qvc --list-std                        # list the modules
+qvc --print-std std::verbs::look      # print the source of one
+qvc --export-std my-stdlib            # write them all to my-stdlib/, for --std-dir
+```
+
+`--export-std` refuses to replace existing files unless `--force` is given. With `--std-dir`, `--list-std` and `--print-std` show that library instead.
+
 `qvc` refuses to replace existing game files in the output directory, comparing names without regard to case, and writes nothing in that case. Use `--force` (`-f`) to replace them. Other files in the directory, such as an interpreter's, are always kept.
 
 The output contains game data only. To play it, copy in the files of an AGI 2 interpreter, or open the directory in [ScummVM](https://www.scummvm.org/). Interpreter files are not part of Questive; see [the AGI backend](https://github.com/questive-tools/questive/blob/main/docs/agi-backend.md).
