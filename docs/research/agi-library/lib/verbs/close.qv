@@ -1,0 +1,8 @@
+// Closing something.
+verb close {
+    grammar = "close <object>", "shut <object>";
+
+    default {
+        print("You can't close that.");
+    }
+}

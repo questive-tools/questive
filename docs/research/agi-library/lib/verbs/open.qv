@@ -1,0 +1,8 @@
+// Opening something.
+verb open {
+    grammar = "open <object>";
+
+    default {
+        print("You can't open that.");
+    }
+}

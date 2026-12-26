@@ -1,0 +1,81 @@
+// Something that opens and closes, and has a lock with one key.
+use lib::traits::openable;
+use lib::verbs::unlock;
+use lib::verbs::lock;
+
+trait Lockable : Openable {
+    property key : object;
+    property locked_text : string = "It is locked.";
+    property unlocked_text : string = "It is not locked.";
+    property unlocks_text : string = "You unlock it.";
+    property locks_text : string = "You lock it.";
+    property must_shut_text : string = "You have to close it first.";
+
+    var $locked = true;
+
+    on unlock(self.key) {
+        self.try_unlock();
+    }
+
+    on lock(self.key) {
+        self.try_lock();
+    }
+
+    method try_open() {
+        if $locked {
+            print(self.locked_text);
+        } else {
+            Openable::try_open();
+        }
+    }
+
+    method try_unlock() {
+        if $locked {
+            print(self.unlocks_text);
+            self.unlock();
+        } else {
+            print(self.unlocked_text);
+        }
+    }
+
+    method try_lock() {
+        if $open {
+            print(self.must_shut_text);
+        } else if $locked {
+            print(self.locked_text);
+        } else {
+            print(self.locks_text);
+            self.lock();
+        }
+    }
+
+    // Does nothing if it is unlocked.
+    method unlock() {
+        if $locked {
+            $locked = false;
+            self.unlocked();
+        }
+    }
+
+    // Does nothing if it is locked, or open.
+    method lock() {
+        if !$locked && !$open {
+            $locked = true;
+            self.locked();
+        }
+    }
+
+    // Unlocks it first, if it has to. If unlocked() locks it again, it stays
+    // shut, so that it is never both open and locked.
+    method open() {
+        self.unlock();
+
+        if !$locked {
+            Openable::open();
+        }
+    }
+
+    method unlocked() {}
+
+    method locked() {}
+}
