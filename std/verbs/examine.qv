@@ -1,0 +1,8 @@
+// Looking at one thing.
+verb examine {
+    grammar = "examine <object>", "look at <object>";
+
+    default {
+        print("You see nothing special about it.");
+    }
+}

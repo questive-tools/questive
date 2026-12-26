@@ -1,0 +1,14 @@
+// Something that has a description.
+use std::verbs::examine;
+
+trait Described {
+    property description : string;
+
+    on examine {
+        self.describe();
+    }
+
+    method describe() {
+        print(self.description);
+    }
+}

@@ -100,16 +100,17 @@ pub fn load(main: Main, host: &mut dyn Host) -> (Option<Loaded>, Report) {
         .insert((false, main.identity), State::Loading(id));
     loader.stack.push((id, None));
     loader.visit(id);
-    let program = if loader.diagnostics.iter().any(Diagnostic::is_error) {
-        None
-    } else {
-        Some(Loaded {
-            program: Program {
-                items: loader.expand(id),
-            },
-            identities: loader.identities,
-        })
-    };
+    let mut program = None;
+    if !loader.diagnostics.iter().any(Diagnostic::is_error) {
+        let items = loader.expand(id);
+        loader.check_traits(&items);
+        if !loader.diagnostics.iter().any(Diagnostic::is_error) {
+            program = Some(Loaded {
+                program: Program { items },
+                identities: loader.identities,
+            });
+        }
+    }
     (program, Report::new(loader.files, loader.diagnostics))
 }
 
@@ -335,6 +336,36 @@ impl Loader<'_> {
             );
         }
         diagnostic.with_note("files cannot import each other in a cycle")
+    }
+
+    /// Reports each trait of the project's own that has the name of one in
+    /// the standard library, which it would otherwise reopen.
+    fn check_traits(&mut self, items: &[Item]) {
+        let traits = items.iter().filter_map(|item| match item {
+            Item::Trait(decl) => Some(&decl.name),
+            _ => None,
+        });
+        let (library, own): (Vec<_>, Vec<_>) = traits.partition(|name| {
+            let file = self.files.file_of(name.span).expect("a declared name");
+            self.in_library[file.index()]
+        });
+        for name in own {
+            let Some(first) = library.iter().find(|first| first.name == name.name) else {
+                continue;
+            };
+            self.diagnostics.push(
+                Diagnostic::error(format!(
+                    "the standard library already has a trait `{}`",
+                    name.name
+                ))
+                .with_span(name.span)
+                .with_note_at(first.span, "it is declared here, and cannot be reopened")
+                .with_note(format!(
+                    "a trait with another name can have it, as in `trait My{0} : {0} {{ ... }}`",
+                    name.name
+                )),
+            );
+        }
     }
 
     /// The declarations of a file, with each first import replaced by the
@@ -709,21 +740,76 @@ room m {}
     }
 
     #[test]
+    fn a_library_trait_is_not_reopened() {
+        // Wherever the import is.
+        for (main, other) in [
+            (
+                "use std::traits::described;\ntrait Described {}\n",
+                "room o {}\n",
+            ),
+            (
+                "trait Described {}\nuse std::traits::described;\n",
+                "room o {}\n",
+            ),
+            (
+                "use other;\ntrait Described {}\n",
+                "use std::traits::described;\n",
+            ),
+        ] {
+            let mut host = memory(&[("main.qv", main), ("other.qv", other)]);
+            let (program, report) = load_main(&mut host);
+            assert!(program.is_none(), "{main}");
+            assert_eq!(report.diagnostics.len(), 1, "{main}");
+            let found = &report.diagnostics[0];
+            assert_eq!(
+                found.message,
+                "the standard library already has a trait `Described`"
+            );
+            let place = |span: Span| {
+                let file = report.files.file(report.files.file_of(span).unwrap());
+                (file.name().to_string(), report.files.slice(span))
+            };
+            let at = ("main.qv".to_string(), "Described");
+            assert_eq!(place(found.span.unwrap()), at);
+            let first = found.notes[0].span.unwrap();
+            let at = ("std/traits/described.qv".to_string(), "Described");
+            assert_eq!(place(first), at);
+        }
+    }
+
+    #[test]
+    fn other_traits_can_be_declared_and_reopened() {
+        for main in [
+            // One that has the library's, and is reopened.
+            "use std::traits::described;\ntrait MyDescribed : Described {}\ntrait MyDescribed {}\n",
+            // One with the name of a library trait that is not imported.
+            "use std::verbs::examine;\ntrait Described {}\ntrait Described {}\n",
+        ] {
+            let (program, report) = load_main(&mut memory(&[("main.qv", main)]));
+            assert!(report.diagnostics.is_empty(), "{}", rendered(&report));
+            assert!(program.is_some());
+        }
+    }
+
+    #[test]
     fn a_missing_module_lists_those_there_are() {
         let mut host = memory(&[("main.qv", "use std::verbs;\n")]);
         let (program, report) = load_main(&mut host);
         assert!(program.is_none());
+        let rendered = rendered(&report);
+        let (error, modules) = rendered.split_once("  = note: ").unwrap();
         assert_eq!(
-            rendered(&report),
+            error,
             "\
 error: the standard library has no module `std::verbs`
  --> main.qv:1:1
   |
 1 | use std::verbs;
   | ^^^^^^^^^^^^^^^
-  = note: its modules are: `std::verbs::look`
 "
         );
+        assert!(modules.starts_with("its modules are: `std::"), "{modules}");
+        assert!(modules.contains(", `std::verbs::look`"), "{modules}");
     }
 
     /// A chain of imports `main.qv`, `f1.qv`, ..., `f{depth}.qv`, each

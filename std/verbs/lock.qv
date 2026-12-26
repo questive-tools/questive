@@ -1,0 +1,8 @@
+// Locking something with something the player carries.
+verb lock {
+    grammar = "lock <object> with <held>";
+
+    default {
+        print("That doesn't work.");
+    }
+}
