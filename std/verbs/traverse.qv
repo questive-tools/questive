@@ -1,0 +1,9 @@
+// Going through something, such as a door. It is not called enter, as that is
+// an event.
+verb traverse {
+    grammar = "enter <object>", "go through <object>";
+
+    default {
+        print("You can't go in there.");
+    }
+}

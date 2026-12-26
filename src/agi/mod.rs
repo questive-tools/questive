@@ -15,7 +15,7 @@ mod patrol;
 pub mod picture;
 mod play;
 #[cfg(test)]
-mod sim;
+pub(crate) mod sim;
 pub mod v2;
 mod verbs;
 pub mod view;

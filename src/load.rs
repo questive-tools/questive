@@ -713,17 +713,20 @@ room m {}
         let mut host = memory(&[("main.qv", "use std::verbs;\n")]);
         let (program, report) = load_main(&mut host);
         assert!(program.is_none());
+        let rendered = rendered(&report);
+        let (error, modules) = rendered.split_once("  = note: ").unwrap();
         assert_eq!(
-            rendered(&report),
+            error,
             "\
 error: the standard library has no module `std::verbs`
  --> main.qv:1:1
   |
 1 | use std::verbs;
   | ^^^^^^^^^^^^^^^
-  = note: its modules are: `std::verbs::look`
 "
         );
+        assert!(modules.starts_with("its modules are: `std::"), "{modules}");
+        assert!(modules.contains(", `std::verbs::look`"), "{modules}");
     }
 
     /// A chain of imports `main.qv`, `f1.qv`, ..., `f{depth}.qv`, each

@@ -2130,7 +2130,8 @@ fn an_exported_library_gives_the_same_game() {
     assert_eq!(out.status.code(), Some(1));
     let message = stderr(&out);
     assert!(
-        message.contains("already contains files that would be replaced: `verbs/look.qv`"),
+        message.contains("already contains files that would be replaced: ")
+            && message.contains("`verbs/look.qv`"),
         "{message}"
     );
     assert_eq!(std::fs::read(&look).unwrap(), b"mine");

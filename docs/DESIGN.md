@@ -1474,7 +1474,7 @@ So a room's `on examine` is for objects that say nothing of their own, and canno
 
 ### The standard library
 
-For M11 (#236). Importing the library, `--std-dir`, `std::verbs::look` and the licence (#238), and the options that list, print and export the library (#239), are implemented, as is checking for a view (#240), and the rest is not yet. The library is Questive source that comes with `qvc`: verbs and traits that most adventure games would otherwise declare for themselves. It needs no new language features, and one [change to how traits are checked](#checking-for-a-view). A prototype of it, and what it costs on AGI, are in [the research](research/agi-library.md).
+For M11 (#236). Importing the library, `--std-dir` and the licence (#238), the options that list, print and export the library (#239), checking for a view (#240), and the verbs and `Described` (#241) are implemented, and the other traits are not yet. [The library's reference](library.md) describes what there is. The library is Questive source that comes with `qvc`: verbs and traits that most adventure games would otherwise declare for themselves. It needs no new language features, and one [change to how traits are checked](#checking-for-a-view). A prototype of it, and what it costs on AGI, are in [the research](research/agi-library.md).
 
 ```text
 use std::traits::lockable;
@@ -1554,7 +1554,7 @@ The player can now examine the chest, unlock, open, close and lock it, and each 
 
 **Where it is.**
 
-- **It is built into `qvc`,** and into the compiler for web pages, so that both work with nothing else to install. Its files are ordinary `.qv` files in the repository's `std` directory: `std::traits::door` is `std/traits/door.qv`. A page of documentation describes each verb, trait, property and method.
+- **It is built into `qvc`,** and into the compiler for web pages, so that both work with nothing else to install. Its files are ordinary `.qv` files in the repository's `std` directory: `std::traits::door` is `std/traits/door.qv`. [A page of documentation](library.md) describes each verb, trait, property and method.
 - **`--std-dir DIR` uses another library instead,** as in `qvc --std-dir ./my-stdlib game.qv -o build`. `use std::traits::door;` is then `DIR/traits/door.qv`. It replaces the whole library: a module that is not in `DIR` is an error, and is never taken from the one built in. So a game can have a library with every message in lower case, or try out a new one.
 - **To read it or change it:** `qvc --list-std` lists the modules, `qvc --print-std std::traits::door` prints one, and `qvc --export-std DIR` writes them all to a directory, ready for `--std-dir`. It does not replace files that exist, unless `--force` is given, and changes nothing outside `DIR`: a link inside it is never followed. The first two also work with `--std-dir`, where files that no `use` can name, such as `README.md`, are not listed.
 - **Library files import only library files,** as `use std::...;`. Any other `use` in one is an error, so that a library never depends on the game it is in.

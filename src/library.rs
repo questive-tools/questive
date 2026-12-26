@@ -14,7 +14,19 @@ use crate::parser::is_name;
 
 /// The built-in modules, sorted by path: the path of each in the `std`
 /// directory, without `.qv`, and its source.
-const MODULES: &[(&str, &str)] = &[("verbs/look", include_str!("../std/verbs/look.qv"))];
+const MODULES: &[(&str, &str)] = &[
+    (
+        "traits/described",
+        include_str!("../std/traits/described.qv"),
+    ),
+    ("verbs/close", include_str!("../std/verbs/close.qv")),
+    ("verbs/examine", include_str!("../std/verbs/examine.qv")),
+    ("verbs/lock", include_str!("../std/verbs/lock.qv")),
+    ("verbs/look", include_str!("../std/verbs/look.qv")),
+    ("verbs/open", include_str!("../std/verbs/open.qv")),
+    ("verbs/traverse", include_str!("../std/verbs/traverse.qv")),
+    ("verbs/unlock", include_str!("../std/verbs/unlock.qv")),
+];
 
 /// How deep a library's directories can be nested, to be listed. There is no
 /// such limit on what a `use` can import.
@@ -273,6 +285,9 @@ pub(crate) fn built_in_modules() -> impl Iterator<Item = String> {
 }
 
 #[cfg(test)]
+mod play;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::ast::Item;
@@ -484,6 +499,33 @@ mod tests {
         }
         let (_, message) = listing_error(&dir);
         assert!(message.starts_with("it has more than 10000 directories"));
+    }
+
+    #[test]
+    fn the_reference_describes_every_module() {
+        let page = include_str!("../docs/library.md");
+        for (path, text) in MODULES {
+            let name = format!("`std::{}`", path.replace('/', "::"));
+            assert!(page.contains(&name), "{name}");
+            // A verb has a row with its sentences and its answer.
+            let Some(verb) = path.strip_prefix("verbs/") else {
+                continue;
+            };
+            let row = page
+                .lines()
+                .find(|line| line.starts_with(&format!("| {name} |")));
+            let row = row.unwrap_or_else(|| panic!("no row for {verb}"));
+            let code = text.lines().filter(|line| !line.starts_with("//"));
+            let strings: Vec<_> = code
+                .flat_map(|line| line.split('"').skip(1).step_by(2))
+                .collect();
+            let (answer, sentences) = strings.split_last().unwrap();
+            let sentences: Vec<_> = sentences.iter().map(|s| format!("`{s}`")).collect();
+            assert_eq!(
+                row,
+                format!("| {name} | {} | {answer} |", sentences.join(", "))
+            );
+        }
     }
 
     #[test]
