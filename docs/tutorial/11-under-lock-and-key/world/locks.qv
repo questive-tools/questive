@@ -1,0 +1,41 @@
+// What everything with a lock does. A trait is not an object, and is nowhere
+// in the game by itself: an object has it by naming it, as the chest does
+// with object chest : Locked, and then has everything that is in here.
+trait Locked {
+    // What differs from one object to the next. Each object must give the
+    // first two, and can leave the last as it is.
+    property opened_by : object;
+    property shut_text : string;
+    property open_text : string = "It stands open.";
+
+    // Every object with the trait has an $open of its own.
+    var $open = false;
+
+    on examine {
+        if $open {
+            print(self.open_text);
+        } else {
+            print(self.shut_text);
+        }
+    }
+
+    // self is the object that has the trait, so this is only for that
+    // object's own key. With anything else, the verb's default runs.
+    on unlock(self.opened_by) {
+        if $open {
+            print("It is open already.");
+        } else {
+            self.open();
+        }
+    }
+
+    // What happens when it opens, and nothing if it is open already, so that
+    // anything can call it. An object can replace this with an open() of its
+    // own.
+    method open() {
+        if !$open {
+            $open = true;
+            print("The key grates in the lock, and turns.");
+        }
+    }
+}

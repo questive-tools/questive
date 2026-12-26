@@ -1,0 +1,61 @@
+// The commands of this game, besides take, drop and inventory, which every
+// game has. Each verb has the sentences the player can type for it, and what
+// it does by default, when nothing in the game responds in its own way.
+
+// Rooms and areas respond to this one, as it names no object.
+verb look {
+    grammar = "look", "look around";
+
+    default {
+        print("You see nothing unusual.");
+    }
+}
+
+// <object> is any object that is here, or that you carry.
+verb examine {
+    grammar = "examine <object>", "look at <object>";
+
+    default {
+        print("You see nothing special about it.");
+    }
+}
+
+// <held> is an object you must be carrying.
+verb read {
+    grammar = "read <held>";
+
+    default {
+        print("There is nothing written on it.");
+    }
+}
+
+// Two objects: what to unlock, and what to unlock it with.
+verb unlock {
+    grammar = "unlock <object> with <held>", "open <object> with <held>";
+
+    default {
+        print("That doesn't work.");
+    }
+}
+
+// All of these are the same command, so that you need not guess the word.
+verb climb {
+    grammar =
+        "climb <object>",
+        "enter <object>",
+        "go up <object>",
+        "go down <object>";
+
+    default {
+        print("You can't go there.");
+    }
+}
+
+// More ways to say take and drop. They have a default already.
+verb take {
+    grammar = "pick up <object>";
+}
+
+verb drop {
+    grammar = "put down <held>";
+}

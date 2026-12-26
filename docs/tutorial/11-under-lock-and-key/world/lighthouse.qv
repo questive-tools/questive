@@ -1,0 +1,82 @@
+// The lighthouse: its door, the latchkey that opens it, and the lamp room at
+// the top of the stairs.
+
+// The beach's picture shows the door, so it needs no view. It opens as the
+// trait says, so all it has of its own is what lies behind it.
+object door : Locked {
+    words = "door";
+    location = beach;
+    opened_by = latchkey;
+    shut_text = "It is a stout oak door, at the top of the path. A small anchor is stamped on its brass lock.";
+
+    method go_in() {
+        if $open {
+            ego.move_to(lamp_room, 46, 146);
+        } else {
+            print("You climb the path to the lighthouse, but its door is locked. You come back down to the beach.");
+        }
+    }
+
+    on climb {
+        self.go_in();
+    }
+}
+
+// The lighthouse was declared in world/chest.qv. Climbing it means going in
+// by its door.
+object lighthouse {
+    on climb {
+        door.go_in();
+    }
+}
+
+// It is in the chest, so it is nowhere until the chest is opened.
+object latchkey {
+    name = "a brass latchkey";
+    words = "latchkey";
+    view = latchkey_view;
+    x = 84;
+    y = 148;
+
+    on examine {
+        print("It is small and bright. The keeper must have polished it every day.");
+    }
+}
+
+// Scenery in the lamp room.
+object lamp {
+    words = "lamp", "light";
+    location = lamp_room;
+
+    on examine {
+        print("There is no oil left in it, but the great glass is whole, and somebody has trimmed the wick. It is ready for the next keeper.");
+    }
+}
+
+object stairs {
+    words = "stairs", "steps";
+    location = lamp_room;
+
+    on examine {
+        print("They wind down inside the wall, all the way to the door.");
+    }
+
+    on climb {
+        ego.move_to(beach, 138, 126);
+    }
+}
+
+// The lamp room is on the island, so it can use the island's bindings.
+area island {
+    room lamp_room {
+        picture = lamp_room_picture;
+
+        on enter {
+            print("You climb the winding stairs, round and round, and come out beside the great lamp.");
+        }
+
+        on look {
+            print("You can see the whole of Gull Island from up here, and the sea all round it. You count $gulls gulls below you.");
+        }
+    }
+}

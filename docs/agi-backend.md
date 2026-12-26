@@ -1407,6 +1407,14 @@ Chapter 10 (`docs/tutorial/10-the-keepers-logbook`), the first tutorial game wit
 - `pick up the key` and `put down book` took and dropped them, and dropping the key at the pool ran the pool's `on drop`.
 - A game saved with the chest open was restored after a restart: the chest was open, and the key, the candle and the logbook were in the inventory.
 
+Chapter 11 (`docs/tutorial/11-under-lock-and-key`), the first tutorial game with traits, as added for #230, was run on both in the same way, with the same messages, pictures and objects on each:
+
+- `examine` described the chest and the door from their own properties, shut and then open. The iron key opened the chest and not the door, which got the verb's default.
+- Unlocking the chest printed the trait's message and then the chest's own, and showed the open chest, the logbook and the latchkey. The door was still locked afterwards. Unlocking it printed only the trait's message.
+- `climb lighthouse` moved `ego` to the lamp room only once the door was open, and `go down stairs` moved it back to the beach.
+- A game saved after opening the chest, but before the door, was restored from the lamp room: the door was locked again, in what `examine` and `climb` said.
+- In a copy that starts in the lamp room, the lamp hid `ego` behind it, and the control lines kept it in the room.
+
 ### Physical hardware
 
 The tutorial games, compiled from commit `ccbdf8e`, were run on interpreter 2.936 on:

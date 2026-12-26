@@ -59,6 +59,9 @@ The tutorial's pictures and views are original works made for Questive and are M
 | `docs/tutorial/09-a-light-to-carry/art/shell.agv`, `candle.agv` | `art/shell.py` and `art/candle.py` in the same chapter | Drawn as rows of letters and encoded as AGI views, without an editor |
 | `docs/tutorial/10-the-keepers-logbook/art/beach.agp`, `cove.agp`, `cave_mouth.agp`, `dark_cave_mouth.agp`, `underground_pool.agp`, `dark_underground_pool.agp`, `ego.agv`, `crab.agv`, `gull.agv`, `shell.agv`, `candle.agv` | The same scripts in the same chapter, unchanged from chapter 9's | As in chapters 3 to 9 |
 | `docs/tutorial/10-the-keepers-logbook/art/key.agv`, `shut_chest.agv`, `open_chest.agv`, `logbook.agv` | `art/key.py`, `art/shut_chest.py`, `art/open_chest.py` and `art/logbook.py` in the same chapter | Drawn as rows of letters and encoded as AGI views, without an editor |
+| `docs/tutorial/11-under-lock-and-key/art/beach.agp`, `cove.agp`, `cave_mouth.agp`, `dark_cave_mouth.agp`, `underground_pool.agp`, `dark_underground_pool.agp`, `ego.agv`, `crab.agv`, `gull.agv`, `shell.agv`, `candle.agv`, `key.agv`, `shut_chest.agv`, `open_chest.agv`, `logbook.agv` | The same scripts in the same chapter, unchanged from chapter 10's | As in chapters 3 to 10 |
+| `docs/tutorial/11-under-lock-and-key/art/lamp_room.agp` | `art/lamp_room.py` in the same chapter | Written as AGI picture commands, without an editor |
+| `docs/tutorial/11-under-lock-and-key/art/latchkey.agv` | `art/latchkey.py` in the same chapter | Drawn as rows of letters and encoded as an AGI view, without an editor |
 
 The compiled tutorial games in CI's `tutorial-games` artifact contain these assets.
 

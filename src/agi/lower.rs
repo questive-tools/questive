@@ -4671,6 +4671,209 @@ mod tests {
         assert!(items.contains(&(key as u8)) && !items.contains(&(logbook as u8)));
     }
 
+    /// Chapter 11's game, with `more` at the end of its main file.
+    fn chapter_11(more: &str) -> Game {
+        let main = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("docs/tutorial/11-under-lock-and-key/island.qv");
+        let mut bytes = std::fs::read(&main).unwrap();
+        bytes.extend(more.bytes());
+        let (mut host, identity) = crate::FsHost::new(&main).unwrap();
+        let main = crate::load::Main {
+            name: "island.qv",
+            identity,
+            bytes: &bytes,
+        };
+        let (game, report) =
+            crate::check_program(main, &mut host, &mut crate::read_bounded(1 << 20));
+        let game = game.unwrap_or_else(|| panic!("{}", report.render()));
+        assert!(report.diagnostics.is_empty(), "{}", report.render());
+        game
+    }
+
+    #[test]
+    fn tutorial_chapter_11_opens_the_chest_once() {
+        // What the chest held stays where the player has taken it, whatever
+        // calls the chest's method again.
+        use super::super::sim::Machine;
+        let game = chapter_11(
+            "verb force { grammar = \"force\"; default { chest.open(); door.open(); } }\n",
+        );
+        let item = |name: &str| 1 + game.managed.iter().position(|o| o.name == name).unwrap();
+        let (latchkey, logbook) = (item("latchkey"), item("logbook"));
+        let resources = lowered(&game).unwrap();
+        let mut game =
+            Machine::with_items(resources.logics, &resources.items).with_words(&resources.words);
+        game.settle();
+        game.walk(2);
+        game.walk(2);
+        game.take();
+        assert!(!game.type_line("force"));
+        let printed = game.printed();
+        assert_eq!(printed.len(), 3, "{printed:?}");
+        assert!(printed[1].starts_with("The lid creaks open."));
+        says(&mut game, &[("take latchkey", &["Taken."])]);
+        says(&mut game, &[("take book", &["Taken."])]);
+        game.walk(4);
+        game.take();
+        says(&mut game, &[("drop book", &["Dropped."])]);
+        let places = (game.items[latchkey], game.items[logbook]);
+        assert_eq!(places, (255, game.room()));
+        assert!(!game.type_line("force"));
+        assert_eq!(game.printed(), [""; 0]);
+        assert_eq!((game.items[latchkey], game.items[logbook]), places);
+    }
+
+    #[test]
+    fn tutorial_chapter_11_opens_the_lighthouse() {
+        // Chapter 11 gives the chest and the lighthouse's door a trait. This
+        // plays the route its README describes.
+        use super::super::sim::Machine;
+        let game = chapter_11("");
+        let item = |name: &str| 1 + game.managed.iter().position(|o| o.name == name).unwrap();
+        let (shut, open) = (item("shut_chest"), item("open_chest"));
+        let (latchkey, logbook) = (item("latchkey"), item("logbook"));
+        let resources = lowered(&game).unwrap();
+        let mut game =
+            Machine::with_items(resources.logics, &resources.items).with_words(&resources.words);
+        const RIGHT: u8 = 2;
+        const LEFT: u8 = 4;
+        // Each line's messages start as given, and there are no others.
+        let play = |game: &mut Machine, lines: &[(&str, &[&str])]| {
+            for (line, starts) in lines {
+                assert!(!game.type_line(line), "{line}");
+                let printed = game.printed();
+                assert_eq!(printed.len(), starts.len(), "{line}: {printed:?}");
+                for (text, start) in printed.iter().zip(*starts) {
+                    assert!(text.starts_with(start), "{line}: {text}");
+                }
+            }
+        };
+        // The same for a line that takes `ego` to another room, whose first
+        // message is given.
+        let go = |game: &mut Machine, line: &str, start: &str| {
+            let from = game.room();
+            assert!(game.type_line(line), "{line}");
+            game.settle();
+            assert_ne!(game.room(), from, "{line}");
+            let printed = game.printed();
+            assert!(printed[0].starts_with(start), "{line}: {printed:?}");
+        };
+
+        game.settle();
+        game.take();
+        let beach = game.room();
+        play(
+            &mut game,
+            &[
+                (
+                    "look",
+                    &["The sand curves round to the headland, where a path"],
+                ),
+                ("examine door", &["It is a stout oak door"]),
+                ("climb lighthouse", &["You climb the path"]),
+                ("enter door", &["You climb the path"]),
+                ("climb boat", &["You can't go there."]),
+                ("examine lamp", ABSENT),
+                ("examine boat", &["You look under the seat"]),
+                ("take key", &["Taken."]),
+                // The key opens the chest, and not the door.
+                ("unlock door with key", &["That doesn't work."]),
+                ("unlock door with latchkey", NOT_CARRIED),
+            ],
+        );
+
+        game.walk(RIGHT);
+        game.walk(RIGHT);
+        game.take();
+        let mouth = game.room();
+        assert_eq!((game.items[shut], game.items[open]), (mouth, 0));
+        play(
+            &mut game,
+            &[
+                ("look", &["An old sea chest stands where"]),
+                ("examine chest", &["It is an old sea chest"]),
+                (
+                    "unlock chest with key",
+                    // What every lock does, and then what only the chest does.
+                    &["The key grates in the lock", "The lid creaks open."],
+                ),
+            ],
+        );
+        assert_eq!((game.items[shut], game.items[open]), (0, mouth));
+        assert_eq!((game.items[latchkey], game.items[logbook]), (mouth, mouth));
+        play(
+            &mut game,
+            &[
+                ("open chest with key", &["It is open already."]),
+                ("look", &["An old sea chest stands open"]),
+                ("examine chest", &["Its lid is up."]),
+                ("take latchkey", &["Taken."]),
+                ("examine latchkey", &["It is small and bright."]),
+                ("unlock chest with latchkey", &["That doesn't work."]),
+                ("take book", &["Taken."]),
+                ("read book", &["The last page says", "For whoever keeps"]),
+            ],
+        );
+
+        game.walk(LEFT);
+        game.walk(LEFT);
+        game.take();
+        assert_eq!(game.room(), beach);
+        // Opening the chest has not opened the door.
+        play(
+            &mut game,
+            &[
+                ("examine door", &["It is a stout oak door"]),
+                ("climb lighthouse", &["You climb the path"]),
+            ],
+        );
+        let before = game.save();
+        play(
+            &mut game,
+            &[
+                ("open door with latchkey", &["The key grates in the lock"]),
+                ("open door with latchkey", &["It is open already."]),
+                ("examine door", &["It stands open."]),
+            ],
+        );
+        go(
+            &mut game,
+            "climb lighthouse",
+            "You climb the winding stairs",
+        );
+        assert_eq!((game.objects[0].x, game.objects[0].y), (46, 146));
+        play(
+            &mut game,
+            &[
+                ("look", &["You can see the whole of Gull Island"]),
+                ("examine lamp", &["There is no oil left in it"]),
+                ("examine steps", &["They wind down"]),
+                ("climb lamp", &["You can't go there."]),
+                ("examine door", ABSENT),
+            ],
+        );
+        go(&mut game, "go down stairs", "You are back on the beach");
+        assert_eq!(game.room(), beach);
+        assert_eq!((game.objects[0].x, game.objects[0].y), (138, 126));
+        go(&mut game, "enter the door", "You climb the winding stairs");
+
+        // In a game saved in between, the chest is open and the door is not.
+        game.restore(&before);
+        game.take();
+        play(
+            &mut game,
+            &[
+                ("examine door", &["It is a stout oak door"]),
+                ("go up lighthouse", &["You climb the path"]),
+            ],
+        );
+        game.walk(RIGHT);
+        game.walk(RIGHT);
+        game.take();
+        assert_eq!((game.items[shut], game.items[open]), (0, mouth));
+        play(&mut game, &[("examine chest", &["Its lid is up."])]);
+    }
+
     #[test]
     fn area_lifetimes_with_saving_and_restarting() {
         let (north, east, south, west) = (1, 2, 3, 4);

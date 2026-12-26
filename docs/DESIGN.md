@@ -1141,7 +1141,7 @@ Objects are moved and tested with built-in methods, which follow `show` (see [De
 
 ### Traits and object state
 
-Accepted for M10 (#224): objects can have state of their own, and share properties, state and behaviour through *traits*. All of it is implemented for AGI 2 (see [the AGI backend](agi-backend.md#traits)). [The two lamps](examples/the-two-lamps/README.md), [the night watch](examples/the-night-watch/README.md), [the lighthouse stores](examples/the-lighthouse-stores/README.md) and [the lamplighter](examples/the-lamplighter/README.md) are examples.
+Accepted for M10 (#224): objects can have state of their own, and share properties, state and behaviour through *traits*. All of it is implemented for AGI 2 (see [the AGI backend](agi-backend.md#traits)). [Tutorial chapter 11](tutorial/11-under-lock-and-key/README.md) teaches them, and [the two lamps](examples/the-two-lamps/README.md), [the night watch](examples/the-night-watch/README.md), [the lighthouse stores](examples/the-lighthouse-stores/README.md) and [the lamplighter](examples/the-lamplighter/README.md) are examples.
 
 ```text
 trait Lamp {
