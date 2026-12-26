@@ -1,0 +1,8 @@
+// Looking around. A room or an area answers in its own way with on look.
+verb look {
+    grammar = "look", "look around";
+
+    default {
+        print("You see nothing unusual.");
+    }
+}

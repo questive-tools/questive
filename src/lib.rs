@@ -19,6 +19,7 @@ pub mod fold;
 pub mod formatter;
 pub mod game;
 pub mod lexer;
+pub mod library;
 pub mod load;
 pub mod output;
 pub mod parser;
@@ -33,6 +34,7 @@ use std::path::{Path, PathBuf};
 pub use check::{Entry, EntryKind, FileKind};
 pub use diagnostic::{Diagnostic, Report, Severity};
 pub use game::Game;
+pub use library::Library;
 pub use source::{SourceFile, SourceMap, Span};
 
 /// Reads resource files and lists directories of frames, given the
@@ -185,6 +187,9 @@ impl load::Host for NoImports {
 pub struct FsHost {
     /// The directory of the main source file's canonical path.
     dir: PathBuf,
+    /// The standard library it imports from: the built-in one, unless this
+    /// is changed.
+    pub library: Library,
 }
 
 impl FsHost {
@@ -193,7 +198,8 @@ impl FsHost {
     pub fn new(main: &Path) -> io::Result<(FsHost, PathBuf)> {
         let identity = std::fs::canonicalize(main)?;
         let dir = identity.parent().map(Path::to_path_buf).unwrap_or_default();
-        Ok((FsHost { dir }, identity))
+        let library = Library::BuiltIn;
+        Ok((FsHost { dir, library }, identity))
     }
 }
 
@@ -205,6 +211,10 @@ impl load::Host for FsHost {
         let identity = std::fs::canonicalize(self.dir.join(path))?;
         let bytes = std::fs::read(&identity)?;
         Ok((identity, bytes))
+    }
+
+    fn library(&self) -> &Library {
+        &self.library
     }
 }
 

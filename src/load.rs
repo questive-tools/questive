@@ -8,6 +8,9 @@
 //! a file that is still being loaded, the main file included, is a circular
 //! import.
 //!
+//! `use std::foo::bar;` imports `foo/bar.qv` from the standard library
+//! instead (see [`crate::library`]), whose files can only import each other.
+//!
 //! Each file is placed in the [`SourceMap`] in pieces, split after each of
 //! its imports, with the imported files' pieces in between, so that the
 //! offsets of spans increase in effective declaration order (see
@@ -23,6 +26,7 @@ use std::path::PathBuf;
 use crate::ast::{Item, Program, Use};
 use crate::diagnostic::{Diagnostic, Report};
 use crate::lexer::{self, Token};
+use crate::library::{self, Library};
 use crate::parser;
 use crate::source::{FileId, Local, SourceFile, SourceMap, Span};
 
@@ -33,6 +37,11 @@ pub trait Host {
     /// identity, which is the same for every path that reaches the same
     /// file, such as its canonical path, and its contents.
     fn read_source(&mut self, path: &str) -> io::Result<(PathBuf, Vec<u8>)>;
+
+    /// The standard library to import from.
+    fn library(&self) -> &Library {
+        &Library::BuiltIn
+    }
 }
 
 /// The main source file of a program.
@@ -45,7 +54,7 @@ pub struct Main<'a> {
 }
 
 /// The first component of paths reserved for the standard library. Only
-/// paths that continue after it, as in `std::adventure`, are reserved: `use
+/// paths that continue after it, as in `std::verbs`, are reserved: `use
 /// std;` imports a project's own `std.qv`.
 const STD: &str = "std";
 
@@ -81,11 +90,14 @@ pub fn load(main: Main, host: &mut dyn Host) -> (Option<Loaded>, Report) {
         stack: Vec::new(),
         programs: Vec::new(),
         identities: Vec::new(),
+        in_library: Vec::new(),
         imported: HashMap::new(),
         diagnostics: Vec::new(),
     };
-    let id = loader.add(file, main.identity.clone());
-    loader.loading.insert(main.identity, State::Loading(id));
+    let id = loader.add(file, main.identity.clone(), false);
+    loader
+        .loading
+        .insert((false, main.identity), State::Loading(id));
     loader.stack.push((id, None));
     loader.visit(id);
     let program = if loader.diagnostics.iter().any(Diagnostic::is_error) {
@@ -113,8 +125,10 @@ enum State {
 struct Loader<'h> {
     host: &'h mut dyn Host,
     files: SourceMap,
-    /// The state of each file by identity.
-    loading: HashMap<PathBuf, State>,
+    /// The state of each file, by whether it is built in and its identity.
+    /// The host does not know the built-in files' identities, so one of its
+    /// own files could have the same.
+    loading: HashMap<(bool, PathBuf), State>,
     /// The files being loaded, from the main file on, each with the span of
     /// the `use` that imported it.
     stack: Vec<(FileId, Option<Span>)>,
@@ -122,15 +136,19 @@ struct Loader<'h> {
     programs: Vec<Option<Program>>,
     /// Each file's identity, by [`FileId::index`].
     identities: Vec<PathBuf>,
+    /// Whether each file was imported from the standard library, by
+    /// [`FileId::index`].
+    in_library: Vec<bool>,
     /// The file each first import imports, by the start of its span.
     imported: HashMap<usize, FileId>,
     diagnostics: Vec<Diagnostic>,
 }
 
 impl Loader<'_> {
-    fn add(&mut self, file: SourceFile, identity: PathBuf) -> FileId {
+    fn add(&mut self, file: SourceFile, identity: PathBuf, in_library: bool) -> FileId {
         self.programs.push(None);
         self.identities.push(identity);
+        self.in_library.push(in_library);
         self.files.add(file)
     }
 
@@ -172,28 +190,34 @@ impl Loader<'_> {
     /// Loads the file a `use` at `span` imports, unless it has been loaded
     /// already.
     fn import(&mut self, path: &[String], span: Span) {
-        if path.len() > 1 && path[0] == STD {
-            self.diagnostics.push(
-                Diagnostic::error("the standard library is not available yet")
+        let (current, _) = *self.stack.last().expect("the main file is loading");
+        let from_library = path.len() > 1 && path[0] == STD;
+        let read = if from_library {
+            self.read_library(&path[1..], span)
+        } else if self.in_library[current.index()] {
+            Err(
+                Diagnostic::error("the standard library cannot import other files")
                     .with_span(span)
-                    .with_note("paths starting with `std::` are reserved for it"),
-            );
-            return;
-        }
-        let name = format!("{}.qv", path.join("/"));
-        let (identity, bytes) = match self.host.read_source(&name) {
+                    .with_label("this is not a path in the library")
+                    .with_note("its files import each other with `use std::...;`"),
+            )
+        } else {
+            self.read_source(path, span)
+        };
+        let Read {
+            name,
+            identity,
+            bytes,
+        } = match read {
             Ok(read) => read,
-            Err(error) => {
-                self.diagnostics.push(
-                    Diagnostic::error(format!("cannot read `{name}`"))
-                        .with_span(span)
-                        .with_label(error.to_string())
-                        .with_note("a `use` path is relative to the main source file's directory"),
-                );
+            Err(diagnostic) => {
+                self.diagnostics.push(diagnostic);
                 return;
             }
         };
-        match self.loading.get(&identity) {
+        let built_in = from_library && *self.host.library() == Library::BuiltIn;
+        let key = (built_in, identity.clone());
+        match self.loading.get(&key) {
             Some(&State::Loading(id)) => {
                 let cycle = self.cycle(id, span);
                 self.diagnostics.push(cycle);
@@ -205,7 +229,6 @@ impl Loader<'_> {
         // The main file is at depth 0, and the file imported here is one
         // below the file importing it.
         if self.stack.len() > MAX_IMPORT_DEPTH {
-            let (current, _) = *self.stack.last().expect("the main file is loading");
             self.diagnostics.push(
                 Diagnostic::error(format!("`{name}` is imported too deeply"))
                     .with_span(span)
@@ -221,22 +244,73 @@ impl Loader<'_> {
             return;
         }
         let id = match SourceFile::decode(name, &bytes) {
-            Ok(file) => self.add(file, identity.clone()),
+            Ok(file) => self.add(file, identity, from_library),
             Err(error) => {
                 let (_, diagnostic) = error.place(&mut self.files);
                 self.programs.push(None);
-                self.identities.push(identity.clone());
+                self.identities.push(identity);
+                self.in_library.push(from_library);
                 self.diagnostics.push(diagnostic);
-                self.loading.insert(identity, State::Loaded);
+                self.loading.insert(key, State::Loaded);
                 return;
             }
         };
         self.imported.insert(span.start, id);
-        self.loading.insert(identity.clone(), State::Loading(id));
+        self.loading.insert(key.clone(), State::Loading(id));
         self.stack.push((id, Some(span)));
         self.visit(id);
         self.stack.pop();
-        self.loading.insert(identity, State::Loaded);
+        self.loading.insert(key, State::Loaded);
+    }
+
+    /// Reads one of the project's own files for a `use` at `span`.
+    fn read_source(&mut self, path: &[String], span: Span) -> Result<Read, Diagnostic> {
+        let name = format!("{}.qv", path.join("/"));
+        match self.host.read_source(&name) {
+            Ok((identity, bytes)) => Ok(Read {
+                name,
+                identity,
+                bytes,
+            }),
+            Err(error) => Err(Diagnostic::error(format!("cannot read `{name}`"))
+                .with_span(span)
+                .with_label(error.to_string())
+                .with_note("a `use` path is relative to the main source file's directory")),
+        }
+    }
+
+    /// Reads a file of the standard library for a `use` at `span`, whose
+    /// path is `path` after `std`.
+    fn read_library(&self, path: &[String], span: Span) -> Result<Read, Diagnostic> {
+        let library = self.host.library();
+        let module = path.join("/");
+        let name = library.file_name(&module);
+        match (library.read(&module), library) {
+            (Ok((identity, bytes)), _) => Ok(Read {
+                name,
+                identity,
+                bytes,
+            }),
+            (Err(_), Library::BuiltIn) => {
+                let modules: Vec<_> = library::built_in_modules()
+                    .map(|module| format!("`{module}`"))
+                    .collect();
+                Err(Diagnostic::error(format!(
+                    "the standard library has no module `{STD}::{}`",
+                    path.join("::")
+                ))
+                .with_span(span)
+                .with_note(format!("its modules are: {}", modules.join(", "))))
+            }
+            (Err(error), Library::Directory(_)) => {
+                Err(Diagnostic::error(format!("cannot read `{name}`"))
+                    .with_span(span)
+                    .with_label(error.to_string())
+                    .with_note(
+                        "the library given with `--std-dir` replaces all of the built-in one",
+                    ))
+            }
+        }
     }
 
     /// An error for a `use` at `span` of `id`, which is being loaded.
@@ -282,6 +356,14 @@ impl Loader<'_> {
         }
         items
     }
+}
+
+/// A file that has been read.
+struct Read {
+    /// The name diagnostics show for it.
+    name: String,
+    identity: PathBuf,
+    bytes: Vec<u8>,
 }
 
 /// An import found by parsing a file on its own, at a local range.
@@ -510,7 +592,7 @@ note: `a.qv` imports `b.qv` here
     fn import_errors_are_located_at_the_use() {
         let mut host = memory(&[(
             "main.qv",
-            "use missing;\nuse std::adventure;\nuse also::missing;\n",
+            "use missing;\nuse std::missing;\nuse also::missing;\n",
         )]);
         let (program, report) = load_main(&mut host);
         assert!(program.is_none());
@@ -524,13 +606,13 @@ note: `a.qv` imports `b.qv` here
             [
                 ("cannot read `missing.qv`", "use missing;"),
                 (
-                    "the standard library is not available yet",
-                    "use std::adventure;"
+                    "the standard library has no module `std::missing`",
+                    "use std::missing;"
                 ),
                 ("cannot read `also/missing.qv`", "use also::missing;"),
             ]
         );
-        // `std` is never read.
+        // The library is not among the project's files.
         assert_eq!(host.read, ["missing.qv", "also/missing.qv"]);
     }
 
@@ -564,7 +646,10 @@ room m {}
             .collect();
         assert_eq!(
             errors,
-            [("the standard library is not available yet", "use std::std;")]
+            [(
+                "the standard library has no module `std::std`",
+                "use std::std;"
+            )]
         );
         assert_eq!(host.read, ["std.qv"]);
 
@@ -584,6 +669,61 @@ room m {}
         let (program, report) = load_main(&mut host);
         assert!(report.diagnostics.is_empty(), "{}", rendered(&report));
         assert_eq!(names(&program.unwrap()), ["s", "m"]);
+    }
+
+    #[test]
+    fn the_library_is_imported_where_first_used() {
+        let mut host = memory(&[
+            (
+                "main.qv",
+                "use other;\nroom m {}\nuse std::verbs::look;\nuse std::verbs::look;\n",
+            ),
+            ("other.qv", "room o {}\nuse std::verbs::look;\n"),
+            // A project's own file does not take a module's place, and is
+            // not the same file.
+            ("std/verbs/look.qv", "room s {}\n"),
+        ]);
+        let (loaded, report) = load_identities(&mut host);
+        assert!(report.diagnostics.is_empty(), "{}", rendered(&report));
+        let program = loaded.unwrap().program;
+        assert_eq!(names(&program), ["o", "look", "m"]);
+        let Item::Verb(look) = &program.items[1] else {
+            panic!("not a verb");
+        };
+        let file = report.files.file_of(look.name.span).unwrap();
+        assert_eq!(report.files.file(file).name(), "std/verbs/look.qv");
+        assert_eq!(host.read, ["other.qv"]);
+    }
+
+    #[test]
+    fn a_main_file_is_not_a_built_in_one_with_the_same_path() {
+        let text = b"use std::verbs::look;\nroom m {}\n";
+        let main = Main {
+            name: "look.qv",
+            identity: PathBuf::from("std/verbs/look.qv"),
+            bytes: text,
+        };
+        let (loaded, report) = load(main, &mut memory(&[]));
+        assert!(report.diagnostics.is_empty(), "{}", rendered(&report));
+        assert_eq!(names(&loaded.unwrap().program), ["look", "m"]);
+    }
+
+    #[test]
+    fn a_missing_module_lists_those_there_are() {
+        let mut host = memory(&[("main.qv", "use std::verbs;\n")]);
+        let (program, report) = load_main(&mut host);
+        assert!(program.is_none());
+        assert_eq!(
+            rendered(&report),
+            "\
+error: the standard library has no module `std::verbs`
+ --> main.qv:1:1
+  |
+1 | use std::verbs;
+  | ^^^^^^^^^^^^^^^
+  = note: its modules are: `std::verbs::look`
+"
+        );
     }
 
     /// A chain of imports `main.qv`, `f1.qv`, ..., `f{depth}.qv`, each

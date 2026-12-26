@@ -1859,3 +1859,155 @@ fn a_trait_and_an_object_with_one_name() {
         }
     }
 }
+
+/// A program with `use std::verbs::look;`, and a directory for a
+/// library beside it, with the given modules.
+fn library_game(test: &str, modules: &[(&str, &str)]) -> (PathBuf, PathBuf) {
+    let text = format!("use std::verbs::look;\n{HELLO}");
+    let path = source(test, "game.qv", text.as_bytes());
+    let library = path.with_file_name("lib");
+    let _ = std::fs::remove_dir_all(&library);
+    std::fs::create_dir_all(&library).unwrap();
+    for (name, text) in modules {
+        let module = library.join(name);
+        std::fs::create_dir_all(module.parent().unwrap()).unwrap();
+        std::fs::write(module, text).unwrap();
+    }
+    (path, library)
+}
+
+/// Compiles `input`, with more arguments, and returns the game's files.
+fn library_build(input: &std::path::Path, out: &str, args: &[&str]) -> Vec<Vec<u8>> {
+    let dir = input.with_file_name(out);
+    let mut all = vec![input.to_str().unwrap(), "-f", "-o", dir.to_str().unwrap()];
+    all.extend(args);
+    let out = qvc(&all);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stderr(&out), "");
+    [
+        "LOGDIR",
+        "PICDIR",
+        "VIEWDIR",
+        "SNDDIR",
+        "VOL.0",
+        "WORDS.TOK",
+        "OBJECT",
+    ]
+    .map(|name| std::fs::read(dir.join(name)).unwrap())
+    .into()
+}
+
+const LOOK: &str = include_str!("../std/verbs/look.qv");
+
+#[test]
+fn the_built_in_library_compiles_as_if_written_out() {
+    let (path, library) = library_game("std_built_in", &[("verbs/look.qv", LOOK)]);
+    let imported = library_build(&path, "imported", &[]);
+    let text = format!("{LOOK}{HELLO}");
+    let written = source("std_built_in", "written.qv", text.as_bytes());
+    assert!(imported == library_build(&written, "written", &[]));
+    // A copy of the library gives the same game.
+    let args = ["--std-dir", library.to_str().unwrap()];
+    assert!(imported == library_build(&path, "copied", &args));
+}
+
+#[test]
+fn std_dir_replaces_the_library() {
+    let quiet = LOOK.replace("You see nothing unusual.", "nothing much.");
+    let (path, library) = library_game("std_dir", &[("verbs/look.qv", &quiet)]);
+    let args = ["--std-dir", library.to_str().unwrap()];
+    let game = library_build(&path, "game", &args);
+    assert!(game != library_build(&path, "built_in", &[]));
+    let written = source(
+        "std_dir",
+        "written.qv",
+        format!("{quiet}{HELLO}").as_bytes(),
+    );
+    assert!(game == library_build(&written, "written", &[]));
+}
+
+#[test]
+fn std_dir_never_falls_back_to_the_built_in_library() {
+    let (path, library) = library_game("std_dir_missing", &[]);
+    let args = [
+        "--check",
+        "--std-dir",
+        library.to_str().unwrap(),
+        path.to_str().unwrap(),
+    ];
+    let out = qvc(&args);
+    assert_eq!(out.status.code(), Some(1));
+    let module = library.join("verbs").join("look.qv");
+    let stderr = stderr(&out);
+    let expected = format!(
+        "error: cannot read `{}`\n",
+        questive::diagnostic::escape(&module.display().to_string())
+    );
+    assert!(stderr.starts_with(&expected), "{stderr}");
+    assert!(stderr.contains("game.qv:1:1\n"), "{stderr}");
+    assert!(
+        stderr.contains(
+            "= note: the library given with `--std-dir` replaces all of the built-in one"
+        ),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn std_dir_must_be_a_directory() {
+    // Even if the program imports nothing from it.
+    let path = source("std_dir_none", "game.qv", HELLO.as_bytes());
+    for dir in [path.with_file_name("none"), path.clone()] {
+        let out = qvc(&[
+            "-c",
+            "--std-dir",
+            dir.to_str().unwrap(),
+            path.to_str().unwrap(),
+        ]);
+        assert_eq!(out.status.code(), Some(1));
+        let stderr = stderr(&out);
+        assert!(
+            stderr.starts_with("error: cannot read the standard library in `"),
+            "{stderr}"
+        );
+    }
+}
+
+#[test]
+fn library_files_import_only_library_files() {
+    let (path, library) = library_game(
+        "std_dir_imports",
+        &[
+            ("verbs/look.qv", "use std::other;\nuse other;\nuse std;\n"),
+            ("other.qv", LOOK),
+        ],
+    );
+    // The project has files at those paths, which are not used.
+    source("std_dir_imports", "other.qv", b"room other {}\n");
+    source("std_dir_imports", "std.qv", b"room std {}\n");
+    let args = [
+        "--check",
+        "--std-dir",
+        library.to_str().unwrap(),
+        path.to_str().unwrap(),
+    ];
+    let out = qvc(&args);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = stderr(&out);
+    let error = "error: the standard library cannot import other files\n";
+    assert_eq!(stderr.matches("error: ").count(), 2, "{stderr}");
+    assert_eq!(stderr.matches(error).count(), 2, "{stderr}");
+    assert!(stderr.contains("look.qv:2:1\n"), "{stderr}");
+    assert!(stderr.contains("look.qv:3:1\n"), "{stderr}");
+}
+
+#[test]
+fn diagnostics_name_built_in_files() {
+    let text = format!("use std::verbs::look;\nverb look {{ default {{}} }}\n{HELLO}");
+    let path = source("std_clash", "game.qv", text.as_bytes());
+    let out = qvc(&["--check", path.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = stderr(&out);
+    assert!(stderr.contains("game.qv:2:13\n"), "{stderr}");
+    assert!(stderr.contains("--> std/verbs/look.qv:5:5\n"), "{stderr}");
+}

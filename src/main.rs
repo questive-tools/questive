@@ -5,13 +5,13 @@ use std::process::ExitCode;
 
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
-use questive::FsHost;
 use questive::agi::OutputFile;
 use questive::config::{self, Owner, RunSettings};
 use questive::diagnostic::escape;
 use questive::load::Main;
 use questive::output::{OutputError, write_files};
 use questive::run::{self, RunError, Runner, RunnerName};
+use questive::{FsHost, Library};
 
 /// The Questive compiler. Compiles a game to AGI 2 files.
 #[derive(Parser)]
@@ -28,6 +28,10 @@ struct Cli {
     /// Replace game files that already exist in the output directory
     #[arg(short, long, conflicts_with = "check")]
     force: bool,
+
+    /// Use the standard library in a directory instead of the built-in one
+    #[arg(long, value_name = "DIR")]
+    std_dir: Option<PathBuf>,
 
     /// Play the game from a temporary directory, deleted afterwards
     #[arg(short, long, conflicts_with_all = ["check", "output", "force"])]
@@ -90,6 +94,15 @@ fn main() -> ExitCode {
         Ok(host) => host,
         Err(error) => return cannot_read(error),
     };
+    if let Some(dir) = &cli.std_dir {
+        // Whether or not the program imports from it, it has to be there.
+        if let Err(error) = std::fs::read_dir(dir) {
+            let shown = escape(&dir.display().to_string());
+            eprintln!("error: cannot read the standard library in `{shown}`: {error}");
+            return ExitCode::FAILURE;
+        }
+        host.library = Library::Directory(dir.clone());
+    }
     let bytes = match std::fs::read(&identity) {
         Ok(bytes) => bytes,
         Err(error) => return cannot_read(error),

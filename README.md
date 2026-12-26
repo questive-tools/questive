@@ -42,6 +42,14 @@ qvfmt < hello.qv            # format standard input to standard output
 
 A directory is searched for `.qv` files in all its subdirectories, skipping hidden files and, in a git repository, what git ignores. Lines are wrapped at 100 columns, or at the `max_width` set in the `[fmt]` section of the nearest `qv.toml`, or with `--max-width`. With `--check`, the exit status is 1 if a file needs formatting, and 2 for any error.
 
+`qvc` has a small standard library built in, whose [verbs and traits](https://github.com/questive-tools/questive/blob/main/docs/DESIGN.md#the-standard-library) a game can import. It is new, and so far has one module, `use std::verbs::look;`, which declares the verb `look`. Its source is in [`std`](https://github.com/questive-tools/questive/tree/main/std). To use a library of your own instead, give its directory:
+
+```sh
+qvc --std-dir my-stdlib hello.qv -o hello
+```
+
+`use std::verbs::look;` then imports `my-stdlib/verbs/look.qv`. This replaces the whole library: a module that is not in the directory is an error, even if it is built in.
+
 `qvc` refuses to replace existing game files in the output directory, comparing names without regard to case, and writes nothing in that case. Use `--force` (`-f`) to replace them. Other files in the directory, such as an interpreter's, are always kept.
 
 The output contains game data only. To play it, copy in the files of an AGI 2 interpreter, or open the directory in [ScummVM](https://www.scummvm.org/). Interpreter files are not part of Questive; see [the AGI backend](https://github.com/questive-tools/questive/blob/main/docs/agi-backend.md).
