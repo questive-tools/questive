@@ -317,6 +317,16 @@ mod tests {
     }
 
     #[test]
+    fn the_standard_library_is_built_in() {
+        let text = format!("use std::verbs::look;\n{HELLO}");
+        // The project's own files do not take its place.
+        let files = [("main.qv", text.as_str()), ("std/verbs/look.qv", "?")];
+        let compiled = compile("main.qv", &project(&files));
+        assert_eq!(compiled.diagnostics, "");
+        assert!(compiled.files.is_some());
+    }
+
+    #[test]
     fn missing_files_are_reported() {
         let compiled = compile("game/main.qv", &project(&[]));
         assert!(compiled.files.is_none());

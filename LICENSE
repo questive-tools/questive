@@ -19,3 +19,15 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Exception for compiled games
+
+As a special exception, the copyright holders give you permission to use, copy,
+modify, distribute, sublicense and sell, under terms of your choice, any game
+that you compile with Questive, including the parts of Questive and of its
+standard library that the compiler puts in the game. You do not have to include
+the copyright notice or the permission notice above with the game, or credit
+Questive.
+
+This exception does not apply to the source of Questive or of its standard
+library when it is distributed as source.
