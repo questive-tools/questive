@@ -3,8 +3,8 @@
 
     python3 cost.py
 
-Compiles small games that use the prototype in lib, and games written without
-it, with target/debug/qvc, in target/library, and prints the sizes of what they
+Compiles small games that use the library in std, and games written without it,
+with target/debug/qvc, in target/library, and prints the sizes of what they
 compile to. Exits with status 1 if a game with the library is not the same,
 byte for byte, as one with the same code written out in it.
 """
@@ -14,8 +14,7 @@ import shutil
 import subprocess
 import sys
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.abspath(HERE + "/../../..")
+ROOT = os.path.abspath(os.path.dirname(os.path.abspath(__file__)) + "/../../..")
 OUT = ROOT + "/target/library"
 VERBS = ("look", "examine", "open", "close", "lock", "unlock", "traverse")
 
@@ -54,7 +53,7 @@ def sizes(files):
 
 
 def uses(modules):
-    return "".join(f"use lib::{module};\n" for module in modules)
+    return "".join(f"use std::{module};\n" for module in modules)
 
 
 def boxes(trait, count):
@@ -65,7 +64,7 @@ def boxes(trait, count):
 
 def verbs(*names):
     """The library's own source of its verbs, for a game to have as its own."""
-    return "".join(open(f"{HERE}/lib/verbs/{name}.qv").read() for name in names)
+    return "".join(open(f"{ROOT}/std/verbs/{name}.qv").read() for name in names)
 
 
 # A locked chest with the code of Lockable, Openable and Described in it: what
@@ -150,7 +149,7 @@ def show(what, files):
 def main():
     if os.path.exists(OUT):
         shutil.rmtree(OUT)
-    shutil.copytree(HERE + "/lib", OUT + "/lib")
+    os.makedirs(OUT)
     shutil.copy(ROOT + "/docs/tutorial/11-under-lock-and-key/art/ego.agv", OUT)
 
     print("One box without traits, with modules imported and nothing in them used:")

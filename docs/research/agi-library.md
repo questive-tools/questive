@@ -2,7 +2,7 @@
 
 An investigation for M11 (#236), which gives Questive [a standard library](../DESIGN.md#the-standard-library). The library is written in Questive, so most of its cost is known from [verbs](agi-verbs.md) and [traits](agi-traits.md). What was not known is whether the language, as M10 left it, is enough to write one, what a game pays for the parts it imports and does not use, and what it pays for not writing its own.
 
-[`agi-library/lib`](agi-library/lib) is a prototype: seven verbs and five traits, each in an ordinary source file that a game imports, as in `use lib::traits::lockable;`. It shows what the library could be, and is not the library.
+[`agi-library/lib`](agi-library/lib) is a prototype: seven verbs and five traits, each in an ordinary source file that a game imports, as in `use lib::traits::lockable;`. It shows what the library could be, and is not the library, which is in [`std`](../../std) and has the same code as the prototype for these verbs and traits.
 
 ## Is the language enough?
 
@@ -14,7 +14,7 @@ Yes, for these. [`agi-library/port.py`](agi-library/port.py) moves tutorial chap
 | `VOL.0` | 14,189 bytes | 14,721 bytes |
 | `WORDS.TOK` | 334 bytes | 358 bytes |
 
-The game with the prototype does more: the chest and the door can also be closed and locked again. It was played on interpreter 2.936 in DOSBox-X and on ScummVM, with the same results:
+The game with the prototype does more: the chest and the door can also be closed and locked again. [Tutorial chapter 12](../tutorial/12-off-the-shelf/README.md) is the same change made with the finished library, and with more texts of its own: 275 lines, 15,168 bytes and 358 bytes. It was played on interpreter 2.936 in DOSBox-X and on ScummVM, with the same results:
 
 - The chest was locked, unlocked, opened, closed, locked and opened again. It could not be locked while it was open. The book taken from it stayed with the player when it was opened again.
 - The door did not let the player in until it was unlocked, with its own key, and opened. It was shut again in a game saved before that and restored.
@@ -43,7 +43,7 @@ Three things about names and imports, tried with small games:
 
 ## What it costs
 
-[`agi-library/cost.py`](agi-library/cost.py) compiles small games.
+[`agi-library/cost.py`](agi-library/cost.py) compiles small games. It was written for the prototype, and now measures the finished library (#244). Every number is the same.
 
 ### Instead of writing it in the game
 
