@@ -1,0 +1,36 @@
+// Chapter 11 of the tutorial: under lock and key. The game of chapter 10,
+// with the lighthouse to open as well as the chest. What the two have in
+// common is a trait, in world/locks.qv.
+// This is the main file, which you give to qvc. It imports the others with
+// use, and each file's declarations take their place at its first use.
+
+object ego {
+    location = beach;
+    view = ego_view;
+    x = 80;
+    y = 140;
+}
+
+// The pictures and views, in art/resources.qv.
+use art::resources;
+
+// The tide goes round four stages: 0 is low, 1 rising, 2 high and 3
+// falling. This is true everywhere, so it is a global binding. It is
+// declared before the island, which uses it.
+let $stages = 4;
+
+// The island, with the beach and the cove, the things you can carry, and
+// then the caves, which need the candle.
+use world::island;
+use world::things;
+use world::caves;
+
+// The commands the player can type, what everything with a lock does, and
+// the chest and the lighthouse, which have locks.
+use world::verbs;
+use world::locks;
+use world::chest;
+use world::lighthouse;
+
+// The chart, which adds to the island and its rooms.
+use world::chart;

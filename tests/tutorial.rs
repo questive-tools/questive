@@ -527,6 +527,40 @@ fn chapter_10_views_are_packaged_unchanged() {
     );
 }
 
+/// The error shown in chapter 11's "Mistakes" section is what `qvc` reports:
+/// an object that gives no value to a property of its trait.
+#[test]
+fn missing_property_mistake_matches_qvc() {
+    mistake_in_file_matches_qvc(
+        "11-under-lock-and-key",
+        "island.qv",
+        "world/lighthouse.qv",
+        "    opened_by = latchkey;\n",
+        "",
+    );
+}
+
+/// Chapter 11's views are chapter 10's, packaged unchanged, then the
+/// latchkey's.
+#[test]
+fn chapter_11_views_are_packaged_unchanged() {
+    views_are_packaged_unchanged(
+        "11-under-lock-and-key",
+        &[
+            "ego.agv",
+            "crab.agv",
+            "gull.agv",
+            "shell.agv",
+            "candle.agv",
+            "key.agv",
+            "shut_chest.agv",
+            "open_chest.agv",
+            "logbook.agv",
+            "latchkey.agv",
+        ],
+    );
+}
+
 /// The tutorial's generated art matches the scripts that generate it.
 #[test]
 fn generated_art_is_up_to_date() {
