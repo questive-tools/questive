@@ -52,6 +52,10 @@ pub struct Folded {
     pub verbs: Vec<FoldedVerb>,
     /// The statements of [`Game::unattached`], which are only checked.
     pub unattached: Vec<Vec<Stmt>>,
+    /// Each set of several properties' values that something is worked out
+    /// from, as indexes into [`Game::given`], in order. A [`Span::given`]
+    /// past the end of that goes on into this.
+    pub combined: Vec<Vec<u32>>,
 }
 
 /// A verb's `default` block, folded.
@@ -156,6 +160,8 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
         immutable: Vec::new(),
         firsts: Vec::new(),
         diagnostics: Vec::new(),
+        given: game.given.len(),
+        combined: Vec::new(),
     };
     let globals = game
         .globals
@@ -323,8 +329,8 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
         }
     }
     // What a trait gives several objects has the same errors in each.
-    crate::diagnostic::show_values(&mut folder.diagnostics, &game.given);
-    crate::diagnostic::dedupe(&mut folder.diagnostics);
+    crate::diagnostic::dedupe_values(&mut folder.diagnostics);
+    crate::diagnostic::show_values(&mut folder.diagnostics, &game.given, &folder.combined);
     if folder.diagnostics.is_empty() {
         Ok(Folded {
             globals,
@@ -333,6 +339,7 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
             managed,
             verbs,
             unattached,
+            combined: folder.combined,
         })
     } else {
         Err(folder.diagnostics)
@@ -383,7 +390,7 @@ fn differ((_, one): &(Span, Value), (_, other): &(Span, Value)) -> bool {
     one != other && ![one, other].contains(&&Value::Given)
 }
 
-/// The value of a binding, and the property's value it is worked out from,
+/// The value of a binding, and the properties' values it is worked out from,
 /// if any, as for [`Span::given`].
 type Known = (Value, Option<u32>);
 
@@ -406,9 +413,40 @@ struct Folder {
     /// The bindings that traits give more than one first value.
     firsts: Vec<FirstValues>,
     diagnostics: Vec<Diagnostic>,
+    /// How many values properties are given.
+    given: usize,
+    /// See [`Folded::combined`].
+    combined: Vec<Vec<u32>>,
 }
 
 impl Folder {
+    /// What is worked out from both `one` and `other`, as for
+    /// [`Span::given`].
+    #[inline(never)]
+    fn both(&mut self, one: Option<u32>, other: Option<u32>) -> Option<u32> {
+        let (Some(one), Some(other)) = (one, other) else {
+            return one.or(other);
+        };
+        if one == other {
+            return Some(one);
+        }
+        let mut values = Vec::new();
+        for given in [one, other] {
+            match (given as usize).checked_sub(self.given) {
+                Some(index) => values.extend(&self.combined[index]),
+                None => values.push(given),
+            }
+        }
+        values.sort_unstable();
+        values.dedup();
+        let old = self.combined.iter().position(|of| *of == values);
+        let index = old.unwrap_or_else(|| {
+            self.combined.push(values);
+            self.combined.len() - 1
+        });
+        u32::try_from(self.given + index).ok()
+    }
+
     /// Starts folding the handlers of a room or area whose local bindings
     /// are `locals`.
     fn enter(&mut self, locals: &[Local]) {
@@ -639,7 +677,7 @@ impl Folder {
                 if matches!(op, Some(BinaryOp::Div | BinaryOp::Rem))
                     && self.limits.known(&value) == Some(Value::Int(0))
                 {
-                    division_by_zero(&mut self.diagnostics, written);
+                    division_by_zero(&mut self.diagnostics, written, value.span().given);
                 }
                 Stmt::Assign {
                     var: *var,
@@ -845,7 +883,7 @@ impl Folder {
         if known == Some(0) {
             self.diagnostics.push(
                 Diagnostic::error(format!("{what} must be at least 1"))
-                    .with_span(written.span())
+                    .with_span(written.span().with_given(value.span().given))
                     .with_note(why),
             );
         }
@@ -868,7 +906,7 @@ impl Folder {
             };
             self.diagnostics.push(
                 Diagnostic::error(format!("no view `ego` can have has loop {number}"))
-                    .with_span(written.span())
+                    .with_span(written.span().with_given(value.span().given))
                     .with_note(has),
             );
         }
@@ -915,7 +953,7 @@ impl Folder {
                 match self.limits.known(&operand) {
                     Some(Value::Bool(value)) => Expr::Bool {
                         value: !value,
-                        span: *span,
+                        span: span.with_given(operand.span().given),
                     },
                     Some(Value::Given) => Expr::Given { span: *span },
                     _ => Expr::Not {
@@ -962,10 +1000,11 @@ impl Folder {
         if matches!(op, BinaryOp::Div | BinaryOp::Rem)
             && self.limits.known(&rhs) == Some(Value::Int(0))
         {
-            division_by_zero(&mut self.diagnostics, written);
+            division_by_zero(&mut self.diagnostics, written, rhs.span().given);
         } else if let (Some(left), Some(right)) = (self.limits.known(&lhs), self.limits.known(&rhs))
             && let Some(value) = apply(op, left, right)
         {
+            let span = span.with_given(self.both(lhs.span().given, rhs.span().given));
             if let Value::Int(int) = value
                 && !(0..=i128::from(self.limits.max)).contains(&int)
             {
@@ -1070,8 +1109,10 @@ fn value_out_of_range(diagnostics: &mut Vec<Diagnostic>, limits: Limits, span: S
 #[cold]
 #[inline(never)]
 /// Reports a divisor, as written, that is known to be zero.
-fn division_by_zero(diagnostics: &mut Vec<Diagnostic>, divisor: &Expr) {
-    let mut error = Diagnostic::error("division by zero").with_span(divisor.span());
+/// `given` is what it is worked out from, as for [`Span::given`].
+fn division_by_zero(diagnostics: &mut Vec<Diagnostic>, divisor: &Expr, given: Option<u32>) {
+    let span = divisor.span().with_given(given);
+    let mut error = Diagnostic::error("division by zero").with_span(span);
     // A literal speaks for itself; a binding or an expression does not.
     if !matches!(divisor, Expr::Int { .. }) {
         error = error.with_label("this is always 0");

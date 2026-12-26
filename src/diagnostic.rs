@@ -64,14 +64,43 @@ pub(crate) fn dedupe(diagnostics: &mut Vec<Diagnostic>) {
     });
 }
 
-/// Moves each diagnostic about a place where a property's value stands to
-/// the value itself, where the object gives it, with a note at the place.
-/// `given` is [`Game::given`](crate::game::Game::given). So two objects that
-/// give a trait wrong values each have a diagnostic.
-pub(crate) fn show_values(diagnostics: &mut [Diagnostic], given: &[Given]) {
+/// The same, but keeps those that are about other properties' values, or
+/// that want something else of the same value. This is for before
+/// [`show_values`], which moves what is about two uses of a value to one
+/// place.
+pub(crate) fn dedupe_values(diagnostics: &mut Vec<Diagnostic>) {
+    let mut seen = std::collections::HashSet::new();
+    diagnostics.retain(|diagnostic| {
+        let at = diagnostic.span.map(|span| (span.start, span.end));
+        let given = diagnostic.span.and_then(|span| span.given);
+        let wants = given.map(|given| (given, diagnostic.label.clone()));
+        seen.insert((at, diagnostic.message.clone(), wants))
+    });
+}
+
+/// Shows the properties' values that diagnostics are about. One about a
+/// single value is moved to where the object gives it, with a note at the
+/// place that uses it. One about what is worked out from several stays where
+/// it is, as any of them may be the wrong one, with a note at each. `given`
+/// is [`Game::given`](crate::game::Game::given), and `combined` is
+/// [`Folded::combined`](crate::fold::Folded::combined).
+pub(crate) fn show_values(diagnostics: &mut [Diagnostic], given: &[Given], combined: &[Vec<u32>]) {
     for diagnostic in diagnostics {
         let Some(at) = diagnostic.span else { continue };
-        let Some(value) = at.given.map(|index| &given[index as usize]) else {
+        let Some(index) = at.given.map(|index| index as usize) else {
+            continue;
+        };
+        diagnostic.span = Some(at.with_given(None));
+        let Some(value) = given.get(index) else {
+            let values = combined[index - given.len()].iter();
+            let notes = values.map(|&index| {
+                let value = &given[index as usize];
+                Note {
+                    message: format!("{} is given here", value.name),
+                    span: Some(value.span),
+                }
+            });
+            diagnostic.notes.splice(0..0, notes);
             continue;
         };
         let mut message = format!("{} is used here", value.name);
@@ -81,17 +110,16 @@ pub(crate) fn show_values(diagnostics: &mut [Diagnostic], given: &[Given]) {
         {
             message = format!("{message}: {label}");
         }
-        diagnostic.span = Some(value.span);
         let note = Note {
             message,
-            span: Some(at.with_given(None)),
+            span: diagnostic.span.replace(value.span),
         };
         diagnostic.notes.insert(0, note);
     }
 }
 
-/// Adds `found` to `diagnostics`, without those that [`dedupe`] would remove
-/// once [`show_values`] has moved them.
+/// Adds `found` to `diagnostics`, without those that say the same about
+/// the same place, and about the same property's value there.
 pub(crate) fn add_new(diagnostics: &mut Vec<Diagnostic>, found: Vec<Diagnostic>) {
     let key = |of: &Diagnostic| (of.span, of.span.and_then(|span| span.given));
     for new in found {

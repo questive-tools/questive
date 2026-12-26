@@ -1414,10 +1414,7 @@ impl Naming<'_, '_, '_> {
                 self.expr(lhs);
                 self.expr(rhs);
             }
-            Expr::Group { inner, span } => {
-                self.expr(inner);
-                *span = span.with_given(inner.span().given);
-            }
+            Expr::Group { inner, .. } => self.expr(inner),
             Expr::Method(call) => {
                 self.ident(&mut call.receiver);
                 for arg in &mut call.args {
