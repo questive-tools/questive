@@ -3127,6 +3127,9 @@ fn statement<'a>(
 ) -> Option<Stmt> {
     match stmt {
         ast::Stmt::Block(inner) => {
+            if methods::block_too_deep(inner.open, scope, diagnostics) {
+                return None;
+            }
             let (body, ok) = block(&inner.body, scope, world, diagnostics);
             ok.then_some(Stmt::Block { body })
         }
@@ -3150,6 +3153,11 @@ fn statement<'a>(
             })
         }
         ast::Stmt::If(chain) => {
+            // Its branches are all as deep.
+            let first = chain.branches[0].condition.span();
+            if methods::block_too_deep(first, scope, diagnostics) {
+                return None;
+            }
             let mut ok = true;
             let mut branches = Vec::new();
             for branch in &chain.branches {
@@ -4089,6 +4097,9 @@ fn with_statement<'a>(
         suspended: world.suspended.or(Some(with.span)),
         ..*world
     };
+    if methods::block_too_deep(with.span, scope, diagnostics) {
+        return None;
+    }
     let (body, ok) = block(&with.body, scope, &world, diagnostics);
     (ok && valid).then_some(Stmt::SuspendControl {
         body,
@@ -6072,6 +6083,16 @@ mod tests {
                  object a : T { words = \"a1\"; on light { self.n(); } }",
                 &[("trait `T` has no method `light`", "light")],
             ),
+            // No method takes arguments, whichever object it is.
+            (
+                "trait T { property k : object; method m() { self.k.light(); self.k.turn(4); } }",
+                &[("`turn` takes no arguments", "self.k.turn(4)")],
+            ),
+            (
+                "trait T { property k : object; method m() { self.k.light(4); } } \
+                 object a : T { k = b; }",
+                &[("`light` takes no arguments", "self.k.light(4)")],
+            ),
             // Any object may be the one shown, until one has the method.
             (
                 "trait T { method m() { self.show(1, 90); } method n() { self.remove(); } }",
@@ -6082,16 +6103,6 @@ mod tests {
                 "trait T { method m() { self.show(1, 90); } } object a : T {} \
                  unmanaged object c : T { view = v; } view v { file = \"v.agv\"; }",
                 &[("`show` can only be called on an unmanaged object", "self")],
-            ),
-            // No method takes arguments, whichever object it is.
-            (
-                "trait T { property k : object; method m() { self.k.light(); self.k.turn(4); } }",
-                &[("`turn` takes no arguments", "self.k.turn(4)")],
-            ),
-            (
-                "trait T { property k : object; method m() { self.k.light(4); } } \
-                 object a : T { k = b; }",
-                &[("`light` takes no arguments", "self.k.light(4)")],
             ),
         ];
         for (items, expected) in cases {
@@ -6245,7 +6256,7 @@ mod tests {
         assert_eq!(chain(60, "oN.m();", ""), []);
         assert_eq!(
             chain(80, "oN.m();", ""),
-            error("methods call each other too deeply", 9)
+            error("blocks are nested too deeply once methods are called", 9)
         );
         assert_eq!(
             chain(40, "oN.m(); oN.m();", ""),
@@ -6255,6 +6266,47 @@ mod tests {
             chain(2000, "oN.m();", "o0.m();"),
             error("method `m` of object `o0` calls itself", 10)
         );
+    }
+
+    #[test]
+    fn blocks_in_methods_are_nested_where_they_are_called() {
+        let errors = |outer: usize, open: &str, inner: usize| {
+            let nest = |open: &str, body: &str, depth: usize| {
+                format!("{}{body}{}", open.repeat(depth), "}".repeat(depth))
+            };
+            let items = format!(
+                "view v {{ file = \"v.agv\"; }} object a {{ method m() {{ {} }} }}",
+                nest(open, "", inner)
+            );
+            let text = format!(
+                "{items} object ego {{ location = r; view = v; x = 1; y = 90; }} \
+                 room r {{ on enter {{ {} }} }}",
+                nest("{", "a.m();", outer)
+            );
+            let errors = explain(&text).into_iter();
+            errors.map(|e| (e.0, e.1.to_string())).collect::<Vec<_>>()
+        };
+        let too_deep = |at: &str| {
+            let message = "blocks are nested too deeply once methods are called";
+            vec![(message.to_string(), at.to_string())]
+        };
+        // The bodies of the handler and of the method are two more.
+        for (open, at) in [
+            ("{", "{"),
+            ("if true {", "true"),
+            ("if false {} else if true {} else {", "false"),
+        ] {
+            assert_eq!(errors(32, open, 30), [], "{open}");
+            assert_eq!(errors(33, open, 30), too_deep(at), "{open}");
+            assert_eq!(errors(50, open, 30), too_deep(at), "{open}");
+            assert_eq!(errors(0, open, 62), [], "{open}");
+        }
+        let with = "with ego.suspend_control {";
+        assert_eq!(errors(61, with, 1), []);
+        assert_eq!(errors(62, with, 1), too_deep("with ego.suspend_control"));
+        // The call itself.
+        assert_eq!(errors(62, "", 0), []);
+        assert_eq!(errors(63, "", 0), too_deep("a.m()"));
     }
 
     #[test]

@@ -592,19 +592,7 @@ fn copy<'a>(
     if scope.calling.contains(&id) {
         return None;
     }
-    if scope.nesting() >= MAX_NESTING {
-        // They may do so because of one that calls itself.
-        if scope.circular {
-            return None;
-        }
-        diagnostics.push(
-            Diagnostic::error("methods call each other too deeply")
-                .with_span(span)
-                .with_note(format!(
-                    "a method's code is copied to each place that calls it, where blocks can be \
-                     nested at most {MAX_NESTING} deep"
-                )),
-        );
+    if too_deep(span, scope, diagnostics) {
         return None;
     }
     scope.calls += 1;
@@ -640,6 +628,31 @@ fn copy<'a>(
     let found = found.into_iter();
     diagnostics.extend(found.map(|found| called(found, span)));
     ok.then_some(Stmt::Call { body, span })
+}
+
+/// Whether a method's body, or a block in it, at `span` would be nested too
+/// deeply where the method is called, which is reported. The parser has
+/// checked blocks where they are written.
+fn too_deep(span: Span, scope: &Scope, diagnostics: &mut Vec<Diagnostic>) -> bool {
+    let deep = scope.nesting() >= MAX_NESTING;
+    // Methods may call each other so because of one that calls itself.
+    if deep && !scope.circular {
+        diagnostics.push(
+            Diagnostic::error("blocks are nested too deeply once methods are called")
+                .with_span(span)
+                .with_note(format!(
+                    "a method's code is copied to each place that calls it, where blocks can be \
+                     nested at most {MAX_NESTING} deep"
+                )),
+        );
+    }
+    deep
+}
+
+/// The same for a block that starts at `span`, if it is in a method that is
+/// being copied.
+pub fn block_too_deep(span: Span, scope: &Scope, diagnostics: &mut Vec<Diagnostic>) -> bool {
+    !scope.calling.is_empty() && too_deep(span, scope, diagnostics)
 }
 
 /// A note for a call without a receiver, `name();`, if what is being checked
