@@ -356,7 +356,7 @@ Accepted for M7 (#75):
 
 - **Syntax.** `use foo::bar;` imports the file `foo/bar.qv`. `::` separates directories, `.qv` is implicit, and each component follows the rules for names. `use` is allowed only at the top level of a source file, anywhere among its declarations, and not inside an area, room or handler.
 - **Resolution.** A `use` path is resolved relative to the directory of the main source file, the one passed to `qvc`, wherever the `use` is written: `use puzzles::fishing;` in `world/island.qv` imports `puzzles/fishing.qv` beside the main file, not `world/puzzles/fishing.qv`. Only the main file and the files it imports, directly or indirectly, are compiled: no directory is scanned, and there is no project manifest. A file that is missing or cannot be read is a source-located error at the `use`.
-- **The standard library.** Paths starting with `std::` are reserved for the future Questive standard library (M11), and a project's own files cannot take their place. Until it exists, `use std::...;` is a source-located error saying that the standard library is not available yet.
+- **The standard library.** Paths starting with `std::` are reserved for the Questive [standard library](#the-standard-library) (M11), and a project's own files cannot take their place. Until it exists, `use std::...;` is a source-located error saying that the standard library is not available yet.
 - **Order.** The first `use` of a file places the file's declarations at that point, so the effective declaration order is the order of a walk through the imports, depth first, in source order. After `let $stages = 4; use world::island;`, the island file can use `$stages`. In a diamond, where two files both import a third, the third file is placed at the first `use` that reaches it, and the second file sees its declarations.
 - **Import once.** A later `use` of a file that has been processed completely adds nothing. A `use` of a file that is still being processed, because it is one of the files whose imports led to this `use`, the main file included, is a circular import: a source-located error that shows the chain of imports. `qvc` also limits how deeply imports nest, to 64 files below the main file; a `use` beyond that is a source-located error. The limit belongs to the compiler, not the language, and does not apply to a `use` of a file already loaded.
 - **File identity.** A file is identified by its canonical path on the host, after following symbolic links, so two `use` paths that reach the same file import it once. Diagnostics name a file by the path of the first `use` that reached it, relative to the main file's directory, such as `world/caves.qv:12:5`. An error in an imported file need not show the imports that reached it. Diagnosing `use` paths whose case differs from the file's name, which only work on case-insensitive filesystems, and identifying files by hard links remain open.
@@ -1471,6 +1471,105 @@ So a room's `on examine` is for objects that say nothing of their own, and canno
 **Existing games.** A game that declares no verb, and has no `on take` or `on drop` in a room or area, compiles to the same files as before. A game with a verb has an input line, even without objects that have `words`.
 
 **`look` and `examine` are not built in.** Each game declares the ones it wants until the standard library (M11) can offer them.
+
+### The standard library
+
+For M11 (#236), and not implemented yet. The library is Questive source that comes with `qvc`: verbs and traits that most adventure games would otherwise declare for themselves. It needs no new language features. A prototype of it, and what it costs on AGI, are in [the research](research/agi-library.md).
+
+```text
+use std::traits::lockable;
+
+object chest : Lockable {
+    words = "chest";
+    location = cave_mouth;
+    key = iron_key;
+    description = "It is an old sea chest, bound with iron.";
+
+    method opened() {
+        if logbook.is_nowhere() {
+            logbook.move_to(cave_mouth);
+            print("A book slides out onto the floor of the cave.");
+        }
+    }
+}
+```
+
+The player can now examine the chest, unlock, open, close and lock it, and each answers sensibly when it cannot be done.
+
+**The modules.** Each verb and each trait has a file of its own, so a game has only what it asks for:
+
+| Module | What it declares |
+|---|---|
+| `std::verbs::look` | `look`, `look around` |
+| `std::verbs::examine` | `examine <object>`, `look at <object>` |
+| `std::verbs::open` | `open <object>` |
+| `std::verbs::close` | `close <object>`, `shut <object>` |
+| `std::verbs::unlock` | `unlock <object> with <held>` |
+| `std::verbs::lock` | `lock <object> with <held>` |
+| `std::verbs::traverse` | `enter <object>`, `go through <object>` |
+| `std::traits::described` | `Described` |
+| `std::traits::openable` | `Openable : Described` |
+| `std::traits::lockable` | `Lockable : Openable` |
+| `std::traits::door` | `Door : Openable` |
+| `std::traits::locked_door` | `LockedDoor : Door, Lockable` |
+
+- **A trait's module imports the verbs it responds to,** and the traits it has. So most games import a few traits, and `std::verbs::look`. Modules that import several others can be added if games turn out to need them.
+- **Nothing is imported by itself.** A game that imports none of them compiles to the same files as before.
+- **Only verbs and traits.** The library declares no bindings, objects, rooms, pictures or views.
+- **`take`, `drop` and `inventory`** stay in the compiler. `read` is left to the game, as the verb is one sentence and one response.
+- The verb is called `traverse` because `enter` is an event.
+
+**What the traits do.**
+
+- **`Described`** prints its `description` when it is examined.
+- **`Openable`** has `$open`, which starts as `false`. Examining it also says whether it is open.
+- **`Lockable`** has `$locked`, which starts as `true`, and a `key`. Open and locked are separate: unlocking does not open it, `open` is refused while it is locked, even if the player has the key, and `lock` is refused while it is open. No other key works.
+- **`Door`** takes `ego` to the room `leads_to`, at `arrive_x` and `arrive_y`, when the player types `enter door` and it is open. The way back is the game's own, such as stairs with an `on traverse`. Walking into a door does nothing, and a room's exits are not affected.
+- **`LockedDoor`** is both. It has one `$open`, as a trait reached in two ways counts once.
+
+**How they are written.** These rules hold for every trait in the library, so that one is learned from another:
+
+- **Every message is a property with a value,** so an object can give its own: `opens_text = "The lid creaks open.";`. A property's text has no interpolations, so the messages do not name the object.
+- **A handler only calls a method,** since a handler that is replaced cannot be called (see [Traits and object state](#traits-and-object-state)).
+- **What the player tries and what happens are separate methods.** `try_open()` answers the player's command, and `Lockable` replaces it to refuse. `open()` opens it, whoever calls it, and unlocks it if it has to.
+- **What happens, happens once.** `open()` does nothing if it is open already, and the same holds for `close()`, `lock()` and `unlock()`. `lock()` also does nothing while it is open, so it is never both.
+- **What else happens goes in an empty method,** called each time it does: `opened()`, `closed()`, `locked()` and `unlocked()`. An object fills it in, without replacing `open()`. As something can be opened again, one that lets something out tests whether it has, as the chest does.
+- **Traits for the same verb build on each other,** so that an object with both is no error.
+
+**Verbs keep the rules they have.** A game can reopen a library verb to add sentences: `verb traverse { grammar = "climb <object>"; }`. It cannot give it another `default`. To answer differently, it can use `on VERB` in an object, a room or an area, declare a verb of its own instead of importing the library's, or use a library of its own (see below). Letting a game replace a `default` may be proposed later, if these are not enough.
+
+**Clashes.** What the library declares joins the game's own declarations, with no namespace, as any import's does.
+
+- **A library trait cannot be reopened.** A game's `trait Openable { ... }`, with `std::traits::openable` imported, is a source-located error, with a note at the library's trait. It suggests a trait with another name that has it: `trait Creaky : Openable { opens_text = "It creaks open."; }`. Otherwise two unrelated traits would be joined without a word, and a new version of the library could change a game that works. The game's own traits can still be reopened.
+- Any other clash is an error as it is now, with a note at the library's declaration: a room called `Door`, or a sentence that can match the same line as one of a library verb's.
+
+**Where it is.**
+
+- **It is built into `qvc`,** and into the compiler for web pages, so that both work with nothing else to install. Its files are ordinary `.qv` files in the repository's `std` directory: `std::traits::door` is `std/traits/door.qv`. A page of documentation describes each verb, trait, property and method.
+- **`--std-dir DIR` uses another library instead,** as in `qvc --std-dir ./my-stdlib game.qv -o build`. `use std::traits::door;` is then `DIR/traits/door.qv`. It replaces the whole library: a module that is not in `DIR` is an error, and is never taken from the one built in. So a game can have a library with every message in lower case, or try out a new one.
+- **To read it or change it:** `qvc --list-std` lists the modules, `qvc --print-std std::traits::door` prints one, and `qvc --export-std DIR` writes them all to a directory, ready for `--std-dir`. It does not replace files that exist, unless `--force` is given. The first two also work with `--std-dir`.
+- **Library files import only library files,** as `use std::...;`. Any other `use` in one is an error, so that a library never depends on the game it is in.
+- A `use std::...;` that finds no module is a source-located error. It names the modules there are, or the file that is missing from `DIR`.
+- An error or a note in a built-in file shows it as `std/traits/door.qv`, with its line. In another library, it is the file's path in `DIR`.
+- The compiler for web pages has the library built in too. Giving it another one is left for when a page needs it.
+
+**It can change** with any version of `qvc` until the first stable release (#82), and the changes are recorded with the version. A game that must not change can export the library, and keep it with its source.
+
+**Its licence.** Library code becomes part of every game that uses it, and so does some code that `qvc` writes itself. Neither should get in the way of an author, whatever they do with their game. So the library is original work, under the MIT licence that Questive has, with an exception for compiled games. The proposed wording, to go in `LICENSE` after the MIT licence:
+
+> As a special exception, the copyright holders give you permission to use, copy, modify, distribute, sublicense and sell, under terms of your choice, any game that you compile with Questive, including the parts of Questive and of its standard library that the compiler puts in the game. You do not have to include the copyright notice or the permission notice above with the game, or credit Questive.
+>
+> This exception does not apply to the source of Questive or of its standard library when it is distributed as source.
+
+The wording has to be settled before the library is implemented.
+
+**Not in M11.** Each needs a design of its own:
+
+- objects inside other objects, and so real containers and supporters, with rules for what the player can see and reach. Until then a chest is `Lockable`, and its `opened()` moves out what is inside;
+- doors with two sides that share their state, and doors that open or let `ego` through by walking;
+- actors, traits for `ego`, such as `Player`, and conversation;
+- messages that name the object;
+- libraries written by others, beyond replacing the whole library.
 
 ### Keyboard shortcuts
 
