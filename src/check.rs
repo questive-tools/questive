@@ -109,7 +109,9 @@ struct Objects<'a> {
     classes: HashMap<&'a str, Class>,
     /// The rooms by name: each one's index in [`Game::rooms`].
     rooms: HashMap<&'a str, usize>,
-    /// Whether `ego` declares a view, which its own methods need.
+    /// Whether `ego` declares a view, which its own methods need. It does
+    /// for a trait checked by itself, as each object that has the trait is
+    /// checked for that.
     ego_drawn: bool,
     /// Where the code being checked is, if it runs before a room has set up
     /// its objects, so that it cannot ask about unmanaged ones.
@@ -130,7 +132,7 @@ struct World<'a> {
     /// The views `ego` is given by `ego.set_view`, as for
     /// [`Game::ego_views`].
     ego_views: &'a RefCell<Vec<(usize, Span)>>,
-    /// Whether `ego` declares a view, which `ego.set_view` needs.
+    /// Whether `ego` declares a view, as for [`Objects::ego_drawn`].
     ego_drawn: bool,
     /// Whether the statements are in a room's `on draw`, which prepares
     /// the room before it is shown, and so cannot print or show anything.
@@ -1600,6 +1602,7 @@ fn check_composed<'a>(
                 views: &views_in_trait,
                 assigned: &assigned,
                 ego_views: &ego_views,
+                ego_drawn: true,
                 expanding: false,
                 ..world
             }
@@ -9250,6 +9253,180 @@ mod tests {
         let errors = check_text(text).unwrap_err();
         assert_eq!(errors.len(), 1, "{errors:?}");
         assert_eq!(errors[0].message, "no `ego` object is declared");
+    }
+
+    /// Statements that need `ego` to have a view, each with its error.
+    const NEED_A_VIEW: [(&str, &str); 13] = [
+        (
+            "with ego.suspend_control {}",
+            "`with ego.suspend_control` needs `ego` to have a `view`",
+        ),
+        (
+            "if ego.has_control() {}",
+            "`ego.has_control` needs `ego` to have a `view`",
+        ),
+        (
+            "if ego.walk_blocked() {}",
+            "`ego.walk_blocked` needs `ego` to have a `view`",
+        ),
+        (
+            "if ego.has_loop(1) {}",
+            "`ego.has_loop` needs `ego` to have a `view`",
+        ),
+        (
+            "if ego.is_facing(west) {}",
+            "`ego.is_facing` needs `ego` to have a `view`",
+        ),
+        ("var $x = ego.x();", "`ego.x` needs `ego` to have a `view`"),
+        ("var $y = ego.y();", "`ego.y` needs `ego` to have a `view`"),
+        (
+            "ego.walk(west, 4);",
+            "`ego.walk` needs `ego` to have a `view`",
+        ),
+        ("ego.play(1);", "`ego.play` needs `ego` to have a `view`"),
+        (
+            "ego.release_loop();",
+            "`ego.release_loop` needs `ego` to have a `view`",
+        ),
+        ("ego.stop();", "`ego.stop` needs `ego` to have a `view`"),
+        (
+            "ego.set_view(v);",
+            "`ego.set_view` needs `ego` to have a `view`",
+        ),
+        (
+            "ego.move_to(r, 5, 150);",
+            "`ego` has no `view`, so it cannot be given a position",
+        ),
+    ];
+
+    /// A game with `items`, whose `ego` has a view if `drawn`.
+    fn view_game(drawn: bool, items: &str) -> String {
+        let view = if drawn {
+            "view = v; x = 10; y = 150;"
+        } else {
+            ""
+        };
+        format!(
+            "view v {{ file = \"v.agv\"; }} object ego {{ location = r; {view} }} room r {{}} \
+             object shell {{ view = v; location = r; x = 10; y = 150; }} verb use {{ grammar = \"use <object>\"; default {{}} }} {items}"
+        )
+    }
+
+    #[test]
+    fn a_trait_by_itself_does_not_need_ego_to_have_a_view() {
+        for (body, message) in NEED_A_VIEW {
+            for member in ["method m()", "on use", "on take", "on drop"] {
+                let decl = format!("trait T {{ {member} {{ {body} }} }} trait N : T {{}}");
+                for drawn in [false, true] {
+                    // No object has it.
+                    let text = view_game(drawn, &decl);
+                    let found = explain(&text);
+                    assert_eq!(found, [], "{body} in {member}");
+                    // Objects have it, also through another trait. The error
+                    // is reported once, for the first of them.
+                    let one = "object one : T { words = \"one\"; name = \"one\"; }";
+                    let two = "object two : N { words = \"two\"; name = \"two\"; }";
+                    for (objects, first) in [
+                        (one.to_string(), "one"),
+                        (two.to_string(), "two"),
+                        (format!("{one} {two}"), "one"),
+                    ] {
+                        let text = view_game(drawn, &format!("{decl} {objects}"));
+                        let found = explain(&text);
+                        if drawn {
+                            assert_eq!(found, [], "{body} in {member}");
+                            continue;
+                        }
+                        assert_eq!(found.len(), 1, "{body} in {member}: {found:?}");
+                        let (error, at, notes) = &found[0];
+                        assert_eq!(error, message, "{member}");
+                        assert!(body.contains(at), "{body}: {at}");
+                        let note = format!("this is for object `{first}`, which has trait `T`");
+                        assert_eq!(notes.last(), Some(&note), "{body} in {member}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_an_object_replaces_does_not_need_ego_to_have_a_view() {
+        let decl = "trait T { method m() { ego.stop(); } on use { ego.stop(); } }";
+        let replaced = "method m() {} on use {}";
+        let object = |members: &str| {
+            let items = format!("{decl} object a : T {{ words = \"box\"; {members} }}");
+            explain(&view_game(false, &items)).len()
+        };
+        assert_eq!(object(""), 2);
+        assert_eq!(object(replaced), 0);
+        // It still can call what the trait supplies.
+        assert_eq!(object("method m() { T::m(); } on use {}"), 1);
+    }
+
+    #[test]
+    fn an_error_for_ego_without_a_view_is_reported_once_for_an_object() {
+        // Wherever its method is called.
+        let items = "trait T { method m() { ego.stop(); } } object a : T {} \
+                     object b { words = \"tin\"; on use { a.m(); a.m(); } } \
+                     room s { on enter { a.m(); } }";
+        let text = view_game(false, items);
+        let found = explain(&text);
+        assert_eq!(found.len(), 1, "{found:?}");
+    }
+
+    #[test]
+    fn only_a_trait_can_wait_for_ego_to_have_a_view() {
+        for (body, message) in NEED_A_VIEW {
+            // After a trait, which must not change what comes next.
+            for items in [
+                format!(
+                    "trait T {{ method m() {{ {body} }} on use {{ {body} }} }} \
+                         object a {{ method m() {{ {body} }} }}"
+                ),
+                format!(
+                    "trait T {{ on use {{ {body} }} }} \
+                         object a {{ words = \"box\"; on use {{ {body} }} }}"
+                ),
+                format!(
+                    "trait T {{ method m() {{ {body} }} }} room s {{ on key(F2) {{ {body} }} }}"
+                ),
+                format!(
+                    "trait T {{ method m() {{ {body} }} }} \
+                         verb go {{ grammar = \"go\"; default {{ {body} }} }}"
+                ),
+            ] {
+                let text = view_game(false, &items);
+                let found = explain(&text);
+                assert_eq!(found.len(), 1, "{items}: {found:?}");
+                assert_eq!(found[0].0, message, "{items}");
+            }
+        }
+    }
+
+    #[test]
+    fn everything_else_in_a_trait_is_checked_by_itself() {
+        for (body, message) in [
+            ("ego.stop(1);", "`stop` takes 0 arguments but 1 was given"),
+            (
+                "ego.move_to(nowhere, 5, 150);",
+                "cannot find room `nowhere`",
+            ),
+            ("ego.move_to(r, true, 150);", ""),
+            ("ego.set_view(nothing);", "cannot find view `nothing`"),
+            ("if ego.is_facing(up) {}", ""),
+            ("ego.jump();", ""),
+        ] {
+            for member in ["method m()", "on use"] {
+                let items = format!("trait T {{ {member} {{ {body} }} }}");
+                let text = view_game(false, &items);
+                let found = explain(&text);
+                assert_eq!(found.len(), 1, "{body}: {found:?}");
+                assert!(found[0].0.contains(message), "{body}: {found:?}");
+                // Not again for an object that has it.
+                let items = format!("{items} object box : T {{ words = \"box\"; }}");
+                assert_eq!(explain(&view_game(true, &items)).len(), 1, "{body}");
+            }
+        }
     }
 
     #[test]
