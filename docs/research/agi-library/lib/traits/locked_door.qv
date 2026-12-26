@@ -1,0 +1,5 @@
+// A door with a lock.
+use lib::traits::door;
+use lib::traits::lockable;
+
+trait LockedDoor : Door, Lockable {}

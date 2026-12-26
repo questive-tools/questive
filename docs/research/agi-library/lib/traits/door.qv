@@ -1,0 +1,26 @@
+// A door to another room, which the player goes through with a command.
+use lib::traits::openable;
+use lib::verbs::traverse;
+
+trait Door : Openable {
+    property leads_to : room;
+    property arrive_x : integer;
+    property arrive_y : integer;
+
+    on traverse {
+        self.try_traverse();
+    }
+
+    method try_traverse() {
+        if $open {
+            self.traverse();
+        } else {
+            print(self.shut_text);
+        }
+    }
+
+    // Takes ego there, whoever asks.
+    method traverse() {
+        ego.move_to(self.leads_to, self.arrive_x, self.arrive_y);
+    }
+}

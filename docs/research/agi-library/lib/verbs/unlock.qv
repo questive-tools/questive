@@ -1,0 +1,8 @@
+// Unlocking something with something else.
+verb unlock {
+    grammar = "unlock <object> with <held>";
+
+    default {
+        print("That doesn't work.");
+    }
+}
