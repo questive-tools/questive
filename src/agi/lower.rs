@@ -674,6 +674,7 @@ const LIMITS: fold::Limits = fold::Limits {
     max: 255,
     target: "AGI",
     ego_loops: None,
+    unattached_ego_loops: None,
 };
 
 /// A handler for an unmanaged object: its index, and the body.
@@ -889,13 +890,22 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     }
     // Values are checked before storage is allocated, which needs to know
     // which `let` bindings have known values.
-    let limits = fold::Limits {
-        // Unknown if a view is invalid, which has been reported.
-        ego_loops: ego_views(game)
-            .iter()
-            .map(|&view| Some(u32::from(views[view]?.loops)))
+    let possible = ego_views(game);
+    let mut unattached = possible.clone();
+    for code in &game.unattached {
+        given_views(&code.body, &mut unattached);
+    }
+    // Unknown if a view is invalid, which has been reported, or is one that
+    // each object gives a trait.
+    let most_loops = |of: &BTreeSet<usize>| {
+        of.iter()
+            .map(|&view| Some(u32::from(views.get(view)?.as_ref()?.loops)))
             .collect::<Option<Vec<_>>>()
-            .and_then(|loops| loops.into_iter().max()),
+            .and_then(|loops| loops.into_iter().max())
+    };
+    let limits = fold::Limits {
+        ego_loops: most_loops(&possible),
+        unattached_ego_loops: most_loops(&unattached),
         ..LIMITS
     };
     let storage = fold::fold(game, limits).and_then(|folded| {
@@ -926,6 +936,12 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     }
     for stmts in live_handlers(game, &folded) {
         check_shows(stmts, game, views, uses, &mut diagnostics);
+    }
+    // What nothing runs could not run either.
+    let mut unattached = Vec::new();
+    for stmts in &folded.unattached {
+        check_shows(stmts, game, views, uses, &mut diagnostics);
+        code::check_messages(stmts, &mut unattached);
     }
     // Each copy of a method has the same errors.
     crate::diagnostic::dedupe(&mut diagnostics);
@@ -1701,6 +1717,8 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             Err(diagnostic) => diagnostics.push(diagnostic),
         }
     }
+    // Those in code that runs too have been reported with it.
+    crate::diagnostic::add_new(&mut diagnostics, unattached);
 
     if diagnostics.is_empty() {
         Ok(Resources {
@@ -2747,7 +2765,8 @@ fn set_view_calls(stmts: &[Stmt], found: &mut Vec<(usize, Span)>) {
 /// Checks the position given to each `show` in `stmts`, including those
 /// that can never run, against every cel of loop 0 of the object's view,
 /// which it cycles through. Checks for an object with an invalid view,
-/// which has been reported, are skipped.
+/// which has been reported, are skipped, and so is a coordinate that each
+/// object gives a trait.
 fn check_shows(
     stmts: &[Stmt],
     game: &Game,
@@ -2759,8 +2778,10 @@ fn check_shows(
         match stmt {
             // An object that walks may show any of its walking loops, wherever
             // it is shown and wherever it walks to.
-            Stmt::Show { object, x, y, .. } | Stmt::WalkTo { object, x, y, .. } => {
-                let walks = uses.patrols.has(*object);
+            Stmt::Show { object, x, y, .. } | Stmt::WalkTo { object, x, y, .. }
+                if *object != crate::game::ANY =>
+            {
+                let walks = uses.patrols.has(*object) || matches!(stmt, Stmt::WalkTo { .. });
                 let object = &game.objects[*object];
                 let method = match stmt {
                     Stmt::Show { .. } => "show",
@@ -2786,7 +2807,7 @@ fn check_shows(
                 object,
                 position: Some((x, y)),
                 ..
-            } => {
+            } if *object != crate::game::ANY => {
                 let object = &game.managed[*object];
                 if let Some(view) = object.view.and_then(|view| views[view]) {
                     diagnostics.extend(object_position(
@@ -2816,7 +2837,10 @@ fn check_shows(
                 position: Some((x, y)),
                 ..
             } => diagnostics.extend(arrival_position(game, views, x, y)),
-            Stmt::Print { .. }
+            // In a trait by itself, what is shown is not known.
+            Stmt::Show { .. }
+            | Stmt::WalkTo { .. }
+            | Stmt::Print { .. }
             | Stmt::Quit { .. }
             | Stmt::Assign { .. }
             | Stmt::Declare { .. }
@@ -2887,7 +2911,7 @@ fn arrival_position(
     let max_x = SCREEN.0 - u64::from(wide.pixels);
     let (min_y, max_y) = ((HORIZON + 1).max(u64::from(tall.pixels) - 1), SCREEN.1 - 1);
     let mut errors = Vec::new();
-    if !value(x).is_some_and(|x| x <= max_x) {
+    if value(x).is_some_and(|x| x > max_x) {
         errors.push(
             Diagnostic::error("the column given to `ego.move_to` is out of range for AGI")
                 .with_span(x.span())
@@ -2901,7 +2925,7 @@ fn arrival_position(
         );
     }
     let row = value(y);
-    if !row.is_some_and(|y| (min_y..=max_y).contains(&y)) {
+    if row.is_some_and(|y| !(min_y..=max_y).contains(&y)) {
         let mut error = Diagnostic::error("the row given to `ego.move_to` is out of range for AGI")
             .with_span(y.span())
             .with_label(format!("must be from {min_y} to {max_y}"))
@@ -3066,7 +3090,7 @@ fn object_position(
     let max_x = SCREEN.0 - width;
     let (min_y, max_y) = (height - 1, SCREEN.1 - 1);
     let mut errors = Vec::new();
-    if !value(x).is_some_and(|x| x <= max_x) {
+    if value(x).is_some_and(|x| x > max_x) {
         errors.push(
             Diagnostic::error(format!("{column} is out of range for AGI"))
                 .with_span(x.span())
@@ -3079,7 +3103,7 @@ fn object_position(
                 .with_note(size_note.clone()),
         );
     }
-    if !value(y).is_some_and(|y| (min_y..=max_y).contains(&y)) {
+    if value(y).is_some_and(|y| !(min_y..=max_y).contains(&y)) {
         errors.push(
             Diagnostic::error(format!("{row} is out of range for AGI"))
                 .with_span(y.span())
@@ -8107,7 +8131,7 @@ mod tests {
                  unmanaged object gull {{ view = v; }}\n\
                  verb look {{ grammar = \"look at <object>\"; default {{}} }}\n\
                  object a {{ words = \"a1\"; method m() {{ self.n(); }}\n\
-                 method n() {{ picture = p; }} method far() {{ gull.show(159, 200); }} {rest}"
+                 method n() {{ picture = p; }} {rest}"
             );
             let files = [("v.agv", DOT.to_vec()), ("p.agp", vec![0xFF])];
             let errors = compile(&text, &files).err().unwrap_or_default();
@@ -8141,8 +8165,104 @@ mod tests {
             )
         );
         // What is wrong wherever it is called is reported once.
-        let far = errors("} room beach { on enter { a.far(); a.far(); } on key(F6) { a.far(); } }");
-        assert_eq!(far.len(), 1, "{far:?}");
+        let far = errors(
+            "method far() { gull.show(159, 200); print(\"\u{e9}\"); } }\n\
+             room beach { on enter { a.far(); a.far(); } on key(F6) { a.far(); } }\n\
+             room cove { on enter { a.far(); } }",
+        );
+        assert_eq!(far.len(), 2, "{far:?}");
+    }
+
+    /// The errors for a game with `items`, whose `ego` has a view of one loop,
+    /// with another of five.
+    fn method_errors(items: &str) -> Vec<(String, String)> {
+        let text = format!(
+            "object ego {{ location = beach; view = v; x = 70; y = 100; }}\n\
+             view v {{ file = \"v.agv\"; }} view five {{ file = \"five.agv\"; }}\n\
+             verb use {{ grammar = \"use <object>\"; default {{}} }}\n\
+             unmanaged object gull {{ view = v; }}\n\
+             object rock {{ words = \"rock\"; view = v; location = beach; x = 9; y = 90; }}\n\
+             {items}"
+        );
+        let files = [("v.agv", DOT.to_vec()), ("five.agv", loops_view(&[1; 5]))];
+        let errors = compile(&text, &files).err().unwrap_or_default();
+        let at = |span: Span| text[span.start..span.end].to_string();
+        let errors = errors.iter().filter(|d| d.is_error());
+        errors
+            .map(|d| (d.message.clone(), at(d.span.unwrap())))
+            .collect()
+    }
+
+    #[test]
+    fn unused_methods_have_the_errors_they_would_have() {
+        for (body, expected) in [
+            // `ego` may have a view that only the method gives it.
+            (
+                "ego.set_view(five); ego.play(4, 1); if ego.has_loop(4) {}",
+                vec![],
+            ),
+            (
+                "ego.set_view(five); ego.play(5, 1);",
+                vec![("no view `ego` can have has loop 5", "5")],
+            ),
+            (
+                "ego.play(1, 1);",
+                vec![("no view `ego` can have has loop 1", "1")],
+            ),
+            ("gull.show(10, 90); rock.move_to(beach, 10, 90);", vec![]),
+            (
+                "gull.show(10, 200); gull.walk_to(200, 90, 1);",
+                vec![
+                    ("the row given to `show` is out of range for AGI", "200"),
+                    (
+                        "the column given to `walk_to` is out of range for AGI",
+                        "200",
+                    ),
+                ],
+            ),
+            (
+                "rock.move_to(beach, 10, 201); ego.move_to(beach, 10, 202);",
+                vec![
+                    ("the row given to `move_to` is out of range for AGI", "201"),
+                    (
+                        "the row given to `ego.move_to` is out of range for AGI",
+                        "202",
+                    ),
+                ],
+            ),
+            (
+                "if true { print(\"caf\u{e9}\"); }",
+                vec![("character U+00E9 cannot be used in a message", "\u{e9}")],
+            ),
+        ] {
+            let expected: Vec<_> = expected
+                .into_iter()
+                .map(|(message, at)| (message.to_string(), at.to_string()))
+                .collect();
+            let object = format!("object a {{ method m() {{ {body} }} }}");
+            let in_trait = format!("trait T {{ method m() {{ {body} }} }}");
+            let handler = format!("trait T {{ on use {{ {body} }} }}");
+            for (what, items) in [
+                ("unused", format!("{object} room beach {{}}")),
+                (
+                    "used",
+                    format!("{object} room beach {{ on key(F6) {{ a.m(); a.m(); }} }}"),
+                ),
+                ("in a trait", format!("{in_trait} room beach {{}}")),
+                ("in a trait's handler", format!("{handler} room beach {{}}")),
+            ] {
+                assert_eq!(method_errors(&items), expected, "{what}: {body}");
+            }
+        }
+        // One method can give `ego` the view that another needs.
+        let two = "object a { method m() { ego.set_view(five); } method n() { ego.play(4, 1); } }";
+        assert_eq!(method_errors(&format!("{two} room beach {{}}")), []);
+        // What each object gives a trait is not known.
+        let given = "trait T { property n : integer; property o : object; property w : view;\n\
+                     method m() { gull.show(self.n + 1, self.n); self.o.show(200, 200);\n\
+                     self.show(200, 200); ego.set_view(self.w); ego.play(9, 1);\n\
+                     ego.move_to(beach, self.n, self.n); } }";
+        assert_eq!(method_errors(&format!("{given} room beach {{}}")), []);
     }
 
     #[test]

@@ -63,6 +63,16 @@ pub(crate) fn dedupe(diagnostics: &mut Vec<Diagnostic>) {
     });
 }
 
+/// Adds `found` to `diagnostics`, without those that [`dedupe`] would remove.
+pub(crate) fn add_new(diagnostics: &mut Vec<Diagnostic>, found: Vec<Diagnostic>) {
+    for new in found {
+        let mut old = diagnostics.iter();
+        if !old.any(|old| (old.span, &old.message) == (new.span, &new.message)) {
+            diagnostics.push(new);
+        }
+    }
+}
+
 impl Diagnostic {
     pub fn error(message: impl Into<String>) -> Self {
         Diagnostic::new(Severity::Error, message)

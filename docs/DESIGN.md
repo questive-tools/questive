@@ -1227,6 +1227,7 @@ There are no classes, and no hierarchy of objects. The interpreter facts behind 
 - A trait's method can use `self` as a managed or an unmanaged object. Whether an object can do what its method asks, as with `self.show(10, 90);`, is checked for each object.
 - `ego` cannot have methods yet, as it cannot have traits.
 - A method's code counts as written where it is called, so the blocks it is in there can be nested at most 64 deep. One handler can run at most 4096 calls, counting those in the methods it calls.
+- A method that nothing calls has the same errors as one that is called, except those that depend on what calls it or on what each object gives a trait. It can count on a view that any method gives `ego`.
 
 **Handlers.**
 
