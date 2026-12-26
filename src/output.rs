@@ -22,6 +22,9 @@ pub enum OutputError {
     Conflicts(Vec<String>),
     /// Entries that cannot be replaced because they are directories.
     Directories(Vec<String>),
+    /// Entries where the files need directories, and which are something
+    /// else, such as links.
+    NotDirectories(Vec<String>),
     /// A file system operation failed.
     Io { path: PathBuf, error: io::Error },
 }

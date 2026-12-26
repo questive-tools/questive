@@ -481,6 +481,11 @@ fn report_output_error(dir: &Path, what: &str, error: OutputError) {
              = note: nothing was written; directories are never replaced",
             list(&names)
         ),
+        OutputError::NotDirectories(names) => eprintln!(
+            "error: `{shown}` contains files or links where the {what} needs directories: {}\n  \
+             = note: nothing was written; links in `{shown}` are not followed",
+            list(&names)
+        ),
         OutputError::Io { path, error } => eprintln!(
             "error: cannot write `{}`: {error}",
             escape(&path.display().to_string())
