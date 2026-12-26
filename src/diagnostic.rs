@@ -4,6 +4,7 @@ use std::fmt::Write;
 
 use unicode_width::UnicodeWidthStr;
 
+use crate::game::Given;
 use crate::source::{SourceMap, Span};
 
 /// How serious a diagnostic is.
@@ -63,11 +64,39 @@ pub(crate) fn dedupe(diagnostics: &mut Vec<Diagnostic>) {
     });
 }
 
-/// Adds `found` to `diagnostics`, without those that [`dedupe`] would remove.
+/// Moves each diagnostic about a place where a property's value stands to
+/// the value itself, where the object gives it, with a note at the place.
+/// `given` is [`Game::given`](crate::game::Game::given). So two objects that
+/// give a trait wrong values each have a diagnostic.
+pub(crate) fn show_values(diagnostics: &mut [Diagnostic], given: &[Given]) {
+    for diagnostic in diagnostics {
+        let Some(at) = diagnostic.span else { continue };
+        let Some(value) = at.given.map(|index| &given[index as usize]) else {
+            continue;
+        };
+        let mut message = format!("{} is used here", value.name);
+        // What is worked out from the value is not the value.
+        if !value.uses.contains(&at)
+            && let Some(label) = diagnostic.label.take()
+        {
+            message = format!("{message}: {label}");
+        }
+        diagnostic.span = Some(value.span);
+        let note = Note {
+            message,
+            span: Some(at.with_given(None)),
+        };
+        diagnostic.notes.insert(0, note);
+    }
+}
+
+/// Adds `found` to `diagnostics`, without those that [`dedupe`] would remove
+/// once [`show_values`] has moved them.
 pub(crate) fn add_new(diagnostics: &mut Vec<Diagnostic>, found: Vec<Diagnostic>) {
+    let key = |of: &Diagnostic| (of.span, of.span.and_then(|span| span.given));
     for new in found {
         let mut old = diagnostics.iter();
-        if !old.any(|old| (old.span, &old.message) == (new.span, &new.message)) {
+        if !old.any(|old| key(old) == key(&new) && old.message == new.message) {
             diagnostics.push(new);
         }
     }

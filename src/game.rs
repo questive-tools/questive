@@ -55,7 +55,7 @@ pub struct Game {
     /// The handlers of each trait by itself, which are not part of the game,
     /// but whose known values are checked, even if no object has it.
     pub unattached: Vec<Unattached>,
-    /// The integers given to the properties that traits declare.
+    /// The literals given to the properties that traits declare.
     pub given: Vec<Given>,
 }
 
@@ -934,10 +934,13 @@ pub struct Owner {
     pub traits: Vec<String>,
 }
 
-/// An integer literal given to a property that a trait declares.
+/// A literal given to a property that a trait declares.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Given {
-    pub digits: String,
+    /// The property and what gives it, such as "`arrive_x` of object `door`".
+    pub name: String,
+    /// The digits of an integer, or `None` for a string.
+    pub digits: Option<String>,
     pub span: Span,
     /// Where `self.NAME` stands for it. A value that is not valid is only
     /// reported at `span`.

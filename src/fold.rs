@@ -307,8 +307,11 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
         })
         .collect();
     for given in &game.given {
+        let Some(digits) = &given.digits else {
+            continue;
+        };
         let value = Expr::Int {
-            digits: given.digits.clone(),
+            digits: digits.clone(),
             span: given.span,
         };
         if limits.known(&value).is_none() {
@@ -320,6 +323,7 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
         }
     }
     // What a trait gives several objects has the same errors in each.
+    crate::diagnostic::show_values(&mut folder.diagnostics, &game.given);
     crate::diagnostic::dedupe(&mut folder.diagnostics);
     if folder.diagnostics.is_empty() {
         Ok(Folded {
@@ -379,20 +383,24 @@ fn differ((_, one): &(Span, Value), (_, other): &(Span, Value)) -> bool {
     one != other && ![one, other].contains(&&Value::Given)
 }
 
+/// The value of a binding, and the property's value it is worked out from,
+/// if any, as for [`Span::given`].
+type Known = (Value, Option<u32>);
+
 struct Folder {
     limits: Limits,
     /// The known values of the global bindings folded so far: `None` for a
     /// `var`, or a `let` whose value is not known.
-    globals: Vec<Option<Value>>,
+    globals: Vec<Option<Known>>,
     /// The same for the bindings of each area folded so far.
-    areas: Vec<Vec<Option<Value>>>,
+    areas: Vec<Vec<Option<Known>>>,
     /// The same for the bindings of the room being folded.
-    room: Vec<Option<Value>>,
+    room: Vec<Option<Known>>,
     /// The name and declaration of each of those bindings.
     room_bindings: Vec<(String, Span)>,
     /// The same for the local bindings of the room or area being folded,
     /// set as their declarations are folded, which is before any use.
-    locals: Vec<Option<Value>>,
+    locals: Vec<Option<Known>>,
     /// Whether each of those local bindings is a `let`.
     immutable: Vec<bool>,
     /// The bindings that traits give more than one first value.
@@ -455,7 +463,7 @@ impl Folder {
 
     /// Folds a binding's initializer, and returns the binding's value if it
     /// is a `let` with a known value.
-    fn binding(&mut self, binding: &Binding) -> (Binding, Option<Value>) {
+    fn binding(&mut self, binding: &Binding) -> (Binding, Option<Known>) {
         let errors = self.diagnostics.len();
         let value = self.expr(&binding.value);
         let known = self.limits.known(&value);
@@ -485,6 +493,7 @@ impl Folder {
             }
         }
         let known = known.filter(|_| !binding.mutable);
+        let known = known.map(|known| (known, value.span().given));
         // Built field by field, so that the original initializer is not
         // copied only to be replaced.
         (
@@ -656,7 +665,8 @@ impl Folder {
             Stmt::Declare { local, value } => {
                 let value = self.expr(value);
                 if self.immutable[*local] {
-                    self.locals[*local] = self.limits.known(&value);
+                    let known = self.limits.known(&value);
+                    self.locals[*local] = known.map(|known| (known, value.span().given));
                 }
                 Stmt::Declare {
                     local: *local,
@@ -896,7 +906,7 @@ impl Folder {
                     Var::Area(area, index) => self.areas[*area][*index],
                 };
                 match known {
-                    Some(value) => literal(value, *span),
+                    Some((value, given)) => literal(value, span.with_given(given)),
                     None => expr.clone(),
                 }
             }
@@ -1350,9 +1360,10 @@ mod tests {
         };
         assert_eq!(
             errors(&format!("{counted} {} {}", has("a", "2"), has("b", "6"))),
-            [range("self.n + 250"), zero[0].clone()]
+            [range("6"), zero[0].clone()]
         );
-        let by_zero = ("division by zero".to_string(), "self.n".to_string());
+        // At the value that the object gives.
+        let by_zero = ("division by zero".to_string(), "0".to_string());
         assert_eq!(
             errors(&format!("{counted} {}", has("a", "0"))),
             [by_zero, zero[0].clone()]

@@ -22,22 +22,42 @@ use crate::diagnostic::{Diagnostic, Report};
 
 /// A range of offsets in a program's address space (see the
 /// [module documentation](self)), within one placed piece of a source file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq)]
 pub struct Span {
     pub start: usize,
     pub end: usize,
+    /// If a property's value stands here, in place of `self.NAME`, which one
+    /// it is: an index into [`Game::given`](crate::game::Game::given). Two
+    /// spans of the same place are equal whatever stands there.
+    pub given: Option<u32>,
+}
+
+impl PartialEq for Span {
+    fn eq(&self, other: &Self) -> bool {
+        (self.start, self.end) == (other.start, other.end)
+    }
 }
 
 impl Span {
     pub fn new(start: usize, end: usize) -> Self {
         debug_assert!(start <= end);
-        Span { start, end }
+        Span {
+            start,
+            end,
+            given: None,
+        }
     }
 
     /// The span from the start of `self` to the end of `other`, which must
-    /// be in the same piece of the same file.
+    /// be in the same piece of the same file. If properties' values stand in
+    /// both, it has the first.
     pub fn to(self, other: Span) -> Span {
-        Span::new(self.start, other.end)
+        Span::new(self.start, other.end).with_given(self.given.or(other.given))
+    }
+
+    /// The same place, with the property's value `given` standing there.
+    pub fn with_given(self, given: Option<u32>) -> Span {
+        Span { given, ..self }
     }
 }
 
