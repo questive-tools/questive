@@ -1198,7 +1198,7 @@ There are no classes, and no hierarchy of objects. The interpreter facts behind 
 **Declaring and having traits.**
 
 - `trait NAME { ... }` is a top-level declaration, with a name in `PascalCase` by convention. It can hold what an object can: properties, bindings, methods and handlers.
-- A trait is not in the world. It has no location of its own, cannot be moved or shown, and has no effect until an object has it. It is checked even if no object does.
+- A trait is not in the world. It has no location of its own, cannot be moved or shown, and has no effect until an object has it. It is checked even if no object does. From M11, what needs `ego` to have a `view` is checked [only for objects that have it](#checking-for-a-view).
 - `object NAME : TRAIT { ... }` gives an object a trait, and `trait NAME : TRAIT { ... }` gives one trait another. Either can list several, as in `object tackle_box : Container, Openable, Lockable`. Listing one twice is an error, and so is a trait that has itself, directly or through others.
 - **What can have traits:** managed and unmanaged objects. A trait is neither. What it gives is checked in each object, so a trait with a `location` is an error for an unmanaged object, at the object, with a note at the trait's `location`. `ego`, rooms and areas cannot have traits yet.
 - Traits, like rooms and objects, can be named before they are declared, and can be [reopened](#open-named-declarations). Each fragment of an object or a trait can list more traits.
@@ -1474,7 +1474,7 @@ So a room's `on examine` is for objects that say nothing of their own, and canno
 
 ### The standard library
 
-For M11 (#236), and not implemented yet. The library is Questive source that comes with `qvc`: verbs and traits that most adventure games would otherwise declare for themselves. It needs no new language features. A prototype of it, and what it costs on AGI, are in [the research](research/agi-library.md).
+For M11 (#236), and not implemented yet. The library is Questive source that comes with `qvc`: verbs and traits that most adventure games would otherwise declare for themselves. It needs no new language features, and one [change to how traits are checked](#checking-for-a-view). A prototype of it, and what it costs on AGI, are in [the research](research/agi-library.md).
 
 ```text
 use std::traits::lockable;
@@ -1523,7 +1523,7 @@ The player can now examine the chest, unlock, open, close and lock it, and each 
 
 - **`Described`** prints its `description` when it is examined.
 - **`Openable`** has `$open`, which starts as `false`. Examining it also says whether it is open.
-- **`Lockable`** has `$locked`, which starts as `true`, and a `key`. Open and locked are separate: unlocking does not open it, `open` is refused while it is locked, even if the player has the key, and `lock` is refused while it is open. No other key works.
+- **`Lockable`** has `$locked`, which starts as `true`, and a `key`. Open and locked are separate: unlocking does not open it, `open` is refused while it is locked, even if the player has the key, and `lock` is refused while it is open. No other key works. **The player has to be carrying the key,** as the sentences of `lock` and `unlock` have `<held>`. A key that stays in its lock, or that can be used from where it lies, is not something the first library does, and a game can declare verbs of its own for it.
 - **`Door`** takes `ego` to the room `leads_to`, at `arrive_x` and `arrive_y`, when the player types `enter door` and it is open. The way back is the game's own, such as stairs with an `on traverse`. Walking into a door does nothing, and a room's exits are not affected.
 - **`LockedDoor`** is both. It has one `$open`, as a trait reached in two ways counts once.
 
@@ -1531,9 +1531,11 @@ The player can now examine the chest, unlock, open, close and lock it, and each 
 
 - **Every message is a property with a value,** so an object can give its own: `opens_text = "The lid creaks open.";`. A property's text has no interpolations, so the messages do not name the object.
 - **A handler only calls a method,** since a handler that is replaced cannot be called (see [Traits and object state](#traits-and-object-state)).
-- **What the player tries and what happens are separate methods.** `try_open()` answers the player's command, and `Lockable` replaces it to refuse. `open()` opens it, whoever calls it, and unlocks it if it has to.
-- **What happens, happens once.** `open()` does nothing if it is open already, and the same holds for `close()`, `lock()` and `unlock()`. `lock()` also does nothing while it is open, so it is never both.
-- **What else happens goes in an empty method,** called each time it does: `opened()`, `closed()`, `locked()` and `unlocked()`. An object fills it in, without replacing `open()`. As something can be opened again, one that lets something out tests whether it has, as the chest does.
+- **What the player tries and what changes are separate methods.** `try_open()` answers the player's command: it prints the messages, and calls `open()` if it can be done. `Lockable` replaces it to refuse. `open()` changes the state and prints nothing, so a game that forces a chest open says so in its own words. `close()`, `lock()`, `unlock()` and `traverse()` are split in the same way.
+- **A change that has been made is not made again.** `open()` does nothing if it is open already, and the same holds for `close()`, `lock()` and `unlock()`. `lock()` also does nothing while it is open.
+- **What else happens goes in an empty method, a hook:** `opened()`, `closed()`, `locked()` and `unlocked()`. An object fills it in, without replacing `open()`. Each is called exactly once for each change, just after the state has changed, whoever asked for it, and never when nothing changed. As something can be opened again, a hook that lets something out tests whether it has, as the chest's does.
+- **`open()` unlocks what is locked,** by calling `unlock()` first. So opening something locked calls `unlocked()` once, and then `opened()` once. If it was not locked, only `opened()` is called. If `unlocked()` locks it again, it stays shut. So nothing is ever both open and locked.
+- **A hook cannot make the change it is called for,** or one that leads to it: `unlocked()` cannot call `self.open()`, as `open()` calls `unlock()`, and a method that calls itself is an error. An object that opens when it is unlocked replaces what answers the player instead: `method try_unlock() { Lockable::try_unlock(); if !$open { self.try_open(); } }`.
 - **Traits for the same verb build on each other,** so that an object with both is no error.
 
 **Verbs keep the rules they have.** A game can reopen a library verb to add sentences: `verb traverse { grammar = "climb <object>"; }`. It cannot give it another `default`. To answer differently, it can use `on VERB` in an object, a room or an area, declare a verb of its own instead of importing the library's, or use a library of its own (see below). Letting a game replace a `default` may be proposed later, if these are not enough.
@@ -1542,6 +1544,13 @@ The player can now examine the chest, unlock, open, close and lock it, and each 
 
 - **A library trait cannot be reopened.** A game's `trait Openable { ... }`, with `std::traits::openable` imported, is a source-located error, with a note at the library's trait. It suggests a trait with another name that has it: `trait Creaky : Openable { opens_text = "It creaks open."; }`. Otherwise two unrelated traits would be joined without a word, and a new version of the library could change a game that works. The game's own traits can still be reopened.
 - Any other clash is an error as it is now, with a note at the library's declaration: a room called `Door`, or a sentence that can match the same line as one of a library verb's.
+
+<a id="checking-for-a-view"></a>**Checking for a view.** Several statements, such as `ego.move_to` with a position, are an error in a game whose `ego` has no `view`. Until M11 that includes a trait that no object has, so importing `std::traits::door` in a game without graphics would be an error though it has no doors.
+
+- **In a trait, what needs `ego` to have a `view` is checked for each object that has the trait,** and not in the trait by itself. The error is where it is now, in the trait, with a note at the object.
+- **Everything else in a trait is still checked by itself,** whether or not an object has it: names, types, properties, and what its handlers and methods may do. So are an object's own methods, used or not.
+- This holds for every trait, not only the library's. It allows some games that were errors, and changes nothing for the others.
+- It is a change to accepted rules, approved as a narrow exception to the feature freeze, in the review of #237.
 
 **Where it is.**
 
@@ -1562,6 +1571,14 @@ The player can now examine the chest, unlock, open, close and lock it, and each 
 > This exception does not apply to the source of Questive or of its standard library when it is distributed as source.
 
 The wording has to be settled before the library is implemented.
+
+**Testing.** Besides each verb, trait and message, and saving, restoring and restarting, the tests cover:
+
+- `open()`, `close()`, `lock()` and `unlock()` called by a game, once and again, in every state, with which hooks run and in what order;
+- `open()` on something locked: `unlocked()` once, then `opened()` once, and no message; again, neither; and with an `unlocked()` that locks it again;
+- `Door` and `LockedDoor` imported and not used, in games whose `ego` has a `view` and has none, and used in both, where the second is an error at the statement with a note at the object; the same for a game's own trait and each statement that needs a `view`;
+- a key that is not carried, and one that is another lock's;
+- a module missing from `--std-dir` that is built in, and a game's trait with the name of an imported one.
 
 **Not in M11.** Each needs a design of its own:
 
