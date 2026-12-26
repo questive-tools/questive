@@ -1,6 +1,6 @@
 # Provenance and third-party notices
 
-Questive's own code and documentation are MIT licensed ([LICENSE](../LICENSE)). This document records what else goes into a `qvc` release and how its license notices are kept.
+Questive's own code and documentation, and its standard library in [`std`](../std), are original work and MIT licensed, with an exception for compiled games ([LICENSE](../LICENSE)). The parts of Questive that `qvc` puts in a game can be distributed with it under any terms, without a notice. So nothing from elsewhere can go in the standard library, or in the code `qvc` writes into games, unless its license allows the same. This document records what else goes into a `qvc` release and how its license notices are kept.
 
 ## Dependencies
 

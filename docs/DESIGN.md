@@ -1474,7 +1474,7 @@ So a room's `on examine` is for objects that say nothing of their own, and canno
 
 ### The standard library
 
-For M11 (#236). Importing the library, `--std-dir` and `std::verbs::look` are implemented (#238), and the rest is not yet. The library is Questive source that comes with `qvc`: verbs and traits that most adventure games would otherwise declare for themselves. It needs no new language features, and one [change to how traits are checked](#checking-for-a-view). A prototype of it, and what it costs on AGI, are in [the research](research/agi-library.md).
+For M11 (#236). Importing the library, `--std-dir`, `std::verbs::look` and the licence are implemented (#238), and the rest is not yet. The library is Questive source that comes with `qvc`: verbs and traits that most adventure games would otherwise declare for themselves. It needs no new language features, and one [change to how traits are checked](#checking-for-a-view). A prototype of it, and what it costs on AGI, are in [the research](research/agi-library.md).
 
 ```text
 use std::traits::lockable;
@@ -1564,13 +1564,7 @@ The player can now examine the chest, unlock, open, close and lock it, and each 
 
 **It can change** with any version of `qvc` until the first stable release (#82), and the changes are recorded with the version. A game that must not change can export the library, and keep it with its source.
 
-**Its licence.** Library code becomes part of every game that uses it, and so does some code that `qvc` writes itself. Neither should get in the way of an author, whatever they do with their game. So the library is original work, under the MIT licence that Questive has, with an exception for compiled games. The proposed wording, to go in `LICENSE` after the MIT licence:
-
-> As a special exception, the copyright holders give you permission to use, copy, modify, distribute, sublicense and sell, under terms of your choice, any game that you compile with Questive, including the parts of Questive and of its standard library that the compiler puts in the game. You do not have to include the copyright notice or the permission notice above with the game, or credit Questive.
->
-> This exception does not apply to the source of Questive or of its standard library when it is distributed as source.
-
-The wording has to be settled before the library is implemented.
+**Its licence.** Library code becomes part of every game that uses it, and so does some code that `qvc` writes itself. Neither should get in the way of an author, whatever they do with their game. So the library is original work, under the MIT licence that Questive has, with an exception for compiled games. [`LICENSE`](../LICENSE) has it after the MIT licence. Such a game can be distributed under any terms, without Questive's notices. The library's source, distributed as source, is still under the MIT licence.
 
 **Testing.** Besides each verb, trait and message, and saving, restoring and restarting, the tests cover:
 

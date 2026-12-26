@@ -141,4 +141,6 @@ CI runs the same checks on every pull request; if `qvfmt` reports a `.qv` file a
 
 ## License
 
-Questive is available under the [MIT License](LICENSE). Release packages also include [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), the licenses of the Rust crates `qvc` and `qvfmt` are built with; [docs/provenance.md](https://github.com/questive-tools/questive/blob/main/docs/provenance.md) explains how it is maintained.
+Questive is available under the [MIT License](LICENSE), with an exception for the games you compile with it. Parts of Questive end up in each game: code that `qvc` writes, and what the game imports from the standard library. You can distribute your games, free or for sale, under any terms you like, and without including Questive's license or crediting it.
+
+Release packages also include [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt), the licenses of the Rust crates `qvc` and `qvfmt` are built with; [docs/provenance.md](https://github.com/questive-tools/questive/blob/main/docs/provenance.md) explains how it is maintained.
