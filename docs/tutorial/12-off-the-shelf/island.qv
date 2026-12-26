@@ -1,0 +1,43 @@
+// Chapter 12 of the tutorial: off the shelf. The game of chapter 11, with the
+// verbs and the traits that most adventures need taken from the library that
+// comes with qvc.
+// This is the main file, which you give to qvc. It imports the others with
+// use, and each file's declarations take their place at its first use.
+
+object ego {
+    location = beach;
+    view = ego_view;
+    x = 80;
+    y = 140;
+}
+
+// The pictures and views, in art/resources.qv.
+use art::resources;
+
+// The tide goes round four stages: 0 is low, 1 rising, 2 high and 3
+// falling. This is true everywhere, so it is a global binding. It is
+// declared before the island, which uses it.
+let $stages = 4;
+
+// The island, with the beach and the cove, the things you can carry, and
+// then the caves, which need the candle.
+use world::island;
+use world::things;
+use world::caves;
+
+// What this game takes from the library. A path that starts with std is a
+// module of the library, not a file of the game. Each trait brings the verbs
+// that it responds to, such as open and lock, so only look is imported by
+// itself.
+use std::verbs::look;
+use std::traits::lockable;
+use std::traits::locked_door;
+
+// The game's own commands, and the chest and the lighthouse, which have the
+// library's traits.
+use world::verbs;
+use world::chest;
+use world::lighthouse;
+
+// The chart, which adds to the island and its rooms.
+use world::chart;

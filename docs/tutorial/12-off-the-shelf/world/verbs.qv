@@ -1,0 +1,27 @@
+// The commands that this game adds to those of the library, and to take, drop
+// and inventory, which every game has.
+
+// <held> is an object you must be carrying.
+verb read {
+    grammar = "read <held>";
+
+    default {
+        print("There is nothing written on it.");
+    }
+}
+
+// More ways to go through something. The library declares this verb, in
+// std::verbs::traverse, with "enter" and "go through". Declaring it again adds
+// sentences to it. It has a default already, so this has none.
+verb traverse {
+    grammar = "climb <object>", "go up <object>", "go down <object>";
+}
+
+// More ways to say take and drop. They have a default already.
+verb take {
+    grammar = "pick up <object>";
+}
+
+verb drop {
+    grammar = "put down <held>";
+}

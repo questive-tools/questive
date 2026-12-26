@@ -1,0 +1,82 @@
+// The lighthouse: its door, the latchkey that opens it, and the lamp room at
+// the top of the stairs.
+
+// The beach's picture shows the door, so it needs no view. LockedDoor is a
+// door with a lock, so it does all that the chest does, and it leads somewhere
+// when it is open.
+object door : LockedDoor {
+    words = "door";
+    location = beach;
+    key = latchkey;
+    description = "It is a stout oak door, at the top of the path. A small anchor is stamped on its brass lock.";
+    shut_text = "The door is shut.";
+    open_text = "The door stands open.";
+    locked_text = "The door is locked.";
+    leads_to = lamp_room;
+    arrive_x = 46;
+    arrive_y = 146;
+}
+
+// The lighthouse was declared in world/chest.qv. Going into it means going in
+// by its door, and so does opening it. These do what the player's own command
+// for the door would do.
+object lighthouse {
+    on traverse {
+        door.try_traverse();
+    }
+
+    on open {
+        door.try_open();
+    }
+}
+
+// It is in the chest, so it is nowhere until the chest is opened.
+object latchkey {
+    name = "a brass latchkey";
+    words = "latchkey";
+    view = latchkey_view;
+    x = 84;
+    y = 148;
+
+    on examine {
+        print("It is small and bright. The keeper must have polished it every day.");
+    }
+}
+
+// Scenery in the lamp room. Described is all that most scenery needs.
+object lamp : Described {
+    words = "lamp", "light";
+    location = lamp_room;
+    description = "There is no oil left in it, but the great glass is whole, and somebody has trimmed the wick. It is ready for the next keeper.";
+
+    // Without this, the library's verb would say that you can't open it.
+    on open {
+        print("You swing the great glass open on its hinge, and find not a speck of dust inside. You close it again with care.");
+    }
+}
+
+object stairs : Described {
+    words = "stairs", "steps";
+    location = lamp_room;
+    description = "They wind down inside the wall, all the way to the door.";
+
+    // The way back. A door from the library leads one way only.
+    on traverse {
+        ego.move_to(beach, 138, 126);
+    }
+}
+
+// The lamp room is on the island, so it can use the island's bindings.
+area island {
+    room lamp_room {
+        picture = lamp_room_picture;
+
+        on enter {
+            print("You climb the winding stairs, round and round, and come out beside the great lamp.");
+        }
+
+        on look {
+            print("You can see the whole of Gull Island from up here, and the sea all round it. You count $gulls gulls below you.");
+        }
+    }
+}
