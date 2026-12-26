@@ -238,6 +238,9 @@ pub struct Scope<'a> {
     ended: HashMap<&'a str, Span>,
     /// The declarations method calls refer to, once known.
     objects: Objects<'a>,
+    /// Whether `ego` declares a view, which [`Objects::ego_drawn`] says too,
+    /// except while a trait is checked by itself.
+    ego_drawn: bool,
     /// What `self` adds to them.
     symbols: Vec<&'a str>,
 }
@@ -336,6 +339,7 @@ impl<'a> Scope<'a> {
             frames: Vec::new(),
             ended: HashMap::new(),
             objects: Objects::default(),
+            ego_drawn: false,
             symbols: Vec::new(),
         }
     }
@@ -343,6 +347,7 @@ impl<'a> Scope<'a> {
     /// Gives the declarations method calls refer to, which must be known
     /// before any expression is checked.
     pub(super) fn set_objects(&mut self, objects: Objects<'a>) {
+        self.ego_drawn = objects.ego_drawn;
         self.objects = objects;
     }
 
@@ -564,8 +569,10 @@ impl<'a> Scope<'a> {
 
     /// Starts checking the handlers or methods of a trait by itself, in which
     /// `self` stands for any object of the given class that has it, or ends
-    /// it.
+    /// it. Whether `ego` has a view is only checked for those objects, so
+    /// here it does.
     pub(super) fn set_trait(&mut self, composed: Option<(&'a Composed<'a>, super::Class)>) {
+        self.objects.ego_drawn = composed.is_some() || self.ego_drawn;
         self.unattached = composed.is_some();
         self.set_self(composed);
     }

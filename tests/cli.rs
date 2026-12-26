@@ -2191,3 +2191,53 @@ fn library_options_are_used_alone() {
         assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
     }
 }
+
+#[test]
+fn a_trait_that_no_object_has_needs_no_view_for_ego() {
+    // Compiling checks values that the checker does not, such as positions
+    // and the loops of `ego`'s views.
+    let door = "\
+trait Door {
+    property leads_to : room;
+    property arrive_x : integer;
+
+    method traverse() {
+        ego.move_to(self.leads_to, self.arrive_x, 150);
+    }
+
+    on take {
+        ego.move_to(hello, 20, 150);
+
+        with ego.suspend_control {
+            ego.walk(east, 10);
+        }
+
+        if ego.has_loop(1) && ego.x() > 5 {
+            ego.play(1);
+        }
+    }
+}
+";
+    let plain = source("view_unused", "plain.qv", HELLO.as_bytes());
+    let text = format!("{door}{HELLO}");
+    let path = source("view_unused", "door.qv", text.as_bytes());
+    assert!(library_build(&path, "door", &[]) == library_build(&plain, "plain", &[]));
+
+    let object = r#"object gate : Door {
+    name = "a gate";
+    words = "gate";
+    leads_to = hello;
+    arrive_x = 20;
+}"#;
+    let text = format!("{door}{object}\n{HELLO}");
+    let stderr = check_errors("view_used", text.as_bytes());
+    let error = "error: `ego` has no `view`, so it cannot be given a position\n";
+    assert_eq!(stderr.matches(error).count(), 2, "{stderr}");
+    assert_eq!(
+        stderr
+            .matches("note: this is for object `gate`, which has trait `Door`\n")
+            .count(),
+        stderr.matches("error: ").count(),
+        "{stderr}"
+    );
+}

@@ -340,6 +340,7 @@ pub fn check<'a>(
             views,
             assigned: &assigned,
             ego_views: &ego_views,
+            ego_drawn: composed.is_trait || world.ego_drawn,
             event: METHOD,
             in_method: true,
             expanding: false,

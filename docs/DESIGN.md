@@ -1198,7 +1198,7 @@ There are no classes, and no hierarchy of objects. The interpreter facts behind 
 **Declaring and having traits.**
 
 - `trait NAME { ... }` is a top-level declaration, with a name in `PascalCase` by convention. It can hold what an object can: properties, bindings, methods and handlers.
-- A trait is not in the world. It has no location of its own, cannot be moved or shown, and has no effect until an object has it. It is checked even if no object does. From M11, what needs `ego` to have a `view` is checked [only for objects that have it](#checking-for-a-view).
+- A trait is not in the world. It has no location of its own, cannot be moved or shown, and has no effect until an object has it. It is checked even if no object does, except that what needs `ego` to have a `view` is checked [only for objects that have it](#checking-for-a-view).
 - `object NAME : TRAIT { ... }` gives an object a trait, and `trait NAME : TRAIT { ... }` gives one trait another. Either can list several, as in `object tackle_box : Container, Openable, Lockable`. Listing one twice is an error, and so is a trait that has itself, directly or through others.
 - **What can have traits:** managed and unmanaged objects. A trait is neither. What it gives is checked in each object, so a trait with a `location` is an error for an unmanaged object, at the object, with a note at the trait's `location`. `ego`, rooms and areas cannot have traits yet.
 - Traits, like rooms and objects, can be named before they are declared, and can be [reopened](#open-named-declarations). Each fragment of an object or a trait can list more traits.
@@ -1271,7 +1271,7 @@ object sea_chest : Lockable {
 - The type is `object`, `room`, `view`, `string` or `integer`. The value is a declaration's name, a string literal without interpolations, or an integer literal. It cannot be another property, `self` or `ego`.
 - A property never changes as the game runs, so it takes no storage. What changes is a binding.
 - `self.NAME` is its value, wherever that kind of value can be written, including as the second object of a handler. `self.` keeps it apart from a world object of the same name. Handlers are compared by the object it stands for. An object that a property stands for can be used like any other, as in `self.key.remove();`, except that its bindings cannot be used through it yet, as in `self.key.$lit`: which ones it has depends on the object.
-- A trait is checked by itself with only the types of its properties known. What depends on their values, such as whether two traits have a handler for the same second object, is checked for each object.
+- A trait is checked by itself with only the types of its properties known. What depends on their values, such as whether two traits have a handler for the same second object, is checked for each object, and so is what needs `ego` to have a `view`.
 - Only traits can declare properties, as an object can write the value where it is needed. A property cannot have the name of a built-in one, such as `location`.
 
 **Contextual keywords.** `trait`, `method` and `property` are recognized only where they are described here, so they remain available as names.
@@ -1474,7 +1474,7 @@ So a room's `on examine` is for objects that say nothing of their own, and canno
 
 ### The standard library
 
-For M11 (#236). Importing the library, `--std-dir`, `std::verbs::look` and the licence (#238), and the options that list, print and export the library (#239), are implemented, and the rest is not yet. The library is Questive source that comes with `qvc`: verbs and traits that most adventure games would otherwise declare for themselves. It needs no new language features, and one [change to how traits are checked](#checking-for-a-view). A prototype of it, and what it costs on AGI, are in [the research](research/agi-library.md).
+For M11 (#236). Importing the library, `--std-dir`, `std::verbs::look` and the licence (#238), and the options that list, print and export the library (#239), are implemented, as is checking for a view (#240), and the rest is not yet. The library is Questive source that comes with `qvc`: verbs and traits that most adventure games would otherwise declare for themselves. It needs no new language features, and one [change to how traits are checked](#checking-for-a-view). A prototype of it, and what it costs on AGI, are in [the research](research/agi-library.md).
 
 ```text
 use std::traits::lockable;
@@ -1545,9 +1545,9 @@ The player can now examine the chest, unlock, open, close and lock it, and each 
 - **A library trait cannot be reopened.** A game's `trait Openable { ... }`, with `std::traits::openable` imported, is a source-located error, with a note at the library's trait. It suggests a trait with another name that has it: `trait Creaky : Openable { opens_text = "It creaks open."; }`. Otherwise two unrelated traits would be joined without a word, and a new version of the library could change a game that works. The game's own traits can still be reopened.
 - Any other clash is an error as it is now, with a note at the library's declaration: a room called `Door`, or a sentence that can match the same line as one of a library verb's.
 
-<a id="checking-for-a-view"></a>**Checking for a view.** Several statements, such as `ego.move_to` with a position, are an error in a game whose `ego` has no `view`. Until M11 that includes a trait that no object has, so importing `std::traits::door` in a game without graphics would be an error though it has no doors.
+<a id="checking-for-a-view"></a>**Checking for a view.** Several statements, such as `ego.move_to` with a position, are an error in a game whose `ego` has no `view`. Importing `std::traits::door` in a game without graphics should be no error, as long as it has no doors.
 
-- **In a trait, what needs `ego` to have a `view` is checked for each object that has the trait,** and not in the trait by itself. The error is where it is now, in the trait, with a note at the object.
+- **In a trait, what needs `ego` to have a `view` is checked for each object that has the trait,** and not in the trait by itself. The error is at the statement in the trait, with a note at the first object that has it. A handler or a method that the object replaces, and does not call, is not checked for it.
 - **Everything else in a trait is still checked by itself,** whether or not an object has it: names, types, properties, and what its handlers and methods may do. So are an object's own methods, used or not.
 - This holds for every trait, not only the library's. It allows some games that were errors, and changes nothing for the others.
 - It is a change to accepted rules, approved as a narrow exception to the feature freeze, in the review of #237.
