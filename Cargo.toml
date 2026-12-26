@@ -53,6 +53,8 @@ extended-description = """\
 Compiler and formatter for the Questive adventure game language"""
 section = "utils"
 priority = "optional"
+# The libraries that the programs use, and what `qvc --run` plays games in.
+depends = "$auto, scummvm"
 assets = [
     ["target/release/qvc", "usr/bin/", "755"],
     ["target/release/qvfmt", "usr/bin/", "755"],

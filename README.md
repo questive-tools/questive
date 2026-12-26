@@ -66,7 +66,7 @@ The output contains game data only. To play it, copy in the files of an AGI 2 in
 
 ### Trying a game
 
-`qvc --run` compiles a game and plays it in [ScummVM](https://www.scummvm.org/), which must be installed. It is for trying a game while you work on it. The game's files, its saves, and ScummVM's settings, log and screenshots for this run go in a new temporary directory, which is deleted when ScummVM ends. Your own ScummVM settings and saves are neither used nor changed. The caches that ScummVM shares between all games, such as for icons, are in their usual place, and are kept.
+`qvc --run` compiles a game and plays it in [ScummVM](https://www.scummvm.org/), which must be installed. The Debian package installs it too. It is for trying a game while you work on it. The game's files, its saves, and ScummVM's settings, log and screenshots for this run go in a new temporary directory, which is deleted when ScummVM ends. Your own ScummVM settings and saves are neither used nor changed. The caches that ScummVM shares between all games, such as for icons, are in their usual place, and are kept.
 
 - The game plays full screen. Use `--windowed` for a window.
 - `scummvm` is looked for on your `PATH`. Use `--runner-path` for another program, such as `--runner-path /Applications/ScummVM.app/Contents/MacOS/scummvm` on macOS. This must be ScummVM itself, or a wrapper that becomes it: a shell script must start it with `exec`. `qvc` waits for, and stops, only the program it started, so with any other wrapper the game's files could be deleted while ScummVM is still running.
