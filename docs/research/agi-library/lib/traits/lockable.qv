@@ -31,6 +31,7 @@ trait Lockable : Openable {
 
     method try_unlock() {
         if $locked {
+            print(self.unlocks_text);
             self.unlock();
         } else {
             print(self.unlocked_text);
@@ -43,6 +44,7 @@ trait Lockable : Openable {
         } else if $locked {
             print(self.locked_text);
         } else {
+            print(self.locks_text);
             self.lock();
         }
     }
@@ -51,7 +53,6 @@ trait Lockable : Openable {
     method unlock() {
         if $locked {
             $locked = false;
-            print(self.unlocks_text);
             self.unlocked();
         }
     }
@@ -60,15 +61,18 @@ trait Lockable : Openable {
     method lock() {
         if !$locked && !$open {
             $locked = true;
-            print(self.locks_text);
             self.locked();
         }
     }
 
-    // Opens it and unlocks it, whoever asks.
+    // Unlocks it first, if it has to. If unlocked() locks it again, it stays
+    // shut, so that it is never both open and locked.
     method open() {
-        $locked = false;
-        Openable::open();
+        self.unlock();
+
+        if !$locked {
+            Openable::open();
+        }
     }
 
     method unlocked() {}

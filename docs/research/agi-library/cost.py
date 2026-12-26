@@ -76,10 +76,10 @@ WRITTEN_OUT = """object chest {
     var $open = false;
     on open { self.try_open(); }
     on close { self.try_close(); }
-    method try_close() { if $open { self.close(); } else { print("It is shut."); } }
-    method close() {
-        if $open { $open = false; print("You close it."); self.closed(); }
+    method try_close() {
+        if $open { print("You close it."); self.close(); } else { print("It is shut."); }
     }
+    method close() { if $open { $open = false; self.closed(); } }
     method opened() {}
     method closed() {}
     method describe() {
@@ -91,23 +91,21 @@ WRITTEN_OUT = """object chest {
     on lock(brass) { self.try_lock(); }
     method try_open() {
         if $locked { print("It is locked."); }
-        else { if $open { print("It is open."); } else { self.open(); } }
+        else { if $open { print("It is open."); } else { print("You open it."); self.open(); } }
     }
-    method try_unlock() { if $locked { self.unlock(); } else { print("It is not locked."); } }
+    method try_unlock() {
+        if $locked { print("You unlock it."); self.unlock(); } else { print("It is not locked."); }
+    }
     method try_lock() {
         if $open { print("You have to close it first."); }
         else if $locked { print("It is locked."); }
-        else { self.lock(); }
+        else { print("You lock it."); self.lock(); }
     }
-    method unlock() {
-        if $locked { $locked = false; print("You unlock it."); self.unlocked(); }
-    }
-    method lock() {
-        if !$locked && !$open { $locked = true; print("You lock it."); self.locked(); }
-    }
+    method unlock() { if $locked { $locked = false; self.unlocked(); } }
+    method lock() { if !$locked && !$open { $locked = true; self.locked(); } }
     method open() {
-        $locked = false;
-        { if !$open { $open = true; print("You open it."); self.opened(); } }
+        self.unlock();
+        if !$locked { if !$open { $open = true; self.opened(); } }
     }
     method unlocked() {}
     method locked() {}

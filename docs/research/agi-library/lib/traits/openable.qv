@@ -19,28 +19,29 @@ trait Openable : Described {
         self.try_close();
     }
 
-    // What the player's command does.
+    // What the player's command does, and what it says.
     method try_open() {
         if $open {
             print(self.open_text);
         } else {
+            print(self.opens_text);
             self.open();
         }
     }
 
     method try_close() {
         if $open {
+            print(self.closes_text);
             self.close();
         } else {
             print(self.shut_text);
         }
     }
 
-    // Opens it, whoever asks. Does nothing if it is open.
+    // Opens it, whoever asks, and says nothing. Does nothing if it is open.
     method open() {
         if !$open {
             $open = true;
-            print(self.opens_text);
             self.opened();
         }
     }
@@ -48,7 +49,6 @@ trait Openable : Described {
     method close() {
         if $open {
             $open = false;
-            print(self.closes_text);
             self.closed();
         }
     }
