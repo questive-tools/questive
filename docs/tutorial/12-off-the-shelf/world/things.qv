@@ -1,0 +1,51 @@
+// The things you can carry on Gull Island: a seashell on the beach, and a
+// stub of candle in the cove, which lights your way in the caves.
+
+// A seashell, lying on the beach. Its name is what the inventory shows, its
+// words are what you can type for it, and its view, x and y draw it on the
+// sand.
+object shell {
+    name = "a seashell";
+    words = "shell", "seashell";
+    location = beach;
+    view = shell_view;
+    x = 40;
+    y = 150;
+
+    // Taking the shell does what take always does, and then says more.
+    on take {
+        default();
+        print("You turn the shell over in your hand, and wonder what lived inside it.");
+    }
+}
+
+// A stub of candle beside the rock pool in the cove. The caves are dark
+// unless you carry it into them.
+object candle {
+    name = "a stub of candle";
+    words = "candle", "stub";
+    location = cove;
+    view = candle_view;
+    x = 128;
+    y = 152;
+}
+
+// The candle burns down in the caves, and when it is gone, the sea brings
+// another.
+area island {
+    // How many more visits to the underground pool the candle will last.
+    var $candle_left = 3;
+
+    room cove {
+        // Runs after the cove's on enter in world/island.qv. The new candle
+        // is put beside the rock pool again: move_to(cove) alone would keep
+        // the position the last one had, wherever you dropped it.
+        on enter {
+            if candle.is_nowhere() {
+                $candle_left = 3;
+                candle.move_to(cove, 128, 152);
+                print("A fresh stub of candle has washed up beside the rock pool.");
+            }
+        }
+    }
+}

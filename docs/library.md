@@ -2,7 +2,7 @@
 
 `qvc` comes with a small library, written in Questive: verbs and traits that most adventure games would otherwise declare for themselves. This page describes what each module gives a game. [The design](DESIGN.md#the-standard-library) says why it is as it is, and what is still to come.
 
-A game imports each module that it wants, and nothing is imported by itself:
+[Chapter 12 of the tutorial](tutorial/12-off-the-shelf/README.md) is a game that uses it. A game imports each module that it wants, and nothing is imported by itself:
 
 ```text
 use std::traits::described;

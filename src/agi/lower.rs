@@ -5021,10 +5021,13 @@ mod tests {
         assert!(items.contains(&(key as u8)) && !items.contains(&(logbook as u8)));
     }
 
-    /// Chapter 11's game, with `more` at the end of its main file.
-    fn chapter_11(more: &str) -> Game {
+    /// The game of the tutorial's `chapter`, with `more` at the end of its
+    /// main file.
+    fn chapter(chapter: &str, more: &str) -> Game {
         let main = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("docs/tutorial/11-under-lock-and-key/island.qv");
+            .join("docs/tutorial")
+            .join(chapter)
+            .join("island.qv");
         let mut bytes = std::fs::read(&main).unwrap();
         bytes.extend(more.bytes());
         let (mut host, identity) = crate::FsHost::new(&main).unwrap();
@@ -5041,11 +5044,177 @@ mod tests {
     }
 
     #[test]
+    fn tutorial_chapter_12_opens_closes_and_locks() {
+        // Chapter 12 has the library's traits in place of its own. This plays
+        // the route its README describes, and then has the story open the
+        // chest and the door.
+        use super::super::sim::Machine;
+        let game = chapter(
+            "12-off-the-shelf",
+            "verb force { grammar = \"force\"; default { chest.open(); door.open(); } }\n",
+        );
+        let item = |name: &str| 1 + game.managed.iter().position(|o| o.name == name).unwrap();
+        let (shut, open) = (item("shut_chest"), item("open_chest"));
+        let (latchkey, logbook) = (item("latchkey"), item("logbook"));
+        let resources = lowered(&game).unwrap();
+        let mut game =
+            Machine::with_items(resources.logics, &resources.items).with_words(&resources.words);
+        const RIGHT: u8 = 2;
+        const LEFT: u8 = 4;
+        let go = |game: &mut Machine, line: &str, start: &str| {
+            assert!(game.type_line(line), "{line}");
+            game.settle();
+            let printed = game.printed();
+            assert!(printed[0].starts_with(start), "{line}: {printed:?}");
+        };
+        let chest = "It is an old sea chest, bound with iron. A small anchor is stamped on its \
+                     brass lock.";
+        let oak = "It is a stout oak door, at the top of the path. A small anchor is stamped on \
+                   its brass lock.";
+        let falls = "A book slides out onto the floor of the cave, and a brass latchkey after it.";
+        let up = "Its lid is up. A small anchor is carved inside it.";
+        let grates = "The key grates in the lock, and turns.";
+
+        game.settle();
+        game.take();
+        let beach = game.room();
+        says(
+            &mut game,
+            &[
+                ("examine door", &[oak, "The door is shut."]),
+                ("open door", &["The door is locked."]),
+                ("open lighthouse", &["The door is locked."]),
+                ("climb lighthouse", &["The door is shut."]),
+                ("enter door", &["The door is shut."]),
+                ("climb boat", &["You can't go in there."]),
+                ("open boat", &["You can't open that."]),
+            ],
+        );
+        assert!(!game.type_line("examine boat"));
+        assert!(game.printed()[0].starts_with("You look under the seat"));
+        says(
+            &mut game,
+            &[
+                ("take key", &["Taken."]),
+                ("unlock door with key", &["That doesn't work."]),
+            ],
+        );
+        let start = game.save();
+
+        game.walk(RIGHT);
+        game.walk(RIGHT);
+        game.take();
+        let mouth = game.room();
+        says(
+            &mut game,
+            &[
+                ("open chest", &["It is locked."]),
+                ("examine chest", &[chest, "Its lid is down."]),
+                ("unlock chest with key", &[grates]),
+                ("close chest", &["Its lid is down."]),
+            ],
+        );
+        assert_eq!((game.items[shut], game.items[open]), (mouth, 0));
+        assert_eq!((game.items[latchkey], game.items[logbook]), (0, 0));
+        says(
+            &mut game,
+            &[("open chest", &["The lid creaks open.", falls])],
+        );
+        assert_eq!((game.items[shut], game.items[open]), (0, mouth));
+        assert_eq!((game.items[latchkey], game.items[logbook]), (mouth, mouth));
+        says(
+            &mut game,
+            &[
+                (
+                    "look",
+                    &["An old sea chest stands open where the daylight reaches into the cave."],
+                ),
+                ("examine chest", &[chest, up]),
+                ("take book", &["Taken."]),
+                ("take latchkey", &["Taken."]),
+                ("lock chest with key", &["You have to close it first."]),
+                ("close chest", &["You close it."]),
+            ],
+        );
+        assert_eq!((game.items[shut], game.items[open]), (mouth, 0));
+        says(
+            &mut game,
+            &[
+                (
+                    "look",
+                    &["An old sea chest stands where the daylight reaches into the cave."],
+                ),
+                ("lock chest with latchkey", &["That doesn't work."]),
+                ("lock chest with key", &["You lock it."]),
+                ("open chest", &["It is locked."]),
+                ("unlock chest with key", &[grates]),
+                // What was in it stays where it is.
+                ("open chest", &["The lid creaks open."]),
+            ],
+        );
+        assert_eq!((game.items[latchkey], game.items[logbook]), (255, 255));
+
+        game.walk(LEFT);
+        game.walk(LEFT);
+        game.take();
+        assert_eq!(game.room(), beach);
+        says(
+            &mut game,
+            &[
+                ("open door", &["The door is locked."]),
+                ("unlock door with latchkey", &["You unlock it."]),
+                ("climb lighthouse", &["The door is shut."]),
+                ("open lighthouse", &["You open it."]),
+                ("examine door", &[oak, "The door stands open."]),
+            ],
+        );
+        let climbed = "You climb the winding stairs";
+        go(&mut game, "enter door", climbed);
+        assert_eq!((game.objects[0].x, game.objects[0].y), (46, 146));
+        let glass = "You swing the great glass open on its hinge, and find not a speck of dust \
+                     inside. You close it again with care.";
+        says(
+            &mut game,
+            &[
+                ("open lamp", &[glass]),
+                ("open stairs", &["You can't open that."]),
+            ],
+        );
+        go(&mut game, "climb stairs", "You are back on the beach");
+        assert_eq!((game.objects[0].x, game.objects[0].y), (138, 126));
+        go(&mut game, "climb lighthouse", climbed);
+        go(&mut game, "go down stairs", "You are back on the beach");
+        says(
+            &mut game,
+            &[
+                ("close door", &["You close it."]),
+                ("enter door", &["The door is shut."]),
+            ],
+        );
+
+        // In a game saved before all that, both are locked. The story opens
+        // them, and only the chest's hook has something to say, once.
+        game.restore(&start);
+        game.take();
+        says(
+            &mut game,
+            &[
+                ("open door", &["The door is locked."]),
+                ("force", &[falls]),
+                ("force", &[]),
+                ("examine door", &[oak, "The door stands open."]),
+            ],
+        );
+        assert_eq!((game.items[shut], game.items[open]), (0, mouth));
+    }
+
+    #[test]
     fn tutorial_chapter_11_opens_the_chest_once() {
         // What the chest held stays where the player has taken it, whatever
         // calls the chest's method again.
         use super::super::sim::Machine;
-        let game = chapter_11(
+        let game = chapter(
+            "11-under-lock-and-key",
             "verb force { grammar = \"force\"; default { chest.open(); door.open(); } }\n",
         );
         let item = |name: &str| 1 + game.managed.iter().position(|o| o.name == name).unwrap();
@@ -5078,7 +5247,7 @@ mod tests {
         // Chapter 11 gives the chest and the lighthouse's door a trait. This
         // plays the route its README describes.
         use super::super::sim::Machine;
-        let game = chapter_11("");
+        let game = chapter("11-under-lock-and-key", "");
         let item = |name: &str| 1 + game.managed.iter().position(|o| o.name == name).unwrap();
         let (shut, open) = (item("shut_chest"), item("open_chest"));
         let (latchkey, logbook) = (item("latchkey"), item("logbook"));

@@ -1415,6 +1415,13 @@ Chapter 11 (`docs/tutorial/11-under-lock-and-key`), the first tutorial game with
 - A game saved after opening the chest, but before the door, was restored from the lamp room: the door was locked again, in what `examine` and `climb` said.
 - In a copy that starts in the lamp room, the lamp hid `ego` behind it, and the control lines kept it in the room.
 
+Chapter 12 (`docs/tutorial/12-off-the-shelf`), the first tutorial game that imports the standard library, as added for #244, was run on both in the same way, with the same messages, pictures and objects on each:
+
+- The chest was locked, then unlocked, and opened only by a command of its own. It showed the open chest, the logbook and the latchkey. It could not be locked while it was open. Closed, it showed the shut chest again, and it was locked, unlocked and opened once more without letting anything out.
+- The door answered `open`, `climb lighthouse` and `enter door` while it was locked, shut and open, and took `ego` to the lamp room only when it was open. `go down stairs` moved it back to the beach, where the door could be closed again.
+- `open lamp` was answered by the lamp, and `open boat` by the library's verb.
+- A game saved before the door was unlocked was restored after it had been opened and closed: it was locked again.
+
 ### Physical hardware
 
 The tutorial games, compiled from commit `ccbdf8e`, were run on interpreter 2.936 on:

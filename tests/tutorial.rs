@@ -561,6 +561,56 @@ fn chapter_11_views_are_packaged_unchanged() {
     );
 }
 
+/// The error shown in chapter 12's "Mistakes" section is what `qvc` reports:
+/// a second `default` for a verb of the library.
+#[test]
+fn second_default_mistake_matches_qvc() {
+    let grammar = "    grammar = \"climb <object>\", \"go up <object>\", \"go down <object>\";\n";
+    let default = "\n    default {\n        print(\"You can't climb that.\");\n    }\n";
+    mistake_in_file_matches_qvc(
+        "12-off-the-shelf",
+        "island.qv",
+        "world/verbs.qv",
+        grammar,
+        &format!("{grammar}{default}"),
+    );
+}
+
+/// Chapter 12's views are chapter 11's, packaged unchanged.
+#[test]
+fn chapter_12_views_are_packaged_unchanged() {
+    views_are_packaged_unchanged(
+        "12-off-the-shelf",
+        &[
+            "ego.agv",
+            "crab.agv",
+            "gull.agv",
+            "shell.agv",
+            "candle.agv",
+            "key.agv",
+            "shut_chest.agv",
+            "open_chest.agv",
+            "logbook.agv",
+            "latchkey.agv",
+        ],
+    );
+}
+
+/// The library's source in chapter 12's text is what the library has.
+#[test]
+fn chapter_12_shows_the_librarys_source() {
+    let library = include_str!("../std/traits/openable.qv").replace("\r\n", "\n");
+    let shown = text_blocks(&tutorial_dir().join("12-off-the-shelf"))
+        .into_iter()
+        .filter(|block| block.starts_with("    //"));
+    let mut blocks = 0;
+    for block in shown {
+        assert!(library.contains(&block), "{block}");
+        blocks += 1;
+    }
+    assert_eq!(blocks, 2);
+}
+
 /// The tutorial's generated art matches the scripts that generate it.
 #[test]
 fn generated_art_is_up_to_date() {
