@@ -2242,3 +2242,65 @@ trait Door {
         "{stderr}"
     );
 }
+
+/// A library of the author's own, with a trait that is not in the built-in
+/// one.
+const CREAKY: (&str, &str) = (
+    "traits/creaky.qv",
+    "trait Creaky {\n    method creak() {\n        print(\"Creak.\");\n    }\n}\n",
+);
+
+#[test]
+fn a_trait_of_a_replacement_library_is_not_reopened() {
+    let (path, library) = library_game("std_dir_reopened", &[CREAKY]);
+    let text = format!("use std::traits::creaky;\n\ntrait Creaky {{}}\n{HELLO}");
+    std::fs::write(&path, text).unwrap();
+    let args = [
+        "--check",
+        "--std-dir",
+        library.to_str().unwrap(),
+        path.to_str().unwrap(),
+    ];
+    let out = qvc(&args);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = stderr(&out);
+    let shown = |path: &std::path::Path| {
+        questive::diagnostic::escape(&path.display().to_string()).to_string()
+    };
+    let error = format!(
+        "error: the standard library already has a trait `Creaky`\n --> {}:3:7\n",
+        shown(&path)
+    );
+    assert!(stderr.starts_with(&error), "{stderr}");
+    assert_eq!(stderr.matches("error: ").count(), 1, "{stderr}");
+    let module = library.join("traits").join("creaky.qv");
+    let note = format!(
+        "note: it is declared here, and cannot be reopened\n --> {}:1:7\n",
+        shown(&module)
+    );
+    assert!(stderr.contains(&note), "{stderr}");
+}
+
+#[test]
+fn a_trait_can_have_one_of_a_replacement_library() {
+    let (path, library) = library_game("std_dir_composed", &[CREAKY]);
+    // It can be reopened, as it is the game's own.
+    let game = "\
+trait MyCreaky : Creaky {
+    method creak() {
+        Creaky::creak();
+        print(\"Groan.\");
+    }
+}
+trait MyCreaky {}
+object gate : MyCreaky {}
+object ego { location = hello; }
+room hello { on enter { gate.creak(); } }
+";
+    std::fs::write(&path, format!("use std::traits::creaky;\n{game}")).unwrap();
+    let args = ["--std-dir", library.to_str().unwrap()];
+    let imported = library_build(&path, "imported", &args);
+    let text = format!("{}{game}", CREAKY.1);
+    let written = source("std_dir_composed", "written.qv", text.as_bytes());
+    assert!(imported == library_build(&written, "written", &[]));
+}

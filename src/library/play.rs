@@ -119,11 +119,15 @@ fn every_verb_works_by_itself() {
 #[test]
 fn a_key_has_to_be_carried() {
     let mut game = play(&format!("{VERBS} room shore {{}}"));
-    assert_eq!(says(&mut game, "drop key").len(), 1);
+    assert_eq!(says(&mut game, "drop key"), ["Dropped."]);
     for line in ["unlock rock with key", "lock rock with key"] {
         let said = says(&mut game, line);
-        assert_eq!(said.len(), 1, "{line}");
-        assert_ne!(said, ["That doesn't work."], "{line}");
+        assert_eq!(said, ["You aren't carrying that."], "{line}");
+    }
+    // Once it is carried again, the verb answers.
+    assert_eq!(says(&mut game, "take key"), ["Taken."]);
+    for line in ["unlock rock with key", "lock rock with key"] {
+        assert_eq!(says(&mut game, line), ["That doesn't work."], "{line}");
     }
 }
 
