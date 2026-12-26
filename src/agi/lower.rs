@@ -722,6 +722,20 @@ fn endings<'a>(
 /// each of `game.views`, or `None` for an invalid one, whose error has been
 /// reported. Checks that depend on an invalid view are skipped.
 pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, Vec<Diagnostic>> {
+    let mut combined = Vec::new();
+    lower_game(game, views, &mut combined).map_err(|mut diagnostics| {
+        crate::diagnostic::show_values(&mut diagnostics, &game.given, &combined);
+        diagnostics
+    })
+}
+
+/// The same, with errors about properties' values where they are used.
+/// `combined` is set to [`fold::Folded::combined`], which they need.
+fn lower_game(
+    game: &Game,
+    views: &[Option<view::Checked>],
+    combined: &mut Vec<Vec<u32>>,
+) -> Result<Resources, Vec<Diagnostic>> {
     let mut diagnostics = Vec::new();
     let used_views: Vec<&crate::game::Resource> =
         game.views.iter().filter(|view| view.used).collect();
@@ -909,6 +923,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         ..LIMITS
     };
     let storage = fold::fold(game, limits).and_then(|folded| {
+        combined.clone_from(&folded.combined);
         let storage = code::allocate(game, &folded)?;
         Ok((folded, storage))
     });
@@ -944,7 +959,7 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         code::check_messages(stmts, &mut unattached);
     }
     // Each copy of a method has the same errors.
-    crate::diagnostic::dedupe(&mut diagnostics);
+    crate::diagnostic::dedupe_values(&mut diagnostics);
 
     // The views used, by `ego` or another object, numbered in declaration
     // order. There are at most 16.
@@ -3487,6 +3502,341 @@ mod tests {
     fn contains(code: &[u8], instrs: &[Instr]) -> bool {
         let wanted = logic::encode(instrs).unwrap();
         code.windows(wanted.len()).any(|window| window == wanted)
+    }
+
+    /// The errors in a game with `items`, each with the source it is at, and
+    /// at its first note's place, with that note.
+    fn value_errors(items: &str) -> Vec<(String, String, Option<String>, String, String)> {
+        let text = format!(
+            "view v {{ file = \"v.agv\"; }} picture p {{ file = \"p.agp\"; }}\n\
+             object ego {{ location = r; view = v; x = 80; y = 140; }}\n\
+             room r {{ picture = p; }}\n{items}"
+        );
+        let files = [("v.agv", cel_view(7, 16)), ("p.agp", vec![0xFF])];
+        let at = |span: Option<Span>| {
+            span.map_or(String::new(), |span| text[span.start..span.end].to_string())
+        };
+        let errors = compile(&text, &files).err().unwrap_or_default();
+        errors
+            .into_iter()
+            .map(|error| {
+                let note = error.notes[0].clone();
+                let (used, place) = (note.message, at(note.span));
+                (error.message, at(error.span), error.label, used, place)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn errors_in_values_given_to_traits_are_at_the_values() {
+        let long = |c: char| format!("\"{}\"", c.to_string().repeat(600));
+        let (one, two) = (long('b'), long('c'));
+        let range = Some("must be from 0 to 153");
+        // What a trait does with `self.v`, the values two objects give it,
+        // and the error in each, with its label and where it is used.
+        for (does, [first, second], message, label, place) in [
+            (
+                "location = r; x = self.v; y = 100; view = v;",
+                ["170", "171"],
+                "`x` is out of range for AGI",
+                range,
+                "self.v",
+            ),
+            (
+                "view = v; method m() { self.move_to(r, self.v, 100); }",
+                ["170", "171"],
+                "the column given to `move_to` is out of range for AGI",
+                range,
+                "self.v",
+            ),
+            // The same value, given twice.
+            (
+                "method m() { ego.move_to(r, self.v, 100); }",
+                ["170", "170"],
+                "the column given to `ego.move_to` is out of range for AGI",
+                range,
+                "self.v",
+            ),
+            (
+                "method m() { ego.walk(east, 9, self.v); }",
+                ["0", "0"],
+                "the step given to `ego.walk` must be at least 1",
+                None,
+                "self.v",
+            ),
+            (
+                "method m() { print(self.v); }",
+                [&one, &two],
+                "message too long for AGI 2",
+                None,
+                "self.v",
+            ),
+            (
+                "name = self.v;",
+                [&one, &two],
+                "this inventory name is 600 characters long, which is too long for AGI",
+                None,
+                "self.v",
+            ),
+        ] {
+            let ty = if first.starts_with('"') {
+                "string"
+            } else {
+                "integer"
+            };
+            let items = format!(
+                "trait T {{ property v : {ty}; {does} }}\n\
+                 object one : T {{ v = {first}; words = \"one\"; }}\n\
+                 object two : T {{ v = {second}; words = \"two\"; }}"
+            );
+            let expected = [("one", first), ("two", second)].map(|(name, value)| {
+                (
+                    message.to_string(),
+                    value.to_string(),
+                    label.map(str::to_string),
+                    format!("`v` of object `{name}` is used here"),
+                    place.to_string(),
+                )
+            });
+            assert_eq!(value_errors(&items), expected, "{does}");
+        }
+        // The message has the word.
+        let items = format!(
+            "trait T {{ property v : string; words = self.v; }}\n\
+             object one : T {{ v = {one}; }} object two : T {{ v = {two}; }}"
+        );
+        let found: Vec<_> = value_errors(&items)
+            .into_iter()
+            .map(|e| (e.1, e.3))
+            .collect();
+        let used = |name: &str| format!("`v` of object `{name}` is used here");
+        assert_eq!(found, [(one, used("one")), (two, used("two"))]);
+    }
+
+    #[test]
+    fn errors_worked_out_from_values_given_to_traits() {
+        // The value is not what is out of range, so the note says what is.
+        for (body, place) in [
+            ("ego.move_to(r, self.v + 1, 100);", "self.v + 1"),
+            ("ego.move_to(r, 1 + (self.v), 100);", "1 + (self.v)"),
+            ("let $x = self.v + 1; ego.move_to(r, $x, 100);", "$x"),
+            ("ego.move_to(r, self.$first, 100);", "self.$first"),
+        ] {
+            let items = format!(
+                "trait T {{ property v : integer; let $first = self.v + 1; method m() {{ {body} }} }}\n\
+                 object one : T {{ v = 153; }} object two : T {{ v = 154; }} object ok : T {{ v = 9; }}"
+            );
+            let expected = [("one", "153"), ("two", "154")].map(|(name, value)| {
+                (
+                    "the column given to `ego.move_to` is out of range for AGI".to_string(),
+                    value.to_string(),
+                    None,
+                    format!("`v` of object `{name}` is used here: must be from 0 to 153"),
+                    place.to_string(),
+                )
+            });
+            assert_eq!(value_errors(&items), expected, "{body}");
+        }
+        // Whatever is done with the value on the way.
+        for (body, message, given, place, says) in [
+            (
+                "let $x = self.v; ego.move_to(r, $x + 1, 100);",
+                "the column given to `ego.move_to` is out of range for AGI",
+                "153",
+                "$x + 1",
+                "must be from 0 to 153",
+            ),
+            (
+                "let $x = self.v; let $y = $x + 1; let $z = 1 + $y; ego.move_to(r, $z * 2, 100);",
+                "the column given to `ego.move_to` is out of range for AGI",
+                "76",
+                "$z * 2",
+                "must be from 0 to 153",
+            ),
+            (
+                "let $x = self.v; ego.move_to(r, $x + 100, 100);",
+                "integer out of range for AGI",
+                "200",
+                "$x + 100",
+                "this works out to 300",
+            ),
+            (
+                "let $x = self.v; let $y = $x - 1; ego.move_to(r, 6 / $y, 100);",
+                "division by zero",
+                "1",
+                "$y",
+                "this is always 0",
+            ),
+            (
+                "let $x = self.v; $n /= $x - 1;",
+                "division by zero",
+                "1",
+                "$x - 1",
+                "this is always 0",
+            ),
+        ] {
+            let items = format!(
+                "trait T {{ property v : integer; var $n = 1; method m() {{ {body} }} }}\n\
+                 object one : T {{ v = {given}; }} object two : T {{ v = {given}; }}"
+            );
+            let expected = ["one", "two"].map(|name| {
+                (
+                    message.to_string(),
+                    given.to_string(),
+                    None,
+                    format!("`v` of object `{name}` is used here: {says}"),
+                    place.to_string(),
+                )
+            });
+            assert_eq!(value_errors(&items), expected, "{body}");
+        }
+        // A step has no label.
+        let items = "trait T { property v : integer; method m() { let $x = self.v; ego.walk(east, 9, $x - 1); } }\n\
+                     object one : T { v = 1; } object two : T { v = 1; }";
+        let found: Vec<_> = value_errors(items)
+            .into_iter()
+            .map(|e| (e.1, e.3))
+            .collect();
+        let used = |name: &str| {
+            (
+                "1".to_string(),
+                format!("`v` of object `{name}` is used here"),
+            )
+        };
+        assert_eq!(found, [used("one"), used("two")]);
+        // One that a trait gives is one error, however many objects have it.
+        let items = "trait T { property v : integer = 170; method m() { ego.move_to(r, self.v, 100); } }\n\
+                     object one : T {} object two : T {}";
+        let errors = value_errors(items);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].1, "170");
+        assert_eq!(errors[0].3, "`v` of trait `T` is used here");
+        // One written in the trait's own statement is there.
+        let items = "trait T { method m() { ego.move_to(r, 170, 100); } } object one : T {}";
+        let errors = value_errors(items);
+        assert_eq!(errors.len(), 1);
+        assert_eq!(
+            (errors[0].1.as_str(), errors[0].2.as_deref()),
+            ("170", Some("must be from 0 to 153"))
+        );
+        assert!(errors[0].3.starts_with("on AGI"));
+    }
+
+    #[test]
+    fn errors_worked_out_from_several_values_given_to_traits() {
+        // Any of them may be the wrong one, so the error is not at the first.
+        let errors = |body: &str, objects: &str| -> Vec<(String, Vec<String>)> {
+            let text = format!(
+                "view v {{ file = \"v.agv\"; }} picture p {{ file = \"p.agp\"; }}\n\
+                 object ego {{ location = r; view = v; x = 80; y = 140; }} room r {{ picture = p; }}\n\
+                 trait T {{ property base : integer = 10; property more : integer = 3; method m() {{ {body} }} }}\n\
+                 {objects}"
+            );
+            let files = [("v.agv", cel_view(7, 16)), ("p.agp", vec![0xFF])];
+            let errors = compile(&text, &files).err().unwrap_or_default();
+            let source = |span: Span| text[span.start..span.end].to_string();
+            errors
+                .into_iter()
+                .map(|error| {
+                    let notes = error.notes.iter();
+                    let notes = notes.filter_map(|note| {
+                        Some(format!("{}: {}", note.message, source(note.span?)))
+                    });
+                    (source(error.span.unwrap()), notes.collect())
+                })
+                .collect()
+        };
+        let base = "`base` of trait `T` is given here: 10".to_string();
+        let more =
+            |name: &str, value: u8| format!("`more` of object `{name}` is given here: {value}");
+        // They share a default. Each has an error, even with equal values.
+        let objects = "object one : T { more = 150; } object two : T { more = 151; }\n\
+                       object six : T { more = 150; } object ok : T { more = 9; }";
+        for (body, at) in [
+            (
+                "ego.move_to(r, self.base + self.more, 100);",
+                "self.base + self.more",
+            ),
+            (
+                "let $x = self.more; let $y = self.base; ego.move_to(r, $x + 0 + $y, 100);",
+                "$x + 0 + $y",
+            ),
+            // Each of them is in it once.
+            (
+                "let $x = self.base + self.more; ego.move_to(r, $x + self.base - self.base, 100);",
+                "$x + self.base - self.base",
+            ),
+        ] {
+            let expected = [("one", 150), ("two", 151), ("six", 150)]
+                .map(|(name, value)| (at.to_string(), vec![base.clone(), more(name, value)]));
+            assert_eq!(errors(body, objects), expected, "{body}");
+        }
+        // While it is folded too.
+        let expected = [("one", 150), ("two", 151), ("six", 150)].map(|(name, value)| {
+            (
+                "self.base - self.more".to_string(),
+                vec![base.clone(), more(name, value)],
+            )
+        });
+        assert_eq!(
+            errors("ego.move_to(r, self.base - self.more, 100);", objects)[..3],
+            expected
+        );
+        // Objects with nothing but the traits' values have the same error.
+        assert_eq!(
+            errors(
+                "ego.move_to(r, self.base * self.more * 8, 100);",
+                "object a : T {} object b : T {}"
+            ),
+            [(
+                "self.base * self.more * 8".to_string(),
+                vec![base, "`more` of trait `T` is given here: 3".to_string()],
+            )]
+        );
+    }
+
+    #[test]
+    fn one_value_used_in_two_ways_has_an_error_for_each() {
+        // Two objects whose views are 7 and 20 pixels wide go to one column.
+        let text = "view v { file = \"v.agv\"; } view w { file = \"w.agv\"; } picture p { file = \"p.agp\"; }\n\
+             object ego { location = r; view = v; x = 80; y = 140; } room r { picture = p; }\n\
+             unmanaged object thin { view = v; } unmanaged object wide { view = w; }\n\
+             trait T { property at : integer; method m() { thin.show(self.at, 100); wide.show(self.at, 100); } }\n\
+             object a : T { at = 170; }";
+        let files = [
+            ("v.agv", cel_view(7, 16)),
+            ("w.agv", cel_view(20, 16)),
+            ("p.agp", vec![0xFF]),
+        ];
+        // Its method is copied to where it is called, which repeats them.
+        for text in [
+            text.to_string(),
+            text.replace(
+                "picture = p; }",
+                "picture = p; on enter { a.m(); a.m(); } }",
+            ),
+        ] {
+            let errors = compile(&text, &files).err().unwrap();
+            let found: Vec<_> = errors
+                .iter()
+                .map(|error| {
+                    let at = error.span.unwrap();
+                    (&text[at.start..at.end], error.label.as_deref().unwrap())
+                })
+                .collect();
+            assert_eq!(
+                found,
+                [
+                    ("170", "must be from 0 to 153"),
+                    ("170", "must be from 0 to 140")
+                ]
+            );
+            let used: Vec<_> = errors
+                .iter()
+                .map(|error| error.notes[0].span.unwrap())
+                .collect();
+            assert_ne!(used[0], used[1]);
+        }
     }
 
     /// A game for the area transition matrix. Rooms are numbered from 1:

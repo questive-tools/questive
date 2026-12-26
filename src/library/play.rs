@@ -770,3 +770,24 @@ fn doors_need_ego_to_have_a_view_only_when_used() {
         assert!(found.contains("--> game.qv:1:"), "{found}");
     }
 }
+
+#[test]
+fn a_door_that_leads_off_the_screen_is_shown() {
+    let (game, mut report) = check(&DOORS.replace("arrive_x = 120", "arrive_x = 200"));
+    // It is found when the game is compiled for AGI.
+    let game = game.unwrap();
+    let views: Vec<_> = game.views.iter().map(|v| view::check(v).ok()).collect();
+    report.diagnostics = lower(&game, &views).err().unwrap();
+    let found = report.render();
+    assert_eq!(found.matches("error: ").count(), 1, "{found}");
+    let line = 1 + DOORS
+        .lines()
+        .position(|l| l.contains("arrive_x = 120"))
+        .unwrap();
+    assert!(found.contains(&format!("--> game.qv:{line}:")), "{found}");
+    assert!(
+        found.contains("note: `arrive_x` of object `gate` is used here\n"),
+        "{found}"
+    );
+    assert!(found.contains("--> std/traits/door.qv:"), "{found}");
+}

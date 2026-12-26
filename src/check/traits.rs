@@ -96,7 +96,7 @@ pub struct Composition<'a> {
     pub objects: Vec<Composed<'a>>,
     pub traits: Vec<Composed<'a>>,
     pub reach: Reach<'a>,
-    /// Every integer given to a property.
+    /// Every literal given to a property.
     pub given: Vec<game::Given>,
     /// Where `self.NAME` stands for nothing, which is reported.
     pub unresolved: Vec<Span>,
@@ -658,7 +658,7 @@ impl<'a> Composer<'_, 'a> {
             let mut own: Option<Result<&Expr, ()>> = None;
             let mut first: Option<&Property> = None;
             if let (None, Some(value)) = (source, &property.value) {
-                own = Some(self.value(name, ty, value, found));
+                own = Some(self.value(&decl.kind(is_trait), name, ty, value, found));
             }
             let given = decl
                 .fragments
@@ -690,7 +690,7 @@ impl<'a> Composer<'_, 'a> {
                     );
                     own = Some(Err(()));
                 } else {
-                    own = Some(self.value(name, ty, &given.value, found));
+                    own = Some(self.value(&decl.kind(is_trait), name, ty, &given.value, found));
                 }
                 first = Some(given);
             }
@@ -736,9 +736,10 @@ impl<'a> Composer<'_, 'a> {
         meanings
     }
 
-    /// Checks a value for property `name` where it is written.
+    /// Checks a value for property `name` where `whose` gives it.
     fn value<'e>(
         &self,
+        whose: &str,
         name: &str,
         ty: PropertyType,
         value: &'e Expr,
@@ -748,13 +749,17 @@ impl<'a> Composer<'_, 'a> {
             found.diagnostics.push(error);
             return Err(());
         }
-        if let Expr::Int { digits, span } = value {
-            found.given.push(game::Given {
-                digits: digits.clone(),
-                span: *span,
-                uses: Vec::new(),
-            });
-        }
+        let digits = match value {
+            Expr::Int { digits, .. } => Some(digits.clone()),
+            Expr::Str { .. } => None,
+            _ => return Ok(value),
+        };
+        found.given.push(game::Given {
+            name: format!("`{name}` of {whose}"),
+            digits,
+            span: value.span(),
+            uses: Vec::new(),
+        });
         Ok(value)
     }
 
@@ -1422,18 +1427,20 @@ impl Naming<'_, '_, '_> {
     /// `value` where `self.NAME`, at `at`, stands for it. A character that
     /// cannot be used is still reported where it is written.
     fn literal(&mut self, value: &Expr, at: Span) -> Expr {
+        let written = value.span();
+        self.found.uses.push((written, at));
+        let given = self.found.given.iter();
+        let index = given.enumerate().find(|(_, given)| given.span == written);
+        let at = at.with_given(index.and_then(|(index, _)| u32::try_from(index).ok()));
         match value {
             Expr::Str { parts, .. } => Expr::Str {
                 parts: parts.clone(),
                 span: at,
             },
-            Expr::Int { digits, span } => {
-                self.found.uses.push((*span, at));
-                Expr::Int {
-                    digits: digits.clone(),
-                    span: at,
-                }
-            }
+            Expr::Int { digits, .. } => Expr::Int {
+                digits: digits.clone(),
+                span: at,
+            },
             _ => unreachable!("a string or an integer literal"),
         }
     }
