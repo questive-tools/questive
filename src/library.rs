@@ -19,6 +19,8 @@ const MODULES: &[(&str, &str)] = &[
         "traits/described",
         include_str!("../std/traits/described.qv"),
     ),
+    ("traits/lockable", include_str!("../std/traits/lockable.qv")),
+    ("traits/openable", include_str!("../std/traits/openable.qv")),
     ("verbs/close", include_str!("../std/verbs/close.qv")),
     ("verbs/examine", include_str!("../std/verbs/examine.qv")),
     ("verbs/lock", include_str!("../std/verbs/lock.qv")),
@@ -509,6 +511,24 @@ mod tests {
             assert!(page.contains(&name), "{name}");
             // A verb has a row with its sentences and its answer.
             let Some(verb) = path.strip_prefix("verbs/") else {
+                // A trait has a row for each property, with its value, and
+                // for each method, below its module's name.
+                let (_, section) = page.split_once(&format!("\n{name}")).unwrap();
+                let section = section.split("\n### ").next().unwrap();
+                for line in text.lines().map(str::trim) {
+                    if let Some(property) = line.strip_prefix("property ") {
+                        let (property, value) = property.split_once(" : ").unwrap();
+                        let value = value.split('"').nth(1).unwrap_or("");
+                        let row = section
+                            .lines()
+                            .find(|line| line.contains(&format!("| `{property}` |")));
+                        assert!(row.is_some_and(|row| row.contains(value)), "{property}");
+                    }
+                    if let Some(method) = line.strip_prefix("method ") {
+                        let method = method.split('{').next().unwrap().trim();
+                        assert!(section.contains(&format!("| `{method}` |")), "{method}");
+                    }
+                }
                 continue;
             };
             let row = page

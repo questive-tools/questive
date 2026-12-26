@@ -1,0 +1,70 @@
+// Something that opens and closes.
+use std::traits::described;
+use std::verbs::open;
+use std::verbs::close;
+
+trait Openable : Described {
+    property open_text : string = "It is open.";
+    property shut_text : string = "It is shut.";
+    property opens_text : string = "You open it.";
+    property closes_text : string = "You close it.";
+
+    var $open = false;
+
+    on open {
+        self.try_open();
+    }
+
+    on close {
+        self.try_close();
+    }
+
+    // What the player's command does, and what it says.
+    method try_open() {
+        if $open {
+            print(self.open_text);
+        } else {
+            print(self.opens_text);
+            self.open();
+        }
+    }
+
+    method try_close() {
+        if $open {
+            print(self.closes_text);
+            self.close();
+        } else {
+            print(self.shut_text);
+        }
+    }
+
+    // Opens it, whoever asks, and says nothing. Does nothing if it is open.
+    method open() {
+        if !$open {
+            $open = true;
+            self.opened();
+        }
+    }
+
+    method close() {
+        if $open {
+            $open = false;
+            self.closed();
+        }
+    }
+
+    // What else happens, for an object to fill in.
+    method opened() {}
+
+    method closed() {}
+
+    method describe() {
+        Described::describe();
+
+        if $open {
+            print(self.open_text);
+        } else {
+            print(self.shut_text);
+        }
+    }
+}
