@@ -1,5 +1,6 @@
 //! `qvc`, the Questive compiler.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -8,6 +9,7 @@ use clap::{CommandFactory, Parser};
 use questive::agi::OutputFile;
 use questive::config::{self, Owner, RunSettings};
 use questive::diagnostic::escape;
+use questive::library::{self, SourceError};
 use questive::load::Main;
 use questive::output::{OutputError, write_files};
 use questive::run::{self, RunError, Runner, RunnerName};
@@ -16,22 +18,39 @@ use questive::{FsHost, Library};
 /// The Questive compiler. Compiles a game to AGI 2 files.
 #[derive(Parser)]
 #[command(name = "qvc", bin_name = "qvc", version)]
+#[command(override_usage = "\
+qvc [OPTIONS] <INPUT>
+       qvc [--std-dir <DIR>] --list-std
+       qvc [--std-dir <DIR>] --print-std <MODULE>
+       qvc [--force] --export-std <DIR>")]
 struct Cli {
     /// Check the program for errors without generating output
     #[arg(short, long, conflicts_with = "output")]
     check: bool,
 
     /// Directory for the generated game files, created if needed
-    #[arg(short, long, value_name = "DIR", required_unless_present_any = ["check", "run"])]
+    #[arg(short, long, value_name = "DIR", required_unless_present_any = ["check", "run", "list_std", "print_std", "export_std"])]
     output: Option<PathBuf>,
 
-    /// Replace game files that already exist in the output directory
+    /// Replace files that already exist in the output directory
     #[arg(short, long, conflicts_with = "check")]
     force: bool,
 
     /// Use the standard library in a directory instead of the built-in one
     #[arg(long, value_name = "DIR")]
     std_dir: Option<PathBuf>,
+
+    /// List the modules of the standard library
+    #[arg(long, conflicts_with_all = NOT_WITH_LIBRARY, conflicts_with_all = ["force", "print_std", "export_std"])]
+    list_std: bool,
+
+    /// Print the source of a module of the standard library, such as std::verbs::look
+    #[arg(long, value_name = "MODULE", conflicts_with_all = NOT_WITH_LIBRARY, conflicts_with_all = ["force", "export_std"])]
+    print_std: Option<String>,
+
+    /// Write the built-in standard library to a directory, for use with --std-dir
+    #[arg(long, value_name = "DIR", conflicts_with_all = NOT_WITH_LIBRARY, conflicts_with = "std_dir")]
+    export_std: Option<PathBuf>,
 
     /// Play the game from a temporary directory, deleted afterwards
     #[arg(short, long, conflicts_with_all = ["check", "output", "force"])]
@@ -74,8 +93,23 @@ struct Cli {
     runner_path: Option<PathBuf>,
 
     /// Questive source file
-    input: PathBuf,
+    #[arg(required_unless_present_any = ["list_std", "print_std", "export_std"])]
+    input: Option<PathBuf>,
 }
+
+/// What compiles or plays a game, which the options that only show or write
+/// the standard library do not.
+const NOT_WITH_LIBRARY: [&str; 9] = [
+    "input",
+    "check",
+    "output",
+    "run",
+    "windowed",
+    "fullscreen",
+    "runner",
+    "interpreter",
+    "runner_path",
+];
 
 /// The stack for compiling. The compiler's passes recurse over the
 /// program's tree, which the parser keeps shallow enough for this; running
@@ -85,24 +119,43 @@ const STACK_SIZE: usize = 32 * 1024 * 1024;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let name = cli.input.display().to_string();
+    let library = cli
+        .std_dir
+        .clone()
+        .map_or(Library::BuiltIn, Library::Directory);
+    if cli.list_std {
+        return list_library(&library);
+    }
+    if let Some(module) = &cli.print_std {
+        return print_module(&library, module);
+    }
+    if let Some(dir) = &cli.export_std {
+        return match library::export(dir, cli.force) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                report_output_error(dir, "library", error);
+                ExitCode::FAILURE
+            }
+        };
+    }
+    let input = cli.input.as_ref().expect("clap requires it");
+    let name = input.display().to_string();
     let cannot_read = |error: std::io::Error| {
         eprintln!("error: cannot read `{}`: {error}", escape(&name));
         ExitCode::FAILURE
     };
-    let (mut host, identity) = match FsHost::new(&cli.input) {
+    let (mut host, identity) = match FsHost::new(input) {
         Ok(host) => host,
         Err(error) => return cannot_read(error),
     };
-    if let Some(dir) = &cli.std_dir {
-        // Whether or not the program imports from it, it has to be there.
-        if let Err(error) = std::fs::read_dir(dir) {
-            let shown = escape(&dir.display().to_string());
-            eprintln!("error: cannot read the standard library in `{shown}`: {error}");
-            return ExitCode::FAILURE;
-        }
-        host.library = Library::Directory(dir.clone());
+    // Whether or not the program imports from it, it has to be there.
+    if let Some(dir) = &cli.std_dir
+        && let Err(error) = std::fs::read_dir(dir)
+    {
+        report_unreadable_library(dir, &error);
+        return ExitCode::FAILURE;
     }
+    host.library = library;
     let bytes = match std::fs::read(&identity) {
         Ok(bytes) => bytes,
         Err(error) => return cannot_read(error),
@@ -154,12 +207,61 @@ fn main() -> ExitCode {
         return match write_files(&dir, &files, cli.force) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                report_output_error(&dir, error);
+                report_output_error(&dir, "game", error);
                 ExitCode::FAILURE
             }
         };
     }
     ExitCode::SUCCESS
+}
+
+fn report_unreadable_library(path: &Path, error: &std::io::Error) {
+    let shown = escape(&path.display().to_string());
+    eprintln!("error: cannot read the standard library in `{shown}`: {error}");
+}
+
+/// Prints the names of the library's modules, for `--list-std`.
+fn list_library(library: &Library) -> ExitCode {
+    match library.modules() {
+        Ok(modules) => {
+            let lines: String = modules.iter().map(|name| format!("{name}\n")).collect();
+            print(lines.as_bytes())
+        }
+        Err((path, error)) => {
+            report_unreadable_library(&path, &error);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Prints the source of a module of the library, for `--print-std`.
+fn print_module(library: &Library, module: &str) -> ExitCode {
+    match library.source(module) {
+        Ok(source) => return print(&source),
+        Err(SourceError::NotAModule) => eprintln!(
+            "error: the standard library has no module `{}`\n  \
+             = note: `--list-std` lists its modules, such as `std::verbs::look`",
+            escape(module)
+        ),
+        Err(SourceError::Io { path, error }) => eprintln!(
+            "error: cannot read `{}`: {error}",
+            escape(&path.display().to_string())
+        ),
+    }
+    ExitCode::FAILURE
+}
+
+/// Writes to standard output. It is no error if what reads it, such as
+/// `head`, has had enough.
+fn print(bytes: &[u8]) -> ExitCode {
+    let mut out = std::io::stdout().lock();
+    match out.write_all(bytes).and_then(|()| out.flush()) {
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
+            eprintln!("error: cannot write to standard output: {error}");
+            ExitCode::FAILURE
+        }
+        _ => ExitCode::SUCCESS,
+    }
 }
 
 /// How to play the game in the file `identity`: as the command line says, or
@@ -308,7 +410,7 @@ fn report_run_error(error: RunError, name: &str) {
         RunError::Directory(error) => {
             eprintln!("error: cannot make a temporary directory for the game: {error}");
         }
-        RunError::Output(error) => report_output_error(&std::env::temp_dir(), error),
+        RunError::Output(error) => report_output_error(&std::env::temp_dir(), "game", error),
         RunError::Interpreter { path, error } => {
             eprintln!("error: cannot read `{}`: {error}", shown(&path));
         }
@@ -356,8 +458,9 @@ fn report_run_error(error: RunError, name: &str) {
     }
 }
 
-/// Explains why the game could not be written in `dir`.
-fn report_output_error(dir: &Path, error: OutputError) {
+/// Explains why the files of `what`, a game or a library, could not be
+/// written in `dir`.
+fn report_output_error(dir: &Path, what: &str, error: OutputError) {
     let shown = escape(&dir.display().to_string());
     let list = |names: &[String]| {
         names
@@ -374,7 +477,7 @@ fn report_output_error(dir: &Path, error: OutputError) {
             list(&names)
         ),
         OutputError::Directories(names) => eprintln!(
-            "error: `{shown}` contains directories named like game files: {}\n  \
+            "error: `{shown}` contains directories named like {what} files: {}\n  \
              = note: nothing was written; directories are never replaced",
             list(&names)
         ),
