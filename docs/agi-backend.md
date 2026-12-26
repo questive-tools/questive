@@ -998,13 +998,18 @@ Traits (see [the design](DESIGN.md#traits-and-object-state)) are settled before 
 
 - each of its traits' bindings that is used takes a variable or a flag for each object (see [Bindings](#bindings));
 - each handler is compiled once for each object that has it, in logic 0, where its messages count once however many objects print them;
-- a property that a trait declares is replaced by its value wherever `self.NAME` is written, so it takes no variable or flag, and costs what the value would cost there.
+- a property that a trait declares is replaced by its value wherever `self.NAME` is written, so it takes no variable or flag, and costs what the value would cost there;
+- a method's code is copied to each place that calls it, as a block, so it costs what it would cost written there, in each of them, and nothing if it is not called. Its local bindings take storage only while the block runs, and its messages count again in the logic of each room that calls it.
 
-Tests compile the same objects with traits and written out, with and without properties, and the logics have the same sizes. [The measurements](research/agi-traits.md#cost-for-each-object) say what an object costs. A trait that no object has adds nothing.
+Tests compile the same objects with traits and written out, with and without properties and methods, and the logics have the same sizes. [The measurements](research/agi-traits.md#cost-for-each-object) say what an object costs. A trait that no object has adds nothing.
 
 [The night watch](examples/the-night-watch/README.md) was played on interpreter 2.936 under DOSBox-X 2026.01.02 and on ScummVM 2026.1.0, with objects that share a trait's handlers, replace one, and start with another first value, and with restarting and restoring. The two gave the same responses.
 
 [The lighthouse stores](examples/the-lighthouse-stores/README.md) was played on the same two, with properties of three types, a handler whose second object is a property, and with restarting and restoring. The two gave the same responses.
+
+[The lamplighter](examples/the-lamplighter/README.md) was played on them too, with methods called from a trait's handlers, a command's handler in a room and a key, one that adds to the trait's and one that replaces it, and with restarting and restoring. The two gave the same responses.
+
+A picture change in a method is an error where a handler that cannot have one calls it, with a note at the call.
 
 ## Keyboard shortcuts
 

@@ -50,7 +50,7 @@
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{self, Diagnostic};
 use crate::fold::Folded;
 use crate::game::{
     BinaryOp, Binding, Branch, Direction, EgoQuery, Expr, Game, Local, Location, Segment, Stmt,
@@ -243,7 +243,7 @@ impl EgoUses {
                     self.suspends = true;
                     self.stmts(body);
                 }
-                Stmt::Block { body } => self.stmts(body),
+                Stmt::Block { body } | Stmt::Call { body, .. } => self.stmts(body),
                 Stmt::If {
                     branches,
                     otherwise,
@@ -486,7 +486,9 @@ pub fn ego_moves(stmts: &[Stmt], found: &mut impl FnMut(usize, bool)) {
                 }
                 ego_moves(otherwise, found);
             }
-            Stmt::Block { body } | Stmt::SuspendControl { body, .. } => ego_moves(body, found),
+            Stmt::Block { body } | Stmt::Call { body, .. } | Stmt::SuspendControl { body, .. } => {
+                ego_moves(body, found)
+            }
             Stmt::Print { .. }
             | Stmt::Quit { .. }
             | Stmt::Picture { .. }
@@ -895,7 +897,9 @@ fn defaults(stmts: &[Stmt]) -> usize {
                     .sum::<usize>()
                     + defaults(otherwise)
             }
-            Stmt::Block { body } | Stmt::SuspendControl { body, .. } => defaults(body),
+            Stmt::Block { body } | Stmt::Call { body, .. } | Stmt::SuspendControl { body, .. } => {
+                defaults(body)
+            }
             _ => 0,
         })
         .sum()
@@ -912,7 +916,9 @@ pub fn first_default(stmts: &[Stmt]) -> Option<Span> {
             .iter()
             .find_map(|branch| first_default(&branch.body))
             .or_else(|| first_default(otherwise)),
-        Stmt::Block { body } | Stmt::SuspendControl { body, .. } => first_default(body),
+        Stmt::Block { body } | Stmt::Call { body, .. } | Stmt::SuspendControl { body, .. } => {
+            first_default(body)
+        }
         _ => None,
     })
 }
@@ -999,6 +1005,9 @@ pub struct Code<'a> {
     /// touch` handler, or one of a room or an area for a command, which cannot
     /// change the picture.
     keying: bool,
+    /// The calls of the methods whose code is being generated, outermost
+    /// first.
+    calls: Vec<Span>,
     /// Where `ego` is about to be put, for its position before the room has
     /// set it up.
     arrival: Option<Arrival>,
@@ -1059,6 +1068,7 @@ impl<'a> Code<'a> {
             world: None,
             drawing: false,
             keying: false,
+            calls: Vec::new(),
             arrival: None,
             arriving: false,
             suspended: false,
@@ -1794,7 +1804,8 @@ impl<'a> Code<'a> {
                     Some(Owner::Verb(_)) => "a verb's `default`",
                     _ => "an object's handler for a command",
                 };
-                self.diagnostics.push(command_picture(what, *span));
+                let error = command_picture(what, *span);
+                self.diagnostics.push(called(error, &self.calls));
             }
             Stmt::Picture { picture, .. } => {
                 let number = self.pictures[*picture].expect("an assigned picture is used");
@@ -1827,6 +1838,11 @@ impl<'a> Code<'a> {
                 otherwise,
             } => self.statement(|code, out| code.if_chain(branches, otherwise, out), out),
             Stmt::Block { body } => self.stmts(body, out),
+            Stmt::Call { body, span } => {
+                self.calls.push(*span);
+                self.stmts(body, out);
+                self.calls.pop();
+            }
             Stmt::SuspendControl { body, span } => self.suspend_control(body, *span, out),
             Stmt::Declare { local, value } => self.declare(*local, value, out),
             Stmt::Walk {
@@ -2194,7 +2210,8 @@ impl<'a> Code<'a> {
     fn print(&mut self, text: &Text, out: &mut Vec<Instr>) {
         let errors = check_text(text);
         if !errors.is_empty() {
-            self.diagnostics.extend(errors);
+            // Several places may have a copy of it.
+            diagnostic::add_new(self.diagnostics, errors);
             return;
         }
         let mut strings: Vec<(Var, u8)> = Vec::new();
@@ -2253,42 +2270,9 @@ impl<'a> Code<'a> {
         }
     }
 
-    /// Checks that the messages of statements that generate no code could
-    /// be displayed, as for statements that do, without numbering them.
+    /// Checks the messages of statements that generate no code.
     fn check_messages(&mut self, stmts: &[Stmt]) {
-        for stmt in stmts {
-            match stmt {
-                Stmt::Print { text } => self.diagnostics.extend(check_text(text)),
-                Stmt::If {
-                    branches,
-                    otherwise,
-                } => {
-                    for branch in branches {
-                        self.check_messages(&branch.body);
-                    }
-                    self.check_messages(otherwise);
-                }
-                Stmt::Block { body } | Stmt::SuspendControl { body, .. } => {
-                    self.check_messages(body)
-                }
-                Stmt::Quit { .. }
-                | Stmt::Assign { .. }
-                | Stmt::Declare { .. }
-                | Stmt::Show { .. }
-                | Stmt::Picture { .. }
-                | Stmt::Default { .. }
-                | Stmt::Move { .. }
-                | Stmt::MoveEgo { .. }
-                | Stmt::Walk { .. }
-                | Stmt::Stop { .. }
-                | Stmt::WalkTo { .. }
-                | Stmt::StopObject { .. }
-                | Stmt::Play { .. }
-                | Stmt::ReleaseLoop { .. }
-                | Stmt::EndHandler { .. }
-                | Stmt::SetView { .. } => {}
-            }
-        }
+        check_messages(stmts, self.diagnostics);
     }
 
     /// Generates the code to evaluate a boolean expression, and returns the
@@ -2624,6 +2608,53 @@ pub fn draw_placed(placed: &Placed) -> [Instr; 3] {
     ]
 }
 
+/// Checks that the messages of `stmts` could be displayed, as for statements
+/// that generate code, without numbering them.
+pub fn check_messages(stmts: &[Stmt], diagnostics: &mut Vec<Diagnostic>) {
+    for stmt in stmts {
+        match stmt {
+            Stmt::Print { text } => diagnostics.extend(check_text(text)),
+            Stmt::If {
+                branches,
+                otherwise,
+            } => {
+                for branch in branches {
+                    check_messages(&branch.body, diagnostics);
+                }
+                check_messages(otherwise, diagnostics);
+            }
+            Stmt::Block { body } | Stmt::Call { body, .. } | Stmt::SuspendControl { body, .. } => {
+                check_messages(body, diagnostics)
+            }
+            Stmt::Quit { .. }
+            | Stmt::Assign { .. }
+            | Stmt::Declare { .. }
+            | Stmt::Show { .. }
+            | Stmt::Picture { .. }
+            | Stmt::Default { .. }
+            | Stmt::Move { .. }
+            | Stmt::MoveEgo { .. }
+            | Stmt::Walk { .. }
+            | Stmt::Stop { .. }
+            | Stmt::WalkTo { .. }
+            | Stmt::StopObject { .. }
+            | Stmt::Play { .. }
+            | Stmt::ReleaseLoop { .. }
+            | Stmt::EndHandler { .. }
+            | Stmt::SetView { .. } => {}
+        }
+    }
+}
+
+/// Says where the methods that `error` is in are called, given the calls,
+/// outermost first.
+pub fn called(error: Diagnostic, calls: &[Span]) -> Diagnostic {
+    calls
+        .iter()
+        .rev()
+        .fold(error, |error, &call| diagnostic::called(error, call))
+}
+
 /// An error for a picture change at `span` in `what`, which a command runs.
 pub fn command_picture(what: &str, span: Span) -> Diagnostic {
     Diagnostic::error(format!("{what} cannot change the picture on AGI"))
@@ -2721,6 +2752,7 @@ mod tests {
         max: 255,
         target: "AGI",
         ego_loops: None,
+        unattached_ego_loops: None,
     };
 
     /// Lowers the code of a game with `items` at the top level and `room`

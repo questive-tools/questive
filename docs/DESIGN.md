@@ -1141,7 +1141,7 @@ Objects are moved and tested with built-in methods, which follow `show` (see [De
 
 ### Traits and object state
 
-Accepted for M10 (#224): objects can have state of their own, and share properties, state and behaviour through *traits*. State declared in objects, traits, `self` and the properties traits declare are implemented for AGI 2 (see [the AGI backend](agi-backend.md#traits)). [The two lamps](examples/the-two-lamps/README.md), [the night watch](examples/the-night-watch/README.md) and [the lighthouse stores](examples/the-lighthouse-stores/README.md) are examples. Methods are not implemented yet.
+Accepted for M10 (#224): objects can have state of their own, and share properties, state and behaviour through *traits*. All of it is implemented for AGI 2 (see [the AGI backend](agi-backend.md#traits)). [The two lamps](examples/the-two-lamps/README.md), [the night watch](examples/the-night-watch/README.md), [the lighthouse stores](examples/the-lighthouse-stores/README.md) and [the lamplighter](examples/the-lamplighter/README.md) are examples.
 
 ```text
 trait Lamp {
@@ -1218,12 +1218,16 @@ There are no classes, and no hierarchy of objects. The interpreter facts behind 
 
 - `method NAME() { ... }` in an object or a trait declares one. In M10 a method has no parameters and returns nothing, and a call is a statement.
 - `self.light();` calls the current object's method, whether it comes from the object or a trait. `lantern.light();` calls a named object's, and can be used in any handler. An object without the method is a source-located error.
-- **`Lamp::light();`** calls the one `Lamp` supplies, on the current object and its state, even if the object replaces it. It can be used in the methods and handlers of an object or a trait that has `Lamp`, directly or through another trait, and is an error anywhere else. If `Lamp` itself has the method from another trait, it calls that.
-- **A method cannot call itself,** directly or through others. Which method each call runs is known when the game is compiled, so this is a source-located error. It is worked out for each object: if `Lamp::light` called `self.light()`, it would be an error for the torch, whose own method calls it back.
+- **`Lamp::light();`** calls the one `Lamp` supplies, on the current object and its state, even if the object replaces it. It can be used in the methods and handlers of an object or a trait that has `Lamp`, directly or through another trait, and is an error anywhere else, including in `Lamp` itself. If `Lamp` has the method from another trait, it calls that.
+- **A method cannot call itself,** directly or through others. Which method each call runs is known when the game is compiled, so this is a source-located error. It is worked out for each object: if `Lamp::light` called `self.light()`, it would be an error for the torch, whose own method calls it back. A method that nothing can call, as the object replaces it and never names its trait, is not looked at.
 - A method can use its object's bindings and the global ones, and no others: not those of a room it is called from.
 - `default();` is an error in a method, which can run when there is no command. A handler can call it before or after a method.
 - A method can do what the handler that calls it can. A statement that handler may not have, such as a picture change in a command's handler, is an error, with a note at the call. If a method moves `ego` to another room, it ends, and so does the handler that called it.
 - A method cannot have the name of a built-in one, such as `move_to`, or of one of its object's properties. It can have the name of a verb.
+- A trait's method can use `self` as a managed or an unmanaged object. Whether an object can do what its method asks, as with `self.show(10, 90);`, is checked for each object.
+- `ego` cannot have methods yet, as it cannot have traits.
+- A method's code counts as written where it is called, so the blocks it is in there can be nested at most 64 deep. One handler can run at most 4096 calls, counting those in the methods it calls.
+- A method that nothing calls has the same errors as one that is called, except those that depend on what calls it or on what each object gives a trait. It can count on a view that any method gives `ego`.
 
 **Handlers.**
 
@@ -1698,7 +1702,7 @@ room cove {
 
 - **Declarations.** In M5.5, an object other than `ego` was an ordinary `object` declaration, with no special kind of declaration for decorations. Since M8, a decorative object is declared `unmanaged object`, because objects are managed by default (see [Objects, locations and inventory](#objects-locations-and-inventory)). It must have a `view`, its only property.
 - **Showing an object.** `OBJECT.show(X, Y);` is a built-in method, and the statement form of a method call. Methods are how operations on an object are written, following the method calls sketched in [Parser and actions](#parser-and-actions), so that later traits or the standard library can provide `show` without changing the source. To stay within the feature freeze:
-  - authors cannot define methods, and `show` is the only built-in method; any other name is a source-located error at the method name. M8 adds the location methods;
+  - authors cannot define methods, and `show` is the only built-in method; any other name is a source-located error at the method name. M8 adds the location methods, and M10 lets authors define [methods](#traits-and-object-state);
   - the receiver must be the name of an object other than `ego`, and since M8 an unmanaged one. There are no object-valued variables, so a method call on a variable, a room or a resource is an error, and so is `ego.show(...)`, as the target already shows `ego`;
   - a method call is a statement, not an expression, and returns nothing. M8 adds methods that are expressions (see [Moving objects and testing where they are](#moving-objects-and-testing-where-they-are)).
 - **Coordinates.** `X` and `Y` are [compile-time-known](#values-and-expressions) integers: literals, known `let` bindings and expressions built from them, as in `crab.show($pool_x + 4, 128);` where `$pool_x` is a known `let`. As for `ego`'s starting position, `X` is the column of the object's left edge and `Y` the row of its bottom edge, in the target's coordinates. The requested position is checked against every cel of loop 0, which the animation cycles through, and not only the first, since an animation may start at another cel and its cels may differ in size. There is no horizon check: decorative objects may be above the horizon. Run-time coordinates are deferred.

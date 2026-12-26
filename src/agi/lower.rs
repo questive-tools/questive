@@ -674,6 +674,7 @@ const LIMITS: fold::Limits = fold::Limits {
     max: 255,
     target: "AGI",
     ego_loops: None,
+    unattached_ego_loops: None,
 };
 
 /// A handler for an unmanaged object: its index, and the body.
@@ -812,9 +813,9 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             }
         }
         let mut pictures = Vec::new();
-        picture_spans(&handler.body, &mut pictures);
-        diagnostics.extend(pictures.into_iter().map(|span| {
-            Diagnostic::error("`on key` cannot change the picture on AGI")
+        picture_spans(&handler.body, &mut Vec::new(), &mut pictures);
+        diagnostics.extend(pictures.into_iter().map(|(span, calls)| {
+            let error = Diagnostic::error("`on key` cannot change the picture on AGI")
                 .with_span(span)
                 .with_note(
                     "the interpreter records every picture change in a buffer of 50 entries \
@@ -823,19 +824,20 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                 )
                 .with_note(
                     "a game that steps through backgrounds can give each one a room of its own",
-                )
+                );
+            code::called(error, &calls)
         }));
     }
     let (areas, rooms) = (&game.areas, &game.rooms);
     let in_areas = areas.iter().flat_map(|area| &area.on_command);
     for handler in in_areas.chain(rooms.iter().flat_map(|room| &room.on_command)) {
         let mut pictures = Vec::new();
-        picture_spans(&handler.body, &mut pictures);
+        picture_spans(&handler.body, &mut Vec::new(), &mut pictures);
         let what = "a room's or an area's handler for a command";
         diagnostics.extend(
             pictures
                 .into_iter()
-                .map(|span| code::command_picture(what, span)),
+                .map(|(span, calls)| code::called(code::command_picture(what, span), &calls)),
         );
     }
     let walk_ends = areas
@@ -872,9 +874,9 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
         }));
     for (event, any, body) in ends {
         let mut pictures = Vec::new();
-        picture_spans(body, &mut pictures);
-        diagnostics.extend(pictures.into_iter().map(|span| {
-            Diagnostic::error(format!("`on {event}` cannot change the picture on AGI"))
+        picture_spans(body, &mut Vec::new(), &mut pictures);
+        diagnostics.extend(pictures.into_iter().map(|(span, calls)| {
+            let error = Diagnostic::error(format!("`on {event}` cannot change the picture on AGI"))
                 .with_span(span)
                 .with_note(format!(
                     "the interpreter records every picture change in a buffer of 50 entries \
@@ -882,18 +884,28 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
                 ))
                 .with_note(
                     "a game that steps through backgrounds can give each one a room of its own",
-                )
+                );
+            code::called(error, &calls)
         }));
     }
     // Values are checked before storage is allocated, which needs to know
     // which `let` bindings have known values.
-    let limits = fold::Limits {
-        // Unknown if a view is invalid, which has been reported.
-        ego_loops: ego_views(game)
-            .iter()
-            .map(|&view| Some(u32::from(views[view]?.loops)))
+    let possible = ego_views(game);
+    let mut unattached = possible.clone();
+    for code in &game.unattached {
+        given_views(&code.body, &mut unattached);
+    }
+    // Unknown if a view is invalid, which has been reported, or is one that
+    // each object gives a trait.
+    let most_loops = |of: &BTreeSet<usize>| {
+        of.iter()
+            .map(|&view| Some(u32::from(views.get(view)?.as_ref()?.loops)))
             .collect::<Option<Vec<_>>>()
-            .and_then(|loops| loops.into_iter().max()),
+            .and_then(|loops| loops.into_iter().max())
+    };
+    let limits = fold::Limits {
+        ego_loops: most_loops(&possible),
+        unattached_ego_loops: most_loops(&unattached),
         ..LIMITS
     };
     let storage = fold::fold(game, limits).and_then(|folded| {
@@ -925,6 +937,14 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
     for stmts in live_handlers(game, &folded) {
         check_shows(stmts, game, views, uses, &mut diagnostics);
     }
+    // What nothing runs could not run either.
+    let mut unattached = Vec::new();
+    for stmts in &folded.unattached {
+        check_shows(stmts, game, views, uses, &mut diagnostics);
+        code::check_messages(stmts, &mut unattached);
+    }
+    // Each copy of a method has the same errors.
+    crate::diagnostic::dedupe(&mut diagnostics);
 
     // The views used, by `ego` or another object, numbered in declaration
     // order. There are at most 16.
@@ -1697,6 +1717,8 @@ pub fn lower(game: &Game, views: &[Option<view::Checked>]) -> Result<Resources, 
             Err(diagnostic) => diagnostics.push(diagnostic),
         }
     }
+    // Those in code that runs too have been reported with it.
+    crate::diagnostic::add_new(&mut diagnostics, unattached);
 
     if diagnostics.is_empty() {
         Ok(Resources {
@@ -2150,7 +2172,9 @@ fn moves(stmts: &[Stmt], found: &mut impl FnMut(usize, usize)) {
                 }
                 moves(otherwise, found);
             }
-            Stmt::Block { body } | Stmt::SuspendControl { body, .. } => moves(body, found),
+            Stmt::Block { body } | Stmt::Call { body, .. } | Stmt::SuspendControl { body, .. } => {
+                moves(body, found)
+            }
             Stmt::Move { .. }
             | Stmt::Print { .. }
             | Stmt::Quit { .. }
@@ -2715,7 +2739,9 @@ fn set_view_calls(stmts: &[Stmt], found: &mut Vec<(usize, Span)>) {
                 }
                 set_view_calls(otherwise, found);
             }
-            Stmt::Block { body } | Stmt::SuspendControl { body, .. } => set_view_calls(body, found),
+            Stmt::Block { body } | Stmt::Call { body, .. } | Stmt::SuspendControl { body, .. } => {
+                set_view_calls(body, found)
+            }
             Stmt::Print { .. }
             | Stmt::Quit { .. }
             | Stmt::Picture { .. }
@@ -2739,7 +2765,8 @@ fn set_view_calls(stmts: &[Stmt], found: &mut Vec<(usize, Span)>) {
 /// Checks the position given to each `show` in `stmts`, including those
 /// that can never run, against every cel of loop 0 of the object's view,
 /// which it cycles through. Checks for an object with an invalid view,
-/// which has been reported, are skipped.
+/// which has been reported, are skipped, and so is a coordinate that each
+/// object gives a trait.
 fn check_shows(
     stmts: &[Stmt],
     game: &Game,
@@ -2751,8 +2778,10 @@ fn check_shows(
         match stmt {
             // An object that walks may show any of its walking loops, wherever
             // it is shown and wherever it walks to.
-            Stmt::Show { object, x, y, .. } | Stmt::WalkTo { object, x, y, .. } => {
-                let walks = uses.patrols.has(*object);
+            Stmt::Show { object, x, y, .. } | Stmt::WalkTo { object, x, y, .. }
+                if *object != crate::game::ANY =>
+            {
+                let walks = uses.patrols.has(*object) || matches!(stmt, Stmt::WalkTo { .. });
                 let object = &game.objects[*object];
                 let method = match stmt {
                     Stmt::Show { .. } => "show",
@@ -2778,7 +2807,7 @@ fn check_shows(
                 object,
                 position: Some((x, y)),
                 ..
-            } => {
+            } if *object != crate::game::ANY => {
                 let object = &game.managed[*object];
                 if let Some(view) = object.view.and_then(|view| views[view]) {
                     diagnostics.extend(object_position(
@@ -2801,14 +2830,17 @@ fn check_shows(
                 }
                 check_shows(otherwise, game, views, uses, diagnostics);
             }
-            Stmt::Block { body } | Stmt::SuspendControl { body, .. } => {
+            Stmt::Block { body } | Stmt::Call { body, .. } | Stmt::SuspendControl { body, .. } => {
                 check_shows(body, game, views, uses, diagnostics)
             }
             Stmt::MoveEgo {
                 position: Some((x, y)),
                 ..
             } => diagnostics.extend(arrival_position(game, views, x, y)),
-            Stmt::Print { .. }
+            // In a trait by itself, what is shown is not known.
+            Stmt::Show { .. }
+            | Stmt::WalkTo { .. }
+            | Stmt::Print { .. }
             | Stmt::Quit { .. }
             | Stmt::Assign { .. }
             | Stmt::Declare { .. }
@@ -2879,7 +2911,7 @@ fn arrival_position(
     let max_x = SCREEN.0 - u64::from(wide.pixels);
     let (min_y, max_y) = ((HORIZON + 1).max(u64::from(tall.pixels) - 1), SCREEN.1 - 1);
     let mut errors = Vec::new();
-    if !value(x).is_some_and(|x| x <= max_x) {
+    if value(x).is_some_and(|x| x > max_x) {
         errors.push(
             Diagnostic::error("the column given to `ego.move_to` is out of range for AGI")
                 .with_span(x.span())
@@ -2893,7 +2925,7 @@ fn arrival_position(
         );
     }
     let row = value(y);
-    if !row.is_some_and(|y| (min_y..=max_y).contains(&y)) {
+    if row.is_some_and(|y| !(min_y..=max_y).contains(&y)) {
         let mut error = Diagnostic::error("the row given to `ego.move_to` is out of range for AGI")
             .with_span(y.span())
             .with_label(format!("must be from {min_y} to {max_y}"))
@@ -2932,7 +2964,9 @@ fn picture_changes(stmts: &[Stmt]) -> usize {
                 .chain([picture_changes(otherwise)])
                 .max()
                 .unwrap_or(0),
-            Stmt::Block { body } | Stmt::SuspendControl { body, .. } => picture_changes(body),
+            Stmt::Block { body } | Stmt::Call { body, .. } | Stmt::SuspendControl { body, .. } => {
+                picture_changes(body)
+            }
             Stmt::Print { .. }
             | Stmt::Quit { .. }
             | Stmt::Assign { .. }
@@ -2953,21 +2987,30 @@ fn picture_changes(stmts: &[Stmt]) -> usize {
         .sum()
 }
 
-/// Adds the span of every picture assignment in `stmts` to `found`.
-fn picture_spans(stmts: &[Stmt], found: &mut Vec<Span>) {
+/// Adds the span of every picture assignment in `stmts` to `found`, with the
+/// calls of the methods it is in, outermost first. `calls` are those that
+/// `stmts` are in.
+fn picture_spans(stmts: &[Stmt], calls: &mut Vec<Span>, found: &mut Vec<(Span, Vec<Span>)>) {
     for stmt in stmts {
         match stmt {
-            Stmt::Picture { span, .. } => found.push(*span),
+            Stmt::Picture { span, .. } => found.push((*span, calls.clone())),
             Stmt::If {
                 branches,
                 otherwise,
             } => {
                 for branch in branches {
-                    picture_spans(&branch.body, found);
+                    picture_spans(&branch.body, calls, found);
                 }
-                picture_spans(otherwise, found);
+                picture_spans(otherwise, calls, found);
             }
-            Stmt::Block { body } | Stmt::SuspendControl { body, .. } => picture_spans(body, found),
+            Stmt::Block { body } | Stmt::SuspendControl { body, .. } => {
+                picture_spans(body, calls, found);
+            }
+            Stmt::Call { body, span } => {
+                calls.push(*span);
+                picture_spans(body, calls, found);
+                calls.pop();
+            }
             Stmt::Print { .. }
             | Stmt::Quit { .. }
             | Stmt::Assign { .. }
@@ -2996,7 +3039,9 @@ fn has_show(stmts: &[Stmt]) -> bool {
             branches,
             otherwise,
         } => branches.iter().any(|branch| has_show(&branch.body)) || has_show(otherwise),
-        Stmt::Block { body } | Stmt::SuspendControl { body, .. } => has_show(body),
+        Stmt::Block { body } | Stmt::Call { body, .. } | Stmt::SuspendControl { body, .. } => {
+            has_show(body)
+        }
         Stmt::Print { .. }
         | Stmt::Quit { .. }
         | Stmt::Assign { .. }
@@ -3045,7 +3090,7 @@ fn object_position(
     let max_x = SCREEN.0 - width;
     let (min_y, max_y) = (height - 1, SCREEN.1 - 1);
     let mut errors = Vec::new();
-    if !value(x).is_some_and(|x| x <= max_x) {
+    if value(x).is_some_and(|x| x > max_x) {
         errors.push(
             Diagnostic::error(format!("{column} is out of range for AGI"))
                 .with_span(x.span())
@@ -3058,7 +3103,7 @@ fn object_position(
                 .with_note(size_note.clone()),
         );
     }
-    if !value(y).is_some_and(|y| (min_y..=max_y).contains(&y)) {
+    if value(y).is_some_and(|y| !(min_y..=max_y).contains(&y)) {
         errors.push(
             Diagnostic::error(format!("{row} is out of range for AGI"))
                 .with_span(y.span())
@@ -7945,6 +7990,279 @@ mod tests {
                 ("look at locker", &["Rust."]),
             ],
         );
+    }
+
+    /// Lamps with methods, and the same game with every call written out as a
+    /// block.
+    const METHODS: [&str; 2] = [
+        "trait Lamp { var $lit = false; var $oil = 2; property glow : string = \"It glows.\";\n\
+             method light() { let $n = $oil;\n\
+                 if $lit { print(\"Lit.\"); } else if $n > 0 {\n\
+                     $lit = true; $oil -= 1; $uses += 1; print(self.glow); } }\n\
+             method snuff() { $lit = false; }\n\
+             on light { self.light(); } on look { self.snuff(); self.light(); } }\n\
+         trait Bright : Lamp { method light() { print(\"Bright!\"); Lamp::light(); } }\n\
+         object lantern : Lamp { words = \"lantern\"; location = beach; }\n\
+         object torch : Lamp { words = \"torch\"; location = beach; glow = \"It flares.\";\n\
+             method light() { print(\"A match.\"); Lamp::light(); } }\n\
+         object candle : Bright { words = \"candle\"; location = beach; }\n\
+         verb gust { grammar = \"gust\"; default { lantern.snuff(); torch.snuff(); } }\n\
+         room beach { var $n = 7; on key(F6) { let $lit = 5; lantern.light(); torch.light();\n\
+             print(\"$n $lit $uses\"); } }",
+        "object lantern { var $lit = false; var $oil = 2; words = \"lantern\"; location = beach;\n\
+             on light { { let $n = $oil; if $lit { print(\"Lit.\"); } else if $n > 0 {\n\
+                 $lit = true; $oil -= 1; $uses += 1; print(\"It glows.\"); } } }\n\
+             on look { { $lit = false; } { let $n = $oil; if $lit { print(\"Lit.\"); }\n\
+                 else if $n > 0 {\n\
+                 $lit = true; $oil -= 1; $uses += 1; print(\"It glows.\"); } } } }\n\
+         object torch { var $lit = false; var $oil = 2; words = \"torch\"; location = beach;\n\
+             on light { { print(\"A match.\"); { let $n = $oil; if $lit { print(\"Lit.\"); }\n\
+                 else if $n > 0 {\n\
+                 $lit = true; $oil -= 1; $uses += 1; print(\"It flares.\"); } } } }\n\
+             on look { { $lit = false; } { print(\"A match.\"); { let $n = $oil;\n\
+                 if $lit { print(\"Lit.\"); } else if $n > 0 {\n\
+                 $lit = true; $oil -= 1; $uses += 1; print(\"It flares.\"); } } } } }\n\
+         object candle { var $lit = false; var $oil = 2; words = \"candle\"; location = beach;\n\
+             on light { { print(\"Bright!\"); { let $n = $oil; if $lit { print(\"Lit.\"); }\n\
+                 else if $n > 0 {\n\
+                 $lit = true; $oil -= 1; $uses += 1; print(\"It glows.\"); } } } }\n\
+             on look { { $lit = false; } { print(\"Bright!\"); { let $n = $oil;\n\
+                 if $lit { print(\"Lit.\"); } else if $n > 0 {\n\
+                 $lit = true; $oil -= 1; $uses += 1; print(\"It glows.\"); } } } } }\n\
+         verb gust { grammar = \"gust\"; default { lantern.$lit = false; torch.$lit = false; } }\n\
+         room beach { var $n = 7; on key(F6) { let $lit = 5;\n\
+             { let $n = lantern.$oil; if lantern.$lit { print(\"Lit.\"); } else if $n > 0 {\n\
+                 lantern.$lit = true; lantern.$oil -= 1; $uses += 1; print(\"It glows.\"); } }\n\
+             { print(\"A match.\"); { let $n = torch.$oil;\n\
+                 if torch.$lit { print(\"Lit.\"); } else if $n > 0 {\n\
+                 torch.$lit = true; torch.$oil -= 1; $uses += 1; print(\"It flares.\"); } } }\n\
+             print(\"$n $lit $uses\"); } }",
+    ];
+
+    /// What the games made from `METHODS` have in common.
+    const METHODS_WORLD: &str = "object ego { location = beach; view = v; x = 70; y = 100; }\n\
+        view v { file = \"v.agv\"; }\n\
+        var $uses = 0;\n\
+        verb light { grammar = \"light <object>\"; default { print(\"No.\"); } }\n\
+        verb look { grammar = \"look at <object>\"; default { print(\"Nothing.\"); } }\n";
+
+    #[test]
+    fn methods_run_where_they_are_called() {
+        for items in METHODS {
+            let mut game = playing(&format!("{METHODS_WORLD}{items}"));
+            game.take();
+            says(
+                &mut game,
+                &[
+                    ("light lantern", &["It glows."]),
+                    ("light lantern", &["Lit."]),
+                    // The trait's handler runs the object's own method.
+                    ("light torch", &["A match.", "It flares."]),
+                    ("light candle", &["Bright!", "It glows."]),
+                    ("look at candle", &["Bright!", "It glows."]),
+                    ("look at candle", &["Bright!"]),
+                    ("gust", &[]),
+                ],
+            );
+            let saved = game.save();
+            // The room's variables are apart from the methods'.
+            game.press_keys(&[F6]);
+            assert_eq!(
+                game.printed(),
+                ["It glows.", "A match.", "It flares.", "7 5 6"]
+            );
+            game.restore(&saved);
+            game.take();
+            says(&mut game, &[("light torch", &["A match.", "It flares."])]);
+        }
+    }
+
+    #[test]
+    fn methods_cost_what_they_do_written_out() {
+        let [methods, written] = METHODS.map(|items| {
+            let text = format!("{METHODS_WORLD}{items}");
+            compile(&text, &[("v.agv", DOT.to_vec())]).unwrap()
+        });
+        // The variables are numbered in another order.
+        let size = |logics: &[Vec<u8>]| logics.iter().map(Vec::len).collect::<Vec<_>>();
+        assert_eq!(size(&methods.logics), size(&written.logics));
+        assert_eq!(
+            (methods.words, methods.items),
+            (written.words, written.items)
+        );
+        // One that nothing calls costs nothing.
+        let unused = METHODS[0].replacen(
+            "method snuff()",
+            "var $spare = 1; method spare() { let $n = $oil; $spare += $n; ego.set_view(v); print(\"Spare.\"); }\n\
+             method snuff()",
+            1,
+        );
+        let unused = compile(
+            &format!("{METHODS_WORLD}{unused}"),
+            &[("v.agv", DOT.to_vec())],
+        );
+        assert_eq!(unused.unwrap().logics, methods.logics);
+    }
+
+    #[test]
+    fn a_method_that_moves_ego_ends_its_caller() {
+        let text = "object ego { location = beach; view = v; x = 70; y = 100; }\n\
+            view v { file = \"v.agv\"; }\n\
+            var $open = false;\n\
+            object door { method go() { ego.move_to(cove); print(\"never\"); }\n\
+                method open() { if $open { self.go(); print(\"never\"); } print(\"Shut.\"); } }\n\
+            room beach { on key(F6) { door.open(); $open = true; print(\"Still here.\"); } }\n\
+            room cove { on enter { print(\"Cove.\"); } }";
+        let mut game = playing(text);
+        game.take();
+        game.press_keys(&[F6]);
+        assert_eq!(game.printed(), ["Shut.", "Still here."]);
+        assert!(game.press_keys(&[F6]));
+        game.settle();
+        assert_eq!(game.printed(), ["Cove."]);
+    }
+
+    #[test]
+    fn methods_change_pictures_only_where_their_callers_can() {
+        let errors = |rest: &str| {
+            let text = format!(
+                "object ego {{ location = beach; view = v; x = 70; y = 100; }}\n\
+                 view v {{ file = \"v.agv\"; }} picture p {{ file = \"p.agp\"; }}\n\
+                 unmanaged object gull {{ view = v; }}\n\
+                 verb look {{ grammar = \"look at <object>\"; default {{}} }}\n\
+                 object a {{ words = \"a1\"; method m() {{ self.n(); }}\n\
+                 method n() {{ picture = p; }} {rest}"
+            );
+            let files = [("v.agv", DOT.to_vec()), ("p.agp", vec![0xFF])];
+            let errors = compile(&text, &files).err().unwrap_or_default();
+            let called = |d: &Diagnostic| {
+                let notes = d.notes.iter();
+                let calls = notes.filter(|n| n.message == "the method is called here");
+                let at = |span: Span| text[span.start..span.end].to_string();
+                calls.map(|n| at(n.span.unwrap())).collect::<Vec<_>>()
+            };
+            let errors = errors.iter().map(|d| (d.message.clone(), called(d)));
+            errors.collect::<Vec<_>>()
+        };
+        let cannot = |what: &str, calls: &[&str]| {
+            let calls = calls.iter().map(|call| call.to_string()).collect();
+            vec![(format!("{what} cannot change the picture on AGI"), calls)]
+        };
+        assert_eq!(errors("} room beach { on enter { a.m(); } }"), []);
+        assert_eq!(
+            errors("} room beach { on key(F6) { a.m(); } }"),
+            cannot("`on key`", &["self.n()", "a.m()"])
+        );
+        assert_eq!(
+            errors("} room beach { on look { a.n(); } }"),
+            cannot("a room's or an area's handler for a command", &["a.n()"])
+        );
+        assert_eq!(
+            errors("on look { self.m(); } } room beach {}"),
+            cannot(
+                "an object's handler for a command",
+                &["self.n()", "self.m()"]
+            )
+        );
+        // What is wrong wherever it is called is reported once.
+        let far = errors(
+            "method far() { gull.show(159, 200); print(\"\u{e9}\"); } }\n\
+             room beach { on enter { a.far(); a.far(); } on key(F6) { a.far(); } }\n\
+             room cove { on enter { a.far(); } }",
+        );
+        assert_eq!(far.len(), 2, "{far:?}");
+    }
+
+    /// The errors for a game with `items`, whose `ego` has a view of one loop,
+    /// with another of five.
+    fn method_errors(items: &str) -> Vec<(String, String)> {
+        let text = format!(
+            "object ego {{ location = beach; view = v; x = 70; y = 100; }}\n\
+             view v {{ file = \"v.agv\"; }} view five {{ file = \"five.agv\"; }}\n\
+             verb use {{ grammar = \"use <object>\"; default {{}} }}\n\
+             unmanaged object gull {{ view = v; }}\n\
+             object rock {{ words = \"rock\"; view = v; location = beach; x = 9; y = 90; }}\n\
+             {items}"
+        );
+        let files = [("v.agv", DOT.to_vec()), ("five.agv", loops_view(&[1; 5]))];
+        let errors = compile(&text, &files).err().unwrap_or_default();
+        let at = |span: Span| text[span.start..span.end].to_string();
+        let errors = errors.iter().filter(|d| d.is_error());
+        errors
+            .map(|d| (d.message.clone(), at(d.span.unwrap())))
+            .collect()
+    }
+
+    #[test]
+    fn unused_methods_have_the_errors_they_would_have() {
+        for (body, expected) in [
+            // `ego` may have a view that only the method gives it.
+            (
+                "ego.set_view(five); ego.play(4, 1); if ego.has_loop(4) {}",
+                vec![],
+            ),
+            (
+                "ego.set_view(five); ego.play(5, 1);",
+                vec![("no view `ego` can have has loop 5", "5")],
+            ),
+            (
+                "ego.play(1, 1);",
+                vec![("no view `ego` can have has loop 1", "1")],
+            ),
+            ("gull.show(10, 90); rock.move_to(beach, 10, 90);", vec![]),
+            (
+                "gull.show(10, 200); gull.walk_to(200, 90, 1);",
+                vec![
+                    ("the row given to `show` is out of range for AGI", "200"),
+                    (
+                        "the column given to `walk_to` is out of range for AGI",
+                        "200",
+                    ),
+                ],
+            ),
+            (
+                "rock.move_to(beach, 10, 201); ego.move_to(beach, 10, 202);",
+                vec![
+                    ("the row given to `move_to` is out of range for AGI", "201"),
+                    (
+                        "the row given to `ego.move_to` is out of range for AGI",
+                        "202",
+                    ),
+                ],
+            ),
+            (
+                "if true { print(\"caf\u{e9}\"); }",
+                vec![("character U+00E9 cannot be used in a message", "\u{e9}")],
+            ),
+        ] {
+            let expected: Vec<_> = expected
+                .into_iter()
+                .map(|(message, at)| (message.to_string(), at.to_string()))
+                .collect();
+            let object = format!("object a {{ method m() {{ {body} }} }}");
+            let in_trait = format!("trait T {{ method m() {{ {body} }} }}");
+            let handler = format!("trait T {{ on use {{ {body} }} }}");
+            for (what, items) in [
+                ("unused", format!("{object} room beach {{}}")),
+                (
+                    "used",
+                    format!("{object} room beach {{ on key(F6) {{ a.m(); a.m(); }} }}"),
+                ),
+                ("in a trait", format!("{in_trait} room beach {{}}")),
+                ("in a trait's handler", format!("{handler} room beach {{}}")),
+            ] {
+                assert_eq!(method_errors(&items), expected, "{what}: {body}");
+            }
+        }
+        // One method can give `ego` the view that another needs.
+        let two = "object a { method m() { ego.set_view(five); } method n() { ego.play(4, 1); } }";
+        assert_eq!(method_errors(&format!("{two} room beach {{}}")), []);
+        // What each object gives a trait is not known.
+        let given = "trait T { property n : integer; property o : object; property w : view;\n\
+                     method m() { gull.show(self.n + 1, self.n); self.o.show(200, 200);\n\
+                     self.show(200, 200); ego.set_view(self.w); ego.play(9, 1);\n\
+                     ego.move_to(beach, self.n, self.n); } }";
+        assert_eq!(method_errors(&format!("{given} room beach {{}}")), []);
     }
 
     #[test]

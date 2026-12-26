@@ -163,6 +163,17 @@ struct Frame<'a> {
     declared: HashMap<&'a str, Span>,
 }
 
+/// Where a method is called, to go back to after it.
+pub struct Caller<'a> {
+    object: Option<&'a str>,
+    source: Option<&'a str>,
+    chain: Vec<usize>,
+    room: Bindings<'a>,
+    room_name: Option<&'a str>,
+    frames: Vec<Frame<'a>>,
+    ended: HashMap<&'a str, Span>,
+}
+
 /// The bindings declared so far: the game's and the areas', and those of
 /// the room being checked, if any, and of the blocks being checked in its
 /// handler or in an area's handler.
@@ -172,8 +183,21 @@ pub struct Scope<'a> {
     globals: Bindings<'a>,
     /// The bindings of each object that has any, by its name.
     states: HashMap<&'a str, State<'a>>,
+    /// Every object and trait, and their methods.
+    pub composition: &'a Composition<'a>,
     /// Every trait each trait has.
     reach: &'a Reach<'a>,
+    /// Whether any method calls itself, which is reported.
+    pub circular: bool,
+    /// Where the methods have errors by themselves.
+    pub method_errors: Vec<Span>,
+    /// The methods being checked where they are called, outermost first: the
+    /// object of each, and its index in [`Composed::methods`].
+    pub calling: Vec<(&'a str, usize)>,
+    /// How many calls the handler being checked runs so far.
+    pub calls: usize,
+    /// How many blocks enclose the method being checked where it is called.
+    outside: usize,
     /// The object or trait whose bindings or handlers are being checked.
     object: Option<&'a str>,
     /// The trait they come from, if it is another.
@@ -283,7 +307,13 @@ impl<'a> Scope<'a> {
         Scope {
             globals: Bindings::new(globals),
             states,
+            composition,
             reach: &composition.reach,
+            circular: false,
+            method_errors: Vec::new(),
+            calling: Vec::new(),
+            calls: 0,
+            outside: 0,
             object: None,
             source: None,
             initializing: false,
@@ -532,11 +562,57 @@ impl<'a> Scope<'a> {
         self.globals.list[index].used.get()
     }
 
-    /// Starts checking the handlers of a trait by itself, in which `self`
-    /// stands for any object that has it, or ends it.
-    pub(super) fn set_trait(&mut self, composed: Option<&'a Composed<'a>>) {
+    /// Starts checking the handlers or methods of a trait by itself, in which
+    /// `self` stands for any object of the given class that has it, or ends
+    /// it.
+    pub(super) fn set_trait(&mut self, composed: Option<(&'a Composed<'a>, super::Class)>) {
         self.unattached = composed.is_some();
-        self.set_self(composed.map(|composed| (composed, super::ANY_CLASS)));
+        self.set_self(composed);
+    }
+
+    /// Says whether what is checked next is not itself in the game.
+    pub fn set_unattached(&mut self, unattached: bool) {
+        self.unattached = unattached;
+    }
+
+    /// Starts checking a method of `object`, from trait `source` if it is
+    /// given, where a handler calls it: it sees only the object's bindings
+    /// and the global ones. Its local bindings are the handler's too.
+    pub fn enter_method(&mut self, object: &'a str, source: Option<&'a str>) -> Caller<'a> {
+        self.outside += self.frames.len();
+        Caller {
+            object: self.object.replace(object),
+            source: std::mem::replace(&mut self.source, source),
+            chain: std::mem::take(&mut self.chain),
+            room: std::mem::take(&mut self.room),
+            room_name: self.room_name.take(),
+            frames: std::mem::take(&mut self.frames),
+            ended: std::mem::take(&mut self.ended),
+        }
+    }
+
+    /// Goes back to where a method is called.
+    pub fn leave_method(&mut self, caller: Caller<'a>) {
+        self.outside -= caller.frames.len();
+        self.object = caller.object;
+        self.source = caller.source;
+        self.chain = caller.chain;
+        self.room = caller.room;
+        self.room_name = caller.room_name;
+        self.frames = caller.frames;
+        self.ended = caller.ended;
+    }
+
+    /// How many blocks enclose what is being checked, with those of the
+    /// methods' callers.
+    pub fn nesting(&self) -> usize {
+        self.outside + self.frames.len()
+    }
+
+    /// The object or trait being checked, and the trait that the code comes
+    /// from if it is another.
+    pub fn current(&self) -> Option<(&'a str, Option<&'a str>)> {
+        Some((self.object?, self.source))
     }
 
     /// Says what `self` is in the code checked next, and its class.
@@ -874,7 +950,7 @@ impl<'a> Scope<'a> {
 
     /// The name of the object or trait whose bindings `object.$NAME` means,
     /// where `self` in a first value or in a trait is the one being checked.
-    fn owner<'s>(&self, object: &'s Ident) -> &'s str
+    pub fn owner<'s>(&self, object: &'s Ident) -> &'s str
     where
         'a: 's,
     {
@@ -1052,7 +1128,8 @@ impl<'a> Scope<'a> {
             && let Some((state, decl, object)) = object
         {
             let span = decl.span;
-            if self.unattached && !state.is_trait {
+            let in_trait = self.object.is_some_and(|name| self.states[name].is_trait);
+            if in_trait && !state.is_trait {
                 return error
                     .with_note_at(
                         span,
@@ -1169,6 +1246,13 @@ impl<'a> Scope<'a> {
             }
             ast::Expr::Method(call) if call.method.name == "has_loop" => {
                 Some((super::loop_query(call, self, diagnostics)?, Type::Bool))
+            }
+            ast::Expr::Method(call)
+                if !super::methods::BUILT_IN.contains(&call.method.name.as_str())
+                    && super::methods::exists(self.composition, &call.method.name) =>
+            {
+                diagnostics.push(super::methods::no_value(call));
+                None
             }
             ast::Expr::Method(call) => {
                 let expr = super::query(call, &self.objects, diagnostics)?;

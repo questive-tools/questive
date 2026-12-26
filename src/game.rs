@@ -766,6 +766,13 @@ pub enum Stmt {
     Declare { local: usize, value: Expr },
     /// A standalone block, whose local bindings live until its end.
     Block { body: Vec<Stmt> },
+    /// A call to a method of an object: runs `body`, a copy of the method's
+    /// statements, as a block.
+    Call {
+        body: Vec<Stmt>,
+        /// The whole call.
+        span: Span,
+    },
     /// `OBJECT.show(X, Y)`: shows an object, an index into
     /// [`Game::objects`], with its left edge at column `x` and its bottom
     /// edge at row `y`, animated, until the room is left. If it is already

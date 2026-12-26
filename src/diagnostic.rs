@@ -41,6 +41,18 @@ pub struct Note {
     pub span: Option<Span>,
 }
 
+/// Says that the method `error` is in is called at `call`. Only the last few
+/// calls are shown if methods call each other.
+pub(crate) fn called(error: Diagnostic, call: Span) -> Diagnostic {
+    const CALLED: &str = "the method is called here";
+    let shown = error.notes.iter().filter(|note| note.message == CALLED);
+    if shown.count() < 8 {
+        error.with_note_at(call, CALLED)
+    } else {
+        error
+    }
+}
+
 /// Removes diagnostics that say the same about the same place as an earlier
 /// one, whatever their notes.
 pub(crate) fn dedupe(diagnostics: &mut Vec<Diagnostic>) {
@@ -49,6 +61,16 @@ pub(crate) fn dedupe(diagnostics: &mut Vec<Diagnostic>) {
         let at = diagnostic.span.map(|span| (span.start, span.end));
         seen.insert((at, diagnostic.message.clone()))
     });
+}
+
+/// Adds `found` to `diagnostics`, without those that [`dedupe`] would remove.
+pub(crate) fn add_new(diagnostics: &mut Vec<Diagnostic>, found: Vec<Diagnostic>) {
+    for new in found {
+        let mut old = diagnostics.iter();
+        if !old.any(|old| (old.span, &old.message) == (new.span, &new.message)) {
+            diagnostics.push(new);
+        }
+    }
 }
 
 impl Diagnostic {

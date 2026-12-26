@@ -32,6 +32,9 @@ pub struct Limits {
     pub target: &'static str,
     /// The most loops any view `ego` can have has, if that is known.
     pub ego_loops: Option<u32>,
+    /// The same if `ego` could also have the views that code which nothing
+    /// runs gives it, for checking that code.
+    pub unattached_ego_loops: Option<u32>,
 }
 
 /// A game's bindings and statements, folded.
@@ -47,6 +50,8 @@ pub struct Folded {
     pub managed: Vec<FoldedManaged>,
     /// For each verb, in the same order.
     pub verbs: Vec<FoldedVerb>,
+    /// The statements of [`Game::unattached`], which are only checked.
+    pub unattached: Vec<Vec<Stmt>>,
 }
 
 /// A verb's `default` block, folded.
@@ -292,10 +297,15 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
             }
         })
         .collect();
-    for unattached in &game.unattached {
-        folder.enter(&unattached.locals);
-        folder.stmts(&unattached.body);
-    }
+    folder.limits.ego_loops = limits.unattached_ego_loops;
+    let unattached = game
+        .unattached
+        .iter()
+        .map(|unattached| {
+            folder.enter(&unattached.locals);
+            folder.stmts(&unattached.body)
+        })
+        .collect();
     for given in &game.given {
         let value = Expr::Int {
             digits: given.digits.clone(),
@@ -318,6 +328,7 @@ pub fn fold(game: &Game, limits: Limits) -> Result<Folded, Vec<Diagnostic>> {
             rooms,
             managed,
             verbs,
+            unattached,
         })
     } else {
         Err(folder.diagnostics)
@@ -655,6 +666,10 @@ impl Folder {
             Stmt::Block { body } => Stmt::Block {
                 body: self.stmts(body),
             },
+            Stmt::Call { body, span } => Stmt::Call {
+                body: self.stmts(body),
+                span: *span,
+            },
             Stmt::SuspendControl { body, span } => Stmt::SuspendControl {
                 body: self.stmts(body),
                 span: *span,
@@ -692,7 +707,9 @@ impl Folder {
                     self.draw_uses(otherwise);
                 }
                 Stmt::Declare { value, .. } => self.draw_expr_uses(value),
-                Stmt::Block { body } | Stmt::SuspendControl { body, .. } => self.draw_uses(body),
+                Stmt::Block { body }
+                | Stmt::Call { body, .. }
+                | Stmt::SuspendControl { body, .. } => self.draw_uses(body),
                 Stmt::Show { x, y, .. }
                 | Stmt::Move {
                     position: Some((x, y)),
@@ -1062,6 +1079,7 @@ mod tests {
         max: 255,
         target: "AGI",
         ego_loops: None,
+        unattached_ego_loops: None,
     };
 
     /// Checks and folds a game with `items` at the top level and `room`
