@@ -53,14 +53,18 @@ object chest : Locked {
     open_text = "Its lid is up. A small anchor is carved inside it.";
 
     // Replaces the trait's open(). It does what every lock does first, with
-    // Locked::open(), and then what only the chest does.
+    // Locked::open(), and then what only the chest does. Without the if, a
+    // second call would bring the book and the latchkey back to the cave from
+    // wherever you had taken them.
     method open() {
-        Locked::open();
-        shut_chest.remove();
-        open_chest.move_to(cave_mouth);
-        logbook.move_to(cave_mouth);
-        latchkey.move_to(cave_mouth);
-        print("The lid creaks open. A book slides out onto the floor of the cave, and a brass latchkey after it.");
+        if !$open {
+            Locked::open();
+            shut_chest.remove();
+            open_chest.move_to(cave_mouth);
+            logbook.move_to(cave_mouth);
+            latchkey.move_to(cave_mouth);
+            print("The lid creaks open. A book slides out onto the floor of the cave, and a brass latchkey after it.");
+        }
     }
 }
 

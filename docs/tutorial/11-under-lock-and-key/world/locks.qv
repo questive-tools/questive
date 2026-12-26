@@ -29,10 +29,13 @@ trait Locked {
         }
     }
 
-    // What happens when it opens. An object can replace this with an open()
-    // of its own.
+    // What happens when it opens, and nothing if it is open already, so that
+    // anything can call it. An object can replace this with an open() of its
+    // own.
     method open() {
-        $open = true;
-        print("The key grates in the lock, and turns.");
+        if !$open {
+            $open = true;
+            print("The key grates in the lock, and turns.");
+        }
     }
 }

@@ -98,11 +98,14 @@ trait Locked {
         }
     }
 
-    // What happens when it opens. An object can replace this with an open()
-    // of its own.
+    // What happens when it opens, and nothing if it is open already, so that
+    // anything can call it. An object can replace this with an open() of its
+    // own.
     method open() {
-        $open = true;
-        print("The key grates in the lock, and turns.");
+        if !$open {
+            $open = true;
+            print("The key grates in the lock, and turns.");
+        }
     }
 }
 ```
@@ -165,14 +168,18 @@ object chest : Locked {
     open_text = "Its lid is up. A small anchor is carved inside it.";
 
     // Replaces the trait's open(). It does what every lock does first, with
-    // Locked::open(), and then what only the chest does.
+    // Locked::open(), and then what only the chest does. Without the if, a
+    // second call would bring the book and the latchkey back to the cave from
+    // wherever you had taken them.
     method open() {
-        Locked::open();
-        shut_chest.remove();
-        open_chest.move_to(cave_mouth);
-        logbook.move_to(cave_mouth);
-        latchkey.move_to(cave_mouth);
-        print("The lid creaks open. A book slides out onto the floor of the cave, and a brass latchkey after it.");
+        if !$open {
+            Locked::open();
+            shut_chest.remove();
+            open_chest.move_to(cave_mouth);
+            logbook.move_to(cave_mouth);
+            latchkey.move_to(cave_mouth);
+            print("The lid creaks open. A book slides out onto the floor of the cave, and a brass latchkey after it.");
+        }
     }
 }
 
@@ -935,14 +942,14 @@ In the trait, `self` is the object that has it, and `self.opened_by` is what tha
 
 `method open() { ... }` is code with a name. `self.open();` runs it for the object itself, and `door.go_in();` runs the door's `go_in()` from the lighthouse, so that `climb lighthouse` and `climb door` do the same.
 
-A handler says when something happens, and a method says what. The trait's `on unlock` decides whether the lock opens, and leaves what happens then to `open()`, which an object can replace:
+A handler says when something happens, and a method says what. The trait's `on unlock` answers the player, and leaves what happens when the lock opens to `open()`, which an object can replace:
 
 - The door has no `open()`, so it gets the trait's.
-- The chest has its own, which runs instead. Its first line, `Locked::open();`, does what the trait's does, and the rest is only for the chest: it changes how the chest looks, and lets the book and the latchkey out.
+- The chest has its own, which runs instead. It calls `Locked::open();` first, which does what the trait's does, and the rest is only for the chest: it changes how the chest looks, and lets the book and the latchkey out.
 
 The trait calls `self.open()` without knowing which of the two will run.
 
-Other code can assign `chest.$open` as well as read it, but `chest.$open = true;` would leave the chest looking shut, with the book still inside. `chest.open();` does everything that opening it means, so it is the better way to open it from elsewhere.
+Other code can assign `chest.$open` as well as read it, but `chest.$open = true;` would leave the chest looking shut, with the book still inside. `chest.open();` does everything that opening it means, so it is the better way to open it from elsewhere. That is also why each `open()` tests `$open` itself, and does not count on `on unlock` having done so: a second call does nothing, and leaves the book and the latchkey where they are.
 
 `go_in()` moves `ego` to the lamp room with `ego.move_to`, and whatever called it stops there, as a handler does.
 
@@ -1009,7 +1016,7 @@ A value of the wrong type is an error too, such as `opened_by = "key";`, and so 
 ## Exercises
 
 1. Give the door an `open_text` of its own.
-2. Let `lock chest with key` lock the chest again. Declare the verb, then give the trait an `on lock(self.opened_by)` and a method `shut()`. What must the chest's `shut()` do as well?
+2. Let `lock chest with key` lock the chest again. Declare the verb, then give the trait an `on lock(self.opened_by)` and a method `shut()`. What must the chest's `shut()` do as well? By the time the chest is opened again, you may be carrying the book and the latchkey. What must its `open()` test before it moves them?
 3. Put a locked cupboard in the lamp room, with one of the two keys. How little do you have to write?
 4. Add a property to the trait for what is printed when the lock turns, with a value that keeps the chest and the door as they are.
 5. Give the door an `on examine`. Which of the trait's texts does it still use?

@@ -4671,14 +4671,12 @@ mod tests {
         assert!(items.contains(&(key as u8)) && !items.contains(&(logbook as u8)));
     }
 
-    #[test]
-    fn tutorial_chapter_11_opens_the_lighthouse() {
-        // Chapter 11 gives the chest and the lighthouse's door a trait. This
-        // plays the route its README describes.
-        use super::super::sim::Machine;
+    /// Chapter 11's game, with `more` at the end of its main file.
+    fn chapter_11(more: &str) -> Game {
         let main = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("docs/tutorial/11-under-lock-and-key/island.qv");
-        let bytes = std::fs::read(&main).unwrap();
+        let mut bytes = std::fs::read(&main).unwrap();
+        bytes.extend(more.bytes());
         let (mut host, identity) = crate::FsHost::new(&main).unwrap();
         let main = crate::load::Main {
             name: "island.qv",
@@ -4689,6 +4687,48 @@ mod tests {
             crate::check_program(main, &mut host, &mut crate::read_bounded(1 << 20));
         let game = game.unwrap_or_else(|| panic!("{}", report.render()));
         assert!(report.diagnostics.is_empty(), "{}", report.render());
+        game
+    }
+
+    #[test]
+    fn tutorial_chapter_11_opens_the_chest_once() {
+        // What the chest held stays where the player has taken it, whatever
+        // calls the chest's method again.
+        use super::super::sim::Machine;
+        let game = chapter_11(
+            "verb force { grammar = \"force\"; default { chest.open(); door.open(); } }\n",
+        );
+        let item = |name: &str| 1 + game.managed.iter().position(|o| o.name == name).unwrap();
+        let (latchkey, logbook) = (item("latchkey"), item("logbook"));
+        let resources = lowered(&game).unwrap();
+        let mut game =
+            Machine::with_items(resources.logics, &resources.items).with_words(&resources.words);
+        game.settle();
+        game.walk(2);
+        game.walk(2);
+        game.take();
+        assert!(!game.type_line("force"));
+        let printed = game.printed();
+        assert_eq!(printed.len(), 3, "{printed:?}");
+        assert!(printed[1].starts_with("The lid creaks open."));
+        says(&mut game, &[("take latchkey", &["Taken."])]);
+        says(&mut game, &[("take book", &["Taken."])]);
+        game.walk(4);
+        game.take();
+        says(&mut game, &[("drop book", &["Dropped."])]);
+        let places = (game.items[latchkey], game.items[logbook]);
+        assert_eq!(places, (255, game.room()));
+        assert!(!game.type_line("force"));
+        assert_eq!(game.printed(), [""; 0]);
+        assert_eq!((game.items[latchkey], game.items[logbook]), places);
+    }
+
+    #[test]
+    fn tutorial_chapter_11_opens_the_lighthouse() {
+        // Chapter 11 gives the chest and the lighthouse's door a trait. This
+        // plays the route its README describes.
+        use super::super::sim::Machine;
+        let game = chapter_11("");
         let item = |name: &str| 1 + game.managed.iter().position(|o| o.name == name).unwrap();
         let (shut, open) = (item("shut_chest"), item("open_chest"));
         let (latchkey, logbook) = (item("latchkey"), item("logbook"));
