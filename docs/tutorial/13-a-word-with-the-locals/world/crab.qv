@@ -33,7 +33,7 @@ object crab {
         } else if $traded {
             print("'No returns,' says the crab. Then it nods at the headland. 'You could do something about that lamp, now. We used to have such nice evenings.'");
         } else if ego.has(shell) {
-            print("'That shell,' says the crab, and stops marching. 'I'd give anything for a shell like that. I'd give an oilcan.'");
+            print("'That shell,' says the crab, and can't take its eyes off it. 'I'd give anything for a shell like that. I'd give an oilcan.'");
         } else {
             print("'My oilcan,' says the crab. 'I found it. I don't know what it's for, but it's mine. Now, if you had a nice shell, we could talk.'");
         }
@@ -41,7 +41,7 @@ object crab {
 }
 
 // The rock pool, which the cove's picture shows. The crab is nowhere until
-// you have seen it.
+// you have seen it, then here, and then on the beach.
 object pool {
     words = "pool";
     location = cove;
@@ -49,6 +49,8 @@ object pool {
     on examine {
         if crab.is_nowhere() {
             print("Small claw marks go down into it. Somebody lives here, and is waiting for the tide to turn and go out.");
+        } else if crab.is_in(cove) {
+            print("The crab is sitting at the edge of it, looking at you.");
         } else {
             print("It is quiet, now that the crab has gone to the beach.");
         }
@@ -79,13 +81,19 @@ object oilcan {
 
 // The trade. The shell was declared in world/things.qv. on give(crab) runs
 // only when the crab is the second object of the command, the one that you
-// give it to. Then the shell is gone, so this can only happen once.
+// give it to. The crab has nothing to trade until it is on the beach, so in
+// the cove you keep the shell. After the trade the shell is gone, so this can
+// only happen once.
 object shell {
     on give(crab) {
-        shell.remove();
-        crab.$traded = true;
-        print("The crab holds the shell up to the light, turns it over twice, and hides it under the old boat.");
-        print("'Done,' it says, and steps aside. 'The oilcan's yours.'");
+        if crab.is_in(cove) {
+            print("'Not now,' says the crab, though it looks at the shell for a long time. 'Bring it to the beach. I may have something for you.'");
+        } else {
+            shell.remove();
+            crab.$traded = true;
+            print("The crab holds the shell up to the light, turns it over twice, and hides it under the old boat.");
+            print("'Done,' it says. 'The oilcan's yours.'");
+        }
     }
 }
 

@@ -161,7 +161,7 @@ object crab {
         } else if $traded {
             print("'No returns,' says the crab. Then it nods at the headland. 'You could do something about that lamp, now. We used to have such nice evenings.'");
         } else if ego.has(shell) {
-            print("'That shell,' says the crab, and stops marching. 'I'd give anything for a shell like that. I'd give an oilcan.'");
+            print("'That shell,' says the crab, and can't take its eyes off it. 'I'd give anything for a shell like that. I'd give an oilcan.'");
         } else {
             print("'My oilcan,' says the crab. 'I found it. I don't know what it's for, but it's mine. Now, if you had a nice shell, we could talk.'");
         }
@@ -169,7 +169,7 @@ object crab {
 }
 
 // The rock pool, which the cove's picture shows. The crab is nowhere until
-// you have seen it.
+// you have seen it, then here, and then on the beach.
 object pool {
     words = "pool";
     location = cove;
@@ -177,6 +177,8 @@ object pool {
     on examine {
         if crab.is_nowhere() {
             print("Small claw marks go down into it. Somebody lives here, and is waiting for the tide to turn and go out.");
+        } else if crab.is_in(cove) {
+            print("The crab is sitting at the edge of it, looking at you.");
         } else {
             print("It is quiet, now that the crab has gone to the beach.");
         }
@@ -207,13 +209,19 @@ object oilcan {
 
 // The trade. The shell was declared in world/things.qv. on give(crab) runs
 // only when the crab is the second object of the command, the one that you
-// give it to. Then the shell is gone, so this can only happen once.
+// give it to. The crab has nothing to trade until it is on the beach, so in
+// the cove you keep the shell. After the trade the shell is gone, so this can
+// only happen once.
 object shell {
     on give(crab) {
-        shell.remove();
-        crab.$traded = true;
-        print("The crab holds the shell up to the light, turns it over twice, and hides it under the old boat.");
-        print("'Done,' it says, and steps aside. 'The oilcan's yours.'");
+        if crab.is_in(cove) {
+            print("'Not now,' says the crab, though it looks at the shell for a long time. 'Bring it to the beach. I may have something for you.'");
+        } else {
+            shell.remove();
+            crab.$traded = true;
+            print("The crab holds the shell up to the light, turns it over twice, and hides it under the old boat.");
+            print("'Done,' it says. 'The oilcan's yours.'");
+        }
     }
 }
 
@@ -1066,6 +1074,8 @@ Put the special cases first, and the one that is always true last. Each answer h
 
 The trade changes three things at once: the shell is gone, `$traded` is true, and the crab lets you take the oilcan. The oilcan is an ordinary thing all along, and it is its own `on take` that refuses until then.
 
+A player may try this sooner than you expect. The crab can already be given things in the cove, where it has no oilcan yet. If the trade happened there, the shell would be gone for nothing that you can see. So the handler asks where the crab is first, and in the cove you keep the shell.
+
 What if the player gives the crab something else? Saying nothing special would be dull, and taking it would be worse, as the game can't be finished without the keys. The trait `Unwanted` has one answer for all of them, and a line for each thing gives it the trait. `object candle : Unwanted {}` opens the candle again, as chapter 8 did with rooms, and adds only the trait.
 
 ### Doing it only once
@@ -1095,7 +1105,7 @@ after creating the `island-saves` directory, or copy the interpreter files of an
 
 ## What happens
 
-`take shell` on the beach, and walk east to the cove. `examine pool`: somebody lives there, and is waiting for the tide. It moves on each time you come into the cove, so go to and fro between the cove and the beach, or explore the caves. On your fourth visit the tide is going out, and there is the crab. `talk to crab`, but it can't stop.
+`take shell` on the beach, and walk east to the cove. `examine pool`: somebody lives there, and is waiting for the tide. It moves on each time you come into the cove, so go to and fro between the cove and the beach, or explore the caves. On your fourth visit the tide is going out, and there is the crab. `talk to crab`, but it can't stop. `give shell to crab`, and it asks you to bring it to the beach.
 
 Go back to the beach. The crab has got there first, and marches up and down in front of an oilcan. `take oilcan`, and it won't let you. `talk to crab`: it likes your shell. If you `drop shell` first, it tells you that it would like one.
 
@@ -1109,9 +1119,9 @@ Make the wrong crab walk, by writing `crab.walk_to(132, 158);` in the beach's `o
 
 ```text
 error: `walk_to` needs an unmanaged object
-   --> world/crab.qv:118:22
+   --> world/crab.qv:126:22
     |
-118 |                 crab.walk_to(132, 158);
+126 |                 crab.walk_to(132, 158);
     |                      ^^^^^^^
 note: `crab` is a managed object
  --> world/crab.qv:9:8
