@@ -32,19 +32,12 @@ jobs:
         {"target":"i686-pc-windows-msvc","os":"windows-latest"}
         ]}
 
-  # The tutorial's finished game, for people who only want to play it.
+  # The tutorial's finished game. This is skipped if one of the builds above
+  # fails; gull-island.yml says how to run it again by itself.
   gull-island:
     name: Gull Island
     needs: release
     if: needs.release.outputs.changed == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release --locked
-      - run: packaging/gull-island/build.sh target/release/qvc gull-island
-      - name: Add it to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.release.outputs.version }}
-        run: gh release upload "v$VERSION" "gull-island/gull-island-v$VERSION.zip" --repo "$GITHUB_REPOSITORY" --clobber
+    uses: ./.github/workflows/gull-island.yml
+    with:
+      tag: v${{ needs.release.outputs.version }}

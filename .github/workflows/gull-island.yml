@@ -1,0 +1,53 @@
+name: Gull Island
+
+# Adds the tutorial's finished game to a release that exists, for people who
+# only want to play it. The release workflow calls this. If the game is
+# missing from a release, because this failed or one of the compiler's builds
+# did, run it by hand with the release's tag:
+#
+#     gh workflow run gull-island.yml -f tag=v1.2.3
+#
+# Everything comes from the tag: the compiler, the game and the script that
+# packages it. Only this file comes from the branch it is run on.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of the release to add the game to, such as v1.2.3."
+        type: string
+        required: true
+  workflow_call:
+    inputs:
+      tag:
+        description: "Tag of the release to add the game to, such as v1.2.3."
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    name: Build and add to the release
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Check that the release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,url
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release --locked
+      - run: packaging/gull-island/build.sh target/release/qvc gull-island
+      # The archive is named after the compiler's version, so this fails if
+      # that is not the tag's. It replaces an archive that is there already.
+      - name: Add it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "gull-island/gull-island-$TAG.zip" --repo "$GITHUB_REPOSITORY" --clobber
