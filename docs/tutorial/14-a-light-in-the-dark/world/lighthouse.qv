@@ -19,14 +19,23 @@ object door : LockedDoor {
 
 // The lighthouse was declared in world/chest.qv. Going into it means going in
 // by its door, and so does opening it. These do what the player's own command
-// for the door would do.
+// for the door would do, but only on the beach: the closing room shows the
+// lighthouse too, and there is no way in from there.
 object lighthouse {
     on traverse {
-        door.try_traverse();
+        if lighthouse.is_in(night) {
+            print("You have only just come down. Look at it from here for a while.");
+        } else {
+            door.try_traverse();
+        }
     }
 
     on open {
-        door.try_open();
+        if lighthouse.is_in(night) {
+            print("You left the door open behind you. Look at the light from here for a while.");
+        } else {
+            door.try_open();
+        }
     }
 }
 

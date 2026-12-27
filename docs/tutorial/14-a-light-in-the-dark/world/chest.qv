@@ -9,7 +9,9 @@ object lighthouse {
     location = beach;
 
     on examine {
-        if lamp.$lit {
+        if lighthouse.is_in(night) {
+            print("The lamp room blazes at the top of the tower, and the beam reaches out from it over the sea. You did that.");
+        } else if lamp.$lit {
             print("Its red and white paint is peeling, but somebody keeps it again. It is you.");
         } else {
             print("Its red and white paint is peeling, and its lamp is dark. Nobody has kept it for years.");
@@ -18,12 +20,15 @@ object lighthouse {
 }
 
 object boat {
-    words = "boat", "rowboat";
+    words = "boat", "rowboat", "ship";
     location = beach;
 
-    // The key is nowhere until you find it.
+    // The key is nowhere until you find it. In the closing room, this is the
+    // supply boat: see world/light.qv.
     on examine {
-        if iron_key.is_nowhere() {
+        if boat.is_in(night) {
+            print("The supply boat has a red hull, a white cabin and a lantern at her masthead. Somebody on deck is waving.");
+        } else if iron_key.is_nowhere() {
             iron_key.move_to(beach);
             print("You look under the seat of the old rowing boat, and an iron key drops out onto the sand.");
         } else {

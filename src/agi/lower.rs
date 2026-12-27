@@ -5722,11 +5722,25 @@ mod tests {
         island.lines(&[
             ("look", "The beam turns above you"),
             ("talk to crab", "'Now that,'"),
+            ("examine lighthouse", "The lamp room blazes"),
+            ("examine tower", "The lamp room blazes"),
+            ("examine boat", "The supply boat has a red hull"),
+            ("examine ship", "The supply boat has a red hull"),
+            // What these do by day must not work here.
+            ("enter lighthouse", "You have only just come down."),
+            ("climb tower", "You have only just come down."),
+            ("open lighthouse", "You left the door open"),
+            ("open boat", "You can't open that."),
+            ("enter boat", "You can't go in there."),
+            ("examine door", "You don't see that here."),
+            ("unlock door with latchkey", "You don't see that here."),
+            ("light lighthouse with candle", "That doesn't work."),
+            ("take boat", "You can't take that."),
             ("drop candle", "You would never find it"),
             ("drop key", "You would never find it"),
             ("drop latchkey", "You would never find it"),
         ]);
-        assert_eq!(island.place("candle"), "ego");
+        assert_eq!((island.room(), island.place("candle")), ("night", "ego"));
         let night = island.game.save();
         for edge in [Island::LEFT, Island::RIGHT] {
             island.game.restore(&night);
@@ -5742,6 +5756,9 @@ mod tests {
                     "examine lighthouse",
                     "Its red and white paint is peeling, but",
                 ),
+                ("examine boat", "It is an old rowing boat"),
+                ("enter lighthouse", "You climb the winding stairs"),
+                ("climb stairs", "You are back on the beach"),
             ]);
             island.go("cove");
             island.game.walk(Island::LEFT);

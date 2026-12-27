@@ -19,8 +19,8 @@ The game is in eleven files: chapter 13's ten, and [`world/light.qv`](world/ligh
 | [`world/caves.qv`](world/caves.qv) | The caves, unchanged |
 | [`world/chart.qv`](world/chart.qv) | The chart, unchanged |
 | [`world/verbs.qv`](world/verbs.qv) | The game's own commands, now with `fill` and `light` |
-| [`world/chest.qv`](world/chest.qv) | The boat, the key, the chest and the logbook, and what you see when you look around. The lighthouse now looks different once it is lit |
-| [`world/lighthouse.qv`](world/lighthouse.qv) | The lighthouse's door, the latchkey and the lamp room. The lamp has moved to `world/light.qv` |
+| [`world/chest.qv`](world/chest.qv) | The boat, the key, the chest and the logbook, and what you see when you look around. The lighthouse and the boat now have something to show in the closing room, and the lighthouse once it is lit |
+| [`world/lighthouse.qv`](world/lighthouse.qv) | The lighthouse's door, the latchkey and the lamp room. The lamp has moved to `world/light.qv`, and there is no going in from the closing room |
 | [`world/crab.qv`](world/crab.qv) | The crab, the rock pool, the oilcan and the trade. The crab has something to say about the light |
 | [`world/light.qv`](world/light.qv) | The lamp, the closing room, and the morning after |
 
@@ -180,6 +180,12 @@ area island {
             // The crab has come out to look as well.
             crab.move_to(night);
             drawn_crab.show(92, 158);
+            // A word names one object in the whole game, so the lighthouse
+            // and the boat come along too. In this room, the boat is the
+            // supply boat. What they do here is in world/chest.qv and
+            // world/lighthouse.qv.
+            lighthouse.move_to(night);
+            boat.move_to(night);
             print("The light sweeps out over the dark sea, further than you can follow it. Then, far out, a horn answers.");
             print("It is the supply boat. It has found the island again, because you keep the light.");
             print("Congratulations! You have finished A Light on Gull Island. Stay on the beach for as long as you like. Walk on, and it will be morning. Alt+Z leaves the game.");
@@ -201,7 +207,9 @@ area island {
         on enter {
             if lamp.$lit && !$morning {
                 $morning = true;
-                print("It is morning. The supply boat has left a row of barrels above the tide line, each marked LAMP OIL, and a note: For the keeper.");
+                lighthouse.move_to(beach);
+                boat.move_to(beach);
+                print("It is morning. The supply boat came in at first light with oil enough for the winter, and had put out to sea again before you woke.");
             }
         }
     }
@@ -470,14 +478,23 @@ object door : LockedDoor {
 
 // The lighthouse was declared in world/chest.qv. Going into it means going in
 // by its door, and so does opening it. These do what the player's own command
-// for the door would do.
+// for the door would do, but only on the beach: the closing room shows the
+// lighthouse too, and there is no way in from there.
 object lighthouse {
     on traverse {
-        door.try_traverse();
+        if lighthouse.is_in(night) {
+            print("You have only just come down. Look at it from here for a while.");
+        } else {
+            door.try_traverse();
+        }
     }
 
     on open {
-        door.try_open();
+        if lighthouse.is_in(night) {
+            print("You left the door open behind you. Look at the light from here for a while.");
+        } else {
+            door.try_open();
+        }
     }
 }
 
@@ -537,7 +554,9 @@ object lighthouse {
     location = beach;
 
     on examine {
-        if lamp.$lit {
+        if lighthouse.is_in(night) {
+            print("The lamp room blazes at the top of the tower, and the beam reaches out from it over the sea. You did that.");
+        } else if lamp.$lit {
             print("Its red and white paint is peeling, but somebody keeps it again. It is you.");
         } else {
             print("Its red and white paint is peeling, and its lamp is dark. Nobody has kept it for years.");
@@ -546,12 +565,15 @@ object lighthouse {
 }
 
 object boat {
-    words = "boat", "rowboat";
+    words = "boat", "rowboat", "ship";
     location = beach;
 
-    // The key is nowhere until you find it.
+    // The key is nowhere until you find it. In the closing room, this is the
+    // supply boat: see world/light.qv.
     on examine {
-        if iron_key.is_nowhere() {
+        if boat.is_in(night) {
+            print("The supply boat has a red hull, a white cabin and a lantern at her masthead. Somebody on deck is waving.");
+        } else if iron_key.is_nowhere() {
             iron_key.move_to(beach);
             print("You look under the seat of the old rowing boat, and an iron key drops out onto the sand.");
         } else {
@@ -1235,6 +1257,10 @@ The message tells them what they can do: stay, walk on, or leave with Alt+Z. Wal
 
 A world that knows what you did is a good reward. It takes little: `examine lighthouse`, `examine lamp` and `talk to crab` have one more case each.
 
+The player will want to look at the lighthouse and the boat in the picture. A word names one object in the whole game, so there can't be a second `lighthouse`. Instead, the closing room's `on enter` moves the beach's lighthouse and boat there, as it does the crab, and the next morning moves them back.
+
+An object that is moved brings everything it does with it. `enter lighthouse` would lead from the ending straight back up the stairs. So look at each handler of a thing that you move, and decide what it should do in the new place: here, they ask `lighthouse.is_in(night)` first.
+
 ### Try to break it
 
 Before you give a game to anybody, try to lose it. Take each thing that matters, drop it in each room, and see if you can still finish. Let the candle burn away just before you need it. Do everything twice. Save at each step, and restore. Gull Island is tested this way each time `qvc` changes.
@@ -1270,7 +1296,7 @@ Go to and fro between the cove and the beach until the crab is at the rock pool,
 
 `unlock door with latchkey`, `open door` and `enter door`. In the lamp room, `light lamp with candle`: it only smokes, as there is no oil. `fill lamp with oil`, and `light lamp with candle` once more.
 
-It is night, and the lighthouse shines over the sea. Behind the messages is the supply boat. `look`, and `talk to crab`. When you have seen enough, walk off to either side, and it is morning on the beach. The crab has a new name for you.
+It is night, and the lighthouse shines over the sea. Behind the messages is the supply boat. `look`, `examine lighthouse`, `examine boat` and `talk to crab`. When you have seen enough, walk off to either side, and it is morning on the beach. The crab has a new name for you.
 
 If your candle burns away in the caves, there is a fresh one in the cove. Saving and restoring keep how far you have come. Press Alt+Z to leave.
 

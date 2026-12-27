@@ -97,6 +97,12 @@ area island {
             // The crab has come out to look as well.
             crab.move_to(night);
             drawn_crab.show(92, 158);
+            // A word names one object in the whole game, so the lighthouse
+            // and the boat come along too. In this room, the boat is the
+            // supply boat. What they do here is in world/chest.qv and
+            // world/lighthouse.qv.
+            lighthouse.move_to(night);
+            boat.move_to(night);
             print("The light sweeps out over the dark sea, further than you can follow it. Then, far out, a horn answers.");
             print("It is the supply boat. It has found the island again, because you keep the light.");
             print("Congratulations! You have finished A Light on Gull Island. Stay on the beach for as long as you like. Walk on, and it will be morning. Alt+Z leaves the game.");
@@ -118,7 +124,9 @@ area island {
         on enter {
             if lamp.$lit && !$morning {
                 $morning = true;
-                print("It is morning. The supply boat has left a row of barrels above the tide line, each marked LAMP OIL, and a note: For the keeper.");
+                lighthouse.move_to(beach);
+                boat.move_to(beach);
+                print("It is morning. The supply boat came in at first light with oil enough for the winter, and had put out to sea again before you woke.");
             }
         }
     }

@@ -1432,7 +1432,7 @@ Chapter 13 (`docs/tutorial/13-a-word-with-the-locals`), the first tutorial game 
 Chapter 14 (`docs/tutorial/14-a-light-in-the-dark`), the complete game, as added for #260, was run on both in the same way, with the same messages, pictures and objects on each:
 
 - The chapter was played as it is, from the beach to the ending and on to the morning after, without saving or restoring. Lighting the empty lamp, and giving the crab the shell too early, used up nothing.
-- The closing room showed the night picture, `ego`, and the crab. It stayed until `ego` walked off, and nothing could be dropped there. Walking off to the left and to the right both led to the beach by day, where the crab and the lighthouse answered as they do once the lamp is lit. The message that it is morning came and went between two captured frames, so it was only seen in the automated test.
+- The closing room showed the night picture, `ego`, and the crab. It stayed until `ego` walked off, and nothing could be dropped there. The lighthouse and the supply boat could be examined, and the lighthouse could not be entered. Walking off to the left and to the right both led to the beach by day, where a message says that it is morning, and the crab and the lighthouse answered as they do once the lamp is lit.
 - A game saved in the lamp room with the oilcan was restored from the closing room: the lamp was empty and the oil was carried again, and the lamp was filled and lit once more.
 
 ### Physical hardware
