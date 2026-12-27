@@ -75,7 +75,7 @@ whatever you drop or use up, the game can still be finished.
 HOW IT WAS MADE
 
 The game is the last chapter of the Questive tutorial, which builds it
-step by step. Its source, and the walkthrough, are at:
+step by step. Its source, and a walkthrough, are at:
 
     https://github.com/questive-tools/questive
 

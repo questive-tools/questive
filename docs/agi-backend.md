@@ -1435,6 +1435,28 @@ Chapter 14 (`docs/tutorial/14-a-light-in-the-dark`), the complete game, as added
 - The closing room showed the night picture, `ego`, and the crab. It stayed until `ego` walked off, and nothing could be dropped there. The lighthouse and the supply boat could be examined, and the lighthouse could not be entered. Walking off to the left and to the right both led to the beach by day, where a message says that it is morning, and the crab and the lighthouse answered as they do once the lamp is lit.
 - A game saved in the lamp room with the oilcan was restored from the closing room: the lamp was empty and the oil was carried again, and the lamp was filled and lit once more.
 
+### The finished game
+
+Gull Island, the game of tutorial chapter 14, was measured for #262, as commit `164668f` compiles it. [`measure.py`](research/gull-island/measure.py) decodes its logics, and [`play.py`](research/gull-island/play.py) plays [its walkthrough](tutorial/14-a-light-in-the-dark/WALKTHROUGH.md) and has 2.936 report its memory in each room.
+
+The files are 23,292 bytes together, of which the logics are 19,086, 9 pictures 2,116, 11 views 1,309, `WORDS.TOK` 417 and `OBJECT` 148.
+
+| Logic | Bytes | Code | Messages | Most memory in use there |
+|---|---|---|---|---|
+| 0, with the commands and objects of the whole game | 10,232 | 5,338 | 85 | |
+| Beach | 2,036 | 1,140 | 9 | 18,156 |
+| Cove | 1,841 | 845 | 12 | 17,677 |
+| Cave mouth | 1,526 | 691 | 11 | 17,233 |
+| Underground pool | 1,882 | 828 | 15 | not on the walkthrough's way |
+| Lamp room | 539 | 338 | 2 | 15,843 |
+| Night | 1,030 | 502 | 5 | 16,636 |
+
+- **Memory:** at most 18,156 bytes of the interpreter's heap of 57,728 were in use, 31%. That includes the 20 bytes of code that show the report.
+- **Variables and flags:** the logics use 47 variables and 30 flags of the 224 of each from 32 up, for the game's bindings, the backend's bookkeeping and temporaries.
+- **Vocabulary:** 57 words in 43 groups, one of which is the ignored words.
+
+The walkthrough was played by the script on 2.936 in DOSBox-X and on ScummVM 2026.1.0, from the beach to the ending and on to the next morning, without saving or restoring. Every step gave the same messages on both. How long typed commands and changes of room take on physical hardware has not been measured yet.
+
 ### Physical hardware
 
 The tutorial games, compiled from commit `ccbdf8e`, were run on interpreter 2.936 on:

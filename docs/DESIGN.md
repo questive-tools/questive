@@ -1952,6 +1952,21 @@ An in-browser Questive compiler and interactive source playground are optional l
 
 The initial proof of concept should contain two rooms, an animated player (`ego`), a portable key, a locked door, a container with an item, scenery, an NPC, and at least one proximity-dependent or multi-object puzzle. Basic default actions and overrides should be expressed in Questive without handwritten AGI logic for the demonstration.
 
+Gull Island, the game that the tutorial builds, has all of it by [chapter 14](tutorial/14-a-light-in-the-dark/README.md):
+
+| Asked for | In the game |
+|---|---|
+| Two rooms | Six: the beach, the cove, two caves, the lamp room and the closing room |
+| An animated player | `ego`, who walks in four directions |
+| A portable key | The iron key and the latchkey |
+| A locked door | The lighthouse's door |
+| A container with an item | The keeper's chest, which has the logbook and the latchkey in it. They fall out when it is first opened, as the language has no containers that things can be put in |
+| Scenery | The rowing boat, the lighthouse, the rock pool, the stairs and the lamp |
+| An NPC | The crab, which talks, trades and walks about |
+| A proximity-dependent or multi-object puzzle | Several of the second kind, such as filling the lamp with oil and lighting it with the candle |
+| Default actions and overrides | The library's verbs and traits, and the game's handlers in place of them |
+| No handwritten AGI logic | All of it is compiled from Questive source |
+
 Suggested development sequence:
 
 1. Investigate existing AGI tools, specifications, interpreter profiles, and resource constraints.
