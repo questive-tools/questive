@@ -5605,8 +5605,10 @@ mod tests {
             if self.place("oilcan") != "nowhere" {
                 self.fetch("oilcan", "oilcan");
             }
-            self.fetch("candle", "candle");
+            // The candle comes last, as fetching anything else from the caves
+            // can burn it away.
             self.fetch("latchkey", "latchkey");
+            self.fetch("candle", "candle");
             self.go("beach");
             self.say("unlock door with latchkey");
             self.go("lamp_room");
@@ -5869,6 +5871,35 @@ mod tests {
             island.lines(&[("light lamp with candle", "You")]);
             assert_eq!(island.room(), "lamp_room");
             island.finish();
+        }
+        // Something left at the pool, with the candle carried, or left there
+        // too, after each number of visits that it lasts. Fetching the one
+        // can burn away the other.
+        for (name, word) in [
+            ("iron_key", "key"),
+            ("latchkey", "latchkey"),
+            ("shell", "shell"),
+        ] {
+            for visits in 1..=3 {
+                for leave_candle in [false, true] {
+                    island.game.restore(&ready);
+                    island.fetch("candle", "candle");
+                    for _ in 0..visits {
+                        island.go("cave_mouth");
+                        island.go("underground_pool");
+                    }
+                    let burned = visits == 3;
+                    assert_eq!(island.place("candle") == "nowhere", burned);
+                    island.say(&format!("drop {word}"));
+                    assert_eq!(island.place(name), "underground_pool");
+                    if leave_candle && !burned {
+                        island.say("drop candle");
+                        assert_eq!(island.place("candle"), "underground_pool");
+                    }
+                    island.go("beach");
+                    island.finish();
+                }
+            }
         }
         // The doors shut and locked again, with the keys left outside.
         island.game.restore(&ready);
