@@ -21,6 +21,10 @@ See [the design document](https://github.com/questive-tools/questive/blob/main/d
 
 A future website is planned at `questive.wdlabs.com`.
 
+## Play a game made with it
+
+*A Light on Gull Island* is a short, complete adventure, and the game that the tutorial builds. Releases after 0.5.0 have it as `gull-island-vVERSION.zip`, on [the releases page](https://github.com/questive-tools/questive/releases). It needs [ScummVM](https://www.scummvm.org/), or the interpreter of an AGI 2 game you own, and not Questive. The `README.TXT` in it says how to play.
+
 ## Usage
 
 Start with [the tutorial](https://github.com/questive-tools/questive/blob/main/docs/tutorial/README.md), which builds and plays a complete Hello World game, then begins an adventure on an island of rooms to walk between.
