@@ -32,3 +32,12 @@ jobs:
         {"target":"i686-pc-windows-msvc","os":"windows-latest"}
         ]}
 
+  # The tutorial's finished game. This is skipped if one of the builds above
+  # fails; gull-island.yml says how to run it again by itself.
+  gull-island:
+    name: Gull Island
+    needs: release
+    if: needs.release.outputs.changed == 'true'
+    uses: ./.github/workflows/gull-island.yml
+    with:
+      tag: v${{ needs.release.outputs.version }}
