@@ -1,0 +1,125 @@
+// The great lamp, what it takes to light it, and the end of the story.
+
+// The lamp in the lamp room. It has the library's Described, and two bindings
+// that say how far you have come.
+object lamp : Described {
+    words = "lamp", "light";
+    location = lamp_room;
+    description = "The great glass is whole, and somebody has trimmed the wick.";
+
+    var $full = false;
+    var $lit = false;
+
+    // What Described says, and then what has changed. Described calls this
+    // when the lamp is examined.
+    method describe() {
+        Described::describe();
+        if $lit {
+            print("It burns with a clear, steady flame.");
+        } else if $full {
+            print("It is full of oil, and ready to light.");
+        } else {
+            print("There is no oil left in it.");
+        }
+    }
+
+    // Without this, the library's verb would say that you can't open it.
+    on open {
+        if $lit {
+            print("It is much too hot to touch.");
+        } else {
+            print("You swing the great glass open on its hinge, and find not a speck of dust inside. You close it again with care.");
+        }
+    }
+
+    // The oil is used up here, and nowhere else. The oilcan goes with it, so
+    // the lamp can only be filled once.
+    on fill(oilcan) {
+        oilcan.remove();
+        $full = true;
+        print("You pour in the oil, down to the last drop, and put the empty can away under the stairs.");
+    }
+
+    // Everything that could be wrong comes first, and changes nothing. Only
+    // the last case does something.
+    on light(candle) {
+        if $lit {
+            print("It is burning already.");
+        } else if !$full {
+            print("You hold your candle to the wick. It smokes a little, and goes out. There is no oil in the lamp.");
+        } else {
+            $lit = true;
+            print("You hold your candle to the wick. A small blue flame runs round it, and then the whole lamp room fills with light.");
+            print("You run down the stairs and out onto the beach to see.");
+            // Between the rowing boat and the rock, with a clear way to both
+            // sides.
+            ego.move_to(night, 80, 142);
+        }
+    }
+
+    // The shorter sentences ask for what is missing.
+    on fill_alone {
+        if $full {
+            print("It is full already.");
+        } else {
+            print("What do you want to fill it with?");
+        }
+    }
+
+    on light_alone {
+        if $lit {
+            print("It is burning already.");
+        } else {
+            print("What do you want to light it with?");
+        }
+    }
+}
+
+// The candle needs no lighting of its own.
+object candle {
+    on light_alone {
+        print("You will light it when you step into the dark.");
+    }
+}
+
+area island {
+    // Whether you have seen the morning after.
+    var $morning = false;
+
+    // The closing room. Nothing here ends the game: the player can look at it
+    // for as long as they like, and then leave, by either side.
+    room night {
+        picture = night_picture;
+        west = beach;
+        east = beach;
+
+        on enter {
+            // The crab has come out to look as well.
+            crab.move_to(night);
+            drawn_crab.show(92, 158);
+            print("The light sweeps out over the dark sea, further than you can follow it. Then, far out, a horn answers.");
+            print("It is the supply boat. It has found the island again, because you keep the light.");
+            print("Congratulations! You have finished A Light on Gull Island. Stay on the beach for as long as you like. Walk on, and it will be morning. Alt+Z leaves the game.");
+        }
+
+        on look {
+            print("The beam turns above you, and the supply boat rides at anchor in its light. All along the headland, the gulls are complaining.");
+        }
+
+        // You can't come back to this room, so nothing may be left in it.
+        on drop {
+            print("You would never find it again in the dark.");
+        }
+    }
+
+    // The first time you come back to the beach after that. This runs after
+    // the beach's other on enter handlers.
+    room beach {
+        on enter {
+            if lamp.$lit && !$morning {
+                $morning = true;
+                print("It is morning. The supply boat has left a row of barrels above the tide line, each marked LAMP OIL, and a note: For the keeper.");
+            }
+        }
+    }
+}

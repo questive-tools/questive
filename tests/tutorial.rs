@@ -646,6 +646,40 @@ fn chapter_13_views_are_packaged_unchanged() {
     );
 }
 
+/// The error shown in chapter 14's "Mistakes" section is what `qvc` reports:
+/// a verb whose sentences name different objects.
+#[test]
+fn shorter_sentence_mistake_matches_qvc() {
+    mistake_in_file_matches_qvc(
+        "14-a-light-in-the-dark",
+        "island.qv",
+        "world/verbs.qv",
+        "grammar = \"light <object> with <held>\";",
+        "grammar = \"light <object> with <held>\", \"light <object>\";",
+    );
+}
+
+/// Chapter 14's views are chapter 13's, packaged unchanged.
+#[test]
+fn chapter_14_views_are_packaged_unchanged() {
+    views_are_packaged_unchanged(
+        "14-a-light-in-the-dark",
+        &[
+            "ego.agv",
+            "crab.agv",
+            "gull.agv",
+            "shell.agv",
+            "candle.agv",
+            "key.agv",
+            "shut_chest.agv",
+            "open_chest.agv",
+            "logbook.agv",
+            "latchkey.agv",
+            "oilcan.agv",
+        ],
+    );
+}
+
 /// The tutorial's generated art matches the scripts that generate it.
 #[test]
 fn generated_art_is_up_to_date() {

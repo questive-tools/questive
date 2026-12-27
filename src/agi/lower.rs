@@ -5043,6 +5043,23 @@ mod tests {
         game
     }
 
+    /// `game` in a machine that knows how many cels each loop of its
+    /// views has, which it needs for objects that walk.
+    fn started(game: &Game) -> super::super::sim::Machine {
+        let resources = lowered(game).unwrap();
+        let word = |view: &[u8], at: usize| usize::from(view[at]) + 256 * usize::from(view[at + 1]);
+        let cels = |view: &Vec<u8>| -> Vec<u8> {
+            (0..usize::from(view[2]))
+                .map(|lp| view[word(view, 5 + 2 * lp)])
+                .collect()
+        };
+        let views: Vec<Vec<u8>> = resources.views.iter().map(cels).collect();
+        let views: Vec<&[u8]> = views.iter().map(Vec::as_slice).collect();
+        super::super::sim::Machine::with_items(resources.logics, &resources.items)
+            .with_words(&resources.words)
+            .with_views(&views)
+    }
+
     #[test]
     fn tutorial_chapter_12_opens_closes_and_locks() {
         // Chapter 12 has the library's traits in place of its own. This plays
@@ -5218,24 +5235,7 @@ mod tests {
         let item = |name: &str| 1 + game.managed.iter().position(|o| o.name == name).unwrap();
         let (crab, shell, oilcan) = (item("crab"), item("shell"), item("oilcan"));
         let game_views: Vec<String> = game.views.iter().map(|view| view.name.clone()).collect();
-        let resources = lowered(&game).unwrap();
-        // The crab walks, so the machine has to know its view: how many cels
-        // each loop has.
-        let cels: Vec<Vec<u8>> = resources
-            .views
-            .iter()
-            .map(|view| {
-                (0..usize::from(view[2]))
-                    .map(|lp| {
-                        view[usize::from(view[5 + 2 * lp]) + 256 * usize::from(view[6 + 2 * lp])]
-                    })
-                    .collect()
-            })
-            .collect();
-        let cels: Vec<&[u8]> = cels.iter().map(Vec::as_slice).collect();
-        let mut game = Machine::with_items(resources.logics, &resources.items)
-            .with_words(&resources.words)
-            .with_views(&cels);
+        let mut game = started(&game);
         const RIGHT: u8 = 2;
         const LEFT: u8 = 4;
         const CARRIED: u8 = 255;
@@ -5473,6 +5473,409 @@ mod tests {
         assert_eq!((game.items[crab], game.items[oilcan]), (0, 0));
         assert_eq!(game.items[shell], beach);
         says(&mut game, &[("talk to crab", ABSENT)]);
+    }
+
+    /// Everything that chapter 14's story needs, in its rooms.
+    struct Island {
+        game: super::super::sim::Machine,
+        names: Vec<String>,
+        rooms: Vec<String>,
+    }
+
+    impl Island {
+        const RIGHT: u8 = 2;
+        const LEFT: u8 = 4;
+
+        fn new() -> Island {
+            let game = chapter("14-a-light-in-the-dark", "");
+            let names = game.managed.iter().map(|o| o.name.clone()).collect();
+            let rooms = game.rooms.iter().map(|room| room.name.clone()).collect();
+            let mut game = started(&game);
+            game.settle();
+            game.take();
+            Island { game, names, rooms }
+        }
+
+        /// The room the player is in.
+        fn room(&self) -> &str {
+            &self.rooms[usize::from(self.game.room()) - 1]
+        }
+
+        /// Where a managed object is: a room, `ego` or nowhere.
+        fn place(&self, name: &str) -> &str {
+            let item = 1 + self.names.iter().position(|n| n == name).unwrap();
+            match self.game.items[item] {
+                0 => "nowhere",
+                255 => "ego",
+                room => &self.rooms[usize::from(room) - 1],
+            }
+        }
+
+        /// Types a command, and returns what is printed, in the next room too
+        /// if it leads there.
+        fn say(&mut self, line: &str) -> Vec<String> {
+            self.game.take();
+            if self.game.type_line(line) {
+                self.game.settle();
+            }
+            self.game.printed()
+        }
+
+        /// Types commands that each print a message starting as given.
+        fn lines(&mut self, lines: &[(&str, &str)]) {
+            for (line, start) in lines {
+                let printed = self.say(line);
+                assert!(
+                    printed.iter().any(|text| text.starts_with(start)),
+                    "{line}: {printed:?}"
+                );
+            }
+        }
+
+        /// Walks to a room, by the way that leads there.
+        fn go(&mut self, to: &str) {
+            const WAY: [&str; 4] = ["beach", "cove", "cave_mouth", "underground_pool"];
+            for _ in 0..8 {
+                if self.room() == to {
+                    self.game.take();
+                    return;
+                }
+                if self.room() == "lamp_room" {
+                    self.say("climb stairs");
+                } else if self.room() == "night" {
+                    self.game.walk(Island::LEFT);
+                } else if to == "lamp_room" && self.room() == "beach" {
+                    self.say("open door");
+                    self.say("enter door");
+                    assert_eq!(self.room(), "lamp_room");
+                } else {
+                    let at = WAY.iter().position(|room| *room == self.room()).unwrap();
+                    let end = WAY.iter().position(|room| *room == to).unwrap_or(0);
+                    self.game.walk(if end > at {
+                        Island::RIGHT
+                    } else {
+                        Island::LEFT
+                    });
+                }
+            }
+            panic!("no way to {to}");
+        }
+
+        /// Fetches a thing from wherever it is, unless it is carried.
+        fn fetch(&mut self, name: &str, word: &str) {
+            if self.place(name) == "ego" {
+                return;
+            }
+            // The sea brings another candle.
+            if self.place(name) == "nowhere" && name == "candle" {
+                self.go("beach");
+                self.go("cove");
+            }
+            let room = self.place(name).to_string();
+            self.go(&room);
+            self.say(&format!("take {word}"));
+            assert_eq!(self.place(name), "ego", "{word}");
+        }
+
+        /// Plays on from wherever the story is to the ending, as a player
+        /// would who knows what to do. It asserts that this can be done.
+        fn finish(&mut self) {
+            if self.place("iron_key") == "nowhere" {
+                self.go("beach");
+                self.say("examine boat");
+            }
+            if self.place("latchkey") == "nowhere" {
+                self.fetch("iron_key", "key");
+                self.go("cave_mouth");
+                self.say("unlock chest with key");
+                self.say("open chest");
+            }
+            for _ in 0..5 {
+                if self.place("crab") == "nowhere" {
+                    self.go("beach");
+                    self.go("cove");
+                }
+            }
+            self.go("beach");
+            if self.place("shell") != "nowhere" {
+                self.fetch("shell", "shell");
+                self.go("beach");
+                self.say("give shell to crab");
+            }
+            if self.place("oilcan") != "nowhere" {
+                self.fetch("oilcan", "oilcan");
+            }
+            self.fetch("candle", "candle");
+            self.fetch("latchkey", "latchkey");
+            self.go("beach");
+            self.say("unlock door with latchkey");
+            self.go("lamp_room");
+            self.say("fill lamp with oil");
+            self.say("light lamp with candle");
+            assert_eq!(self.room(), "night");
+        }
+    }
+
+    const THINGS: [(&str, &str); 5] = [
+        ("shell", "shell"),
+        ("iron_key", "key"),
+        ("latchkey", "latchkey"),
+        ("candle", "candle"),
+        ("oilcan", "oilcan"),
+    ];
+
+    #[test]
+    fn tutorial_chapter_14_can_be_finished() {
+        // The whole story, with everything tried too early and again too late.
+        let mut island = Island::new();
+        island.lines(&[
+            ("take shell", "Taken."),
+            (
+                "examine lighthouse",
+                "Its red and white paint is peeling, and its lamp is dark.",
+            ),
+            ("examine boat", "You look under the seat"),
+            ("take key", "Taken."),
+        ]);
+        for _ in 0..3 {
+            island.go("cove");
+            island.go("beach");
+        }
+        island.go("cove");
+        island.lines(&[
+            ("talk to crab", "'Can't stop,'"),
+            ("give shell to crab", "'Not now,'"),
+            ("take candle", "Taken."),
+            ("light candle", "You will light it when"),
+        ]);
+        island.go("cave_mouth");
+        island.lines(&[
+            ("unlock chest with key", "The key grates"),
+            ("open chest", "The lid creaks open."),
+            ("take latchkey", "Taken."),
+        ]);
+        island.go("beach");
+        island.lines(&[
+            ("unlock door with latchkey", "You unlock it."),
+            ("open door", "You open it."),
+            ("enter door", "You climb the winding stairs"),
+            // No oil yet.
+            ("examine lamp", "There is no oil left in it."),
+            (
+                "light lamp with candle",
+                "You hold your candle to the wick. It smokes",
+            ),
+            ("light lamp with latchkey", "That doesn't work."),
+            ("light lamp", "What do you want to light it with?"),
+            ("fill lamp", "What do you want to fill it with?"),
+            ("fill lamp with oil", "You aren't carrying that."),
+            ("fill lamp with shell", "That doesn't work."),
+            ("light stairs", "You can't light that."),
+        ]);
+        assert_eq!(
+            (island.place("candle"), island.place("shell")),
+            ("ego", "ego")
+        );
+        let empty = island.game.save();
+        island.go("beach");
+        island.lines(&[
+            ("give shell to crab", "The crab holds the shell"),
+            ("take oilcan", "Taken."),
+            ("talk to crab", "'No returns,'"),
+        ]);
+        island.go("lamp_room");
+        island.lines(&[
+            ("fill lamp with oilcan", "You pour in the oil"),
+            ("fill lamp with oil", "You aren't carrying that."),
+            ("fill lamp", "It is full already."),
+            ("examine lamp", "It is full of oil"),
+            ("examine lamp", "The great glass is whole"),
+        ]);
+        assert_eq!(island.place("oilcan"), "nowhere");
+        // Coming back to the beach does not bring another oilcan.
+        island.go("beach");
+        assert_eq!(island.place("oilcan"), "nowhere");
+        island.go("lamp_room");
+        let full = island.game.save();
+        let printed = island.say("light lamp with candle");
+        assert_eq!(island.room(), "night");
+        for start in [
+            "You hold your candle",
+            "You run down",
+            "The light sweeps",
+            "It is the supply boat",
+            "Congratulations!",
+        ] {
+            assert!(
+                printed.iter().any(|text| text.starts_with(start)),
+                "{start}: {printed:?}"
+            );
+        }
+
+        // The game goes on for as long as the player likes.
+        for _ in 0..500 {
+            assert!(!island.game.cycle());
+        }
+        assert!(island.game.take().is_empty());
+        island.lines(&[
+            ("look", "The beam turns above you"),
+            ("talk to crab", "'Now that,'"),
+            ("drop candle", "You would never find it"),
+            ("drop key", "You would never find it"),
+            ("drop latchkey", "You would never find it"),
+        ]);
+        assert_eq!(island.place("candle"), "ego");
+        let night = island.game.save();
+        for edge in [Island::LEFT, Island::RIGHT] {
+            island.game.restore(&night);
+            island.game.take();
+            island.game.walk(edge);
+            let printed = island.game.printed();
+            assert_eq!(island.room(), "beach");
+            let morning = |text: &String| text.starts_with("It is morning.");
+            assert_eq!(printed.iter().filter(|text| morning(text)).count(), 1);
+            island.lines(&[
+                ("talk to crab", "'Morning, keeper,'"),
+                (
+                    "examine lighthouse",
+                    "Its red and white paint is peeling, but",
+                ),
+            ]);
+            island.go("cove");
+            island.game.walk(Island::LEFT);
+            assert!(!island.game.printed().iter().any(morning));
+        }
+        island.go("lamp_room");
+        island.lines(&[
+            ("examine lamp", "It burns with"),
+            ("light lamp with candle", "It is burning already."),
+            ("light lamp", "It is burning already."),
+            ("open lamp", "It is much too hot"),
+            ("fill lamp", "It is full already."),
+        ]);
+        assert_eq!(island.room(), "lamp_room");
+
+        // Before the oil, before the light, and from the start.
+        island.game.restore(&empty);
+        island.lines(&[("examine lamp", "There is no oil left in it.")]);
+        island.finish();
+        island.game.restore(&full);
+        island.lines(&[("examine lamp", "It is full of oil")]);
+        island.finish();
+        island.game.restart();
+        island.game.settle();
+        island.lines(&[(
+            "examine lighthouse",
+            "Its red and white paint is peeling, and its lamp is dark.",
+        )]);
+        assert_eq!(island.place("oilcan"), "nowhere");
+        island.finish();
+    }
+
+    #[test]
+    fn tutorial_chapter_14_cannot_be_spoiled() {
+        // Whatever the player drops, wherever, and however often the candle
+        // burns away, the story can still be finished.
+        const ROOMS: [&str; 5] = [
+            "beach",
+            "cove",
+            "cave_mouth",
+            "underground_pool",
+            "lamp_room",
+        ];
+        // Everything found, with the door unlocked, and nothing used yet.
+        let mut island = Island::new();
+        island.say("take shell");
+        island.say("examine boat");
+        island.say("take key");
+        for _ in 0..4 {
+            island.go("beach");
+            island.go("cove");
+        }
+        island.go("cave_mouth");
+        island.say("unlock chest with key");
+        island.say("open chest");
+        island.say("take latchkey");
+        island.go("beach");
+        island.say("unlock door with latchkey");
+        let ready = island.game.save();
+
+        for (name, word) in THINGS {
+            for room in ROOMS {
+                island.game.restore(&ready);
+                if name == "oilcan" {
+                    island.say("give shell to crab");
+                }
+                island.fetch(name, word);
+                island.go(room);
+                // The candle can burn away on the way there.
+                if island.place(name) == "ego" {
+                    island.say(&format!("drop {word}"));
+                    assert_eq!(island.place(name), room);
+                }
+                island.finish();
+            }
+        }
+        // All of them at once.
+        for room in ROOMS {
+            island.game.restore(&ready);
+            island.fetch("candle", "candle");
+            island.go(room);
+            for (_, word) in THINGS {
+                island.say(&format!("drop {word}"));
+            }
+            island.finish();
+        }
+        // Everything tried with everything else, wherever that is possible,
+        // before the oil is found.
+        const VERBS: [&str; 5] = [
+            "give {} to crab",
+            "fill lamp with {}",
+            "light lamp with {}",
+            "unlock door with {}",
+            "lock door with {}",
+        ];
+        island.game.restore(&ready);
+        for room in ["cove", "lamp_room", "beach"] {
+            island.fetch("candle", "candle");
+            island.go(room);
+            for verb in VERBS {
+                for (_, word) in THINGS {
+                    // The trade on the beach is part of the story.
+                    if (room, verb, word) != ("beach", VERBS[0], "shell") {
+                        island.say(&verb.replace("{}", word));
+                    }
+                }
+            }
+            assert_ne!(island.place("shell"), "nowhere");
+        }
+        island.finish();
+        // The candle burned away, with the lamp empty and with it full.
+        for full in [false, true] {
+            island.game.restore(&ready);
+            if full {
+                island.say("give shell to crab");
+                island.say("take oilcan");
+                island.go("lamp_room");
+                island.say("fill lamp with oil");
+            }
+            island.fetch("candle", "candle");
+            for _ in 0..3 {
+                island.go("underground_pool");
+                island.go("cave_mouth");
+            }
+            assert_eq!(island.place("candle"), "nowhere");
+            island.go("lamp_room");
+            island.lines(&[("light lamp with candle", "You")]);
+            assert_eq!(island.room(), "lamp_room");
+            island.finish();
+        }
+        // The doors shut and locked again, with the keys left outside.
+        island.game.restore(&ready);
+        island.say("drop key");
+        island.say("lock door with latchkey");
+        island.say("drop latchkey");
+        island.finish();
     }
 
     #[test]
