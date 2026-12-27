@@ -1288,7 +1288,7 @@ after creating the `island-saves` directory, or copy the interpreter files of an
 
 ## What happens
 
-This gives the whole story away. You may want to play it first.
+This gives the whole story away. You may want to play it first. If you get lost, [the walkthrough](WALKTHROUGH.md) lists every step.
 
 On the beach, `take shell`, `examine boat` and `take key`. Walk east through the cove to the caves, `unlock chest with key`, `open chest` and `take latchkey`.
 

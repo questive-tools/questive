@@ -5792,6 +5792,55 @@ mod tests {
     }
 
     #[test]
+    fn gull_islands_walkthrough_leads_to_the_ending() {
+        // Each row of the walkthrough's tables is a step: what to do, a
+        // command or a way to walk, and how a message that follows begins.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("docs/tutorial/14-a-light-in-the-dark/WALKTHROUGH.md");
+        let text = std::fs::read_to_string(path).unwrap();
+        let mut island = Island::new();
+        let mut steps = 0;
+        let mut ended = false;
+        for line in text.lines() {
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            let [_, number, step, message, _] = cells[..] else {
+                continue;
+            };
+            if number.parse::<usize>().is_err() {
+                continue;
+            }
+            steps += 1;
+            assert_eq!(number, steps.to_string());
+            let printed = match step {
+                "Walk east" | "Walk west" => {
+                    let from = island.room().to_string();
+                    island.game.take();
+                    island.game.walk(if step == "Walk east" {
+                        Island::RIGHT
+                    } else {
+                        Island::LEFT
+                    });
+                    assert_ne!(island.room(), from, "step {number}");
+                    island.game.printed()
+                }
+                _ => {
+                    let line = step
+                        .strip_prefix('`')
+                        .and_then(|step| step.strip_suffix('`'));
+                    island.say(line.unwrap_or_else(|| panic!("step {number}: {step}")))
+                }
+            };
+            assert!(
+                printed.iter().any(|text| text.starts_with(message)),
+                "step {number}, {step}: {printed:#?}"
+            );
+            ended |= island.room() == "night";
+        }
+        assert!(ended && steps > 20, "{steps} steps");
+        assert_eq!(island.room(), "beach");
+    }
+
+    #[test]
     fn tutorial_chapter_14_cannot_be_spoiled() {
         // Whatever the player drops, wherever, and however often the candle
         // burns away, the story can still be finished.
