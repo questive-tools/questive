@@ -41,6 +41,16 @@ if [ "${found% }" != "$expected" ]; then
     echo "unexpected files in the game: $found" >&2
     exit 1
 fi
+# None of them may be a directory, or a link, which could hold or lead to
+# something else. Only the files checked here are archived, by name.
+set --
+for file in $expected; do
+    if [ -L "$game/$file" ] || [ ! -f "$game/$file" ]; then
+        echo "$file is not a regular file" >&2
+        exit 1
+    fi
+    set -- "$@" "gull-island/$file"
+done
 
-(cd "$work" && zip -q -X -r "$archive" gull-island)
+(cd "$work" && zip -q -X "$archive" "$@")
 echo "$archive"
