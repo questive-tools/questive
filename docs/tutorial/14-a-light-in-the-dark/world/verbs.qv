@@ -1,0 +1,81 @@
+// The commands that this game adds to those of the library, and to take, drop
+// and inventory, which every game has.
+
+// <held> is an object you must be carrying.
+verb read {
+    grammar = "read <held>";
+
+    default {
+        print("There is nothing written on it.");
+    }
+}
+
+// Talking to somebody, or trying to.
+verb talk {
+    grammar = "talk to <object>", "speak to <object>";
+
+    default {
+        print("There is no answer.");
+    }
+}
+
+// Two objects: something you are carrying, and whoever you give it to.
+verb give {
+    grammar = "give <held> to <object>";
+
+    default {
+        print("There is nobody there to take it.");
+    }
+}
+
+// The last two steps of the story. Each verb names two objects.
+verb fill {
+    grammar = "fill <object> with <held>";
+
+    default {
+        print("That doesn't work.");
+    }
+}
+
+verb light {
+    grammar = "light <object> with <held>";
+
+    default {
+        print("That doesn't work.");
+    }
+}
+
+// The same with only one object, for a player who does not say what with. All
+// the sentences of a verb name the same objects, so these are verbs of their
+// own.
+verb fill_alone {
+    grammar = "fill <object>";
+
+    default {
+        print("You can't fill that.");
+    }
+}
+
+verb light_alone {
+    grammar = "light <object>";
+
+    default {
+        print("You can't light that.");
+    }
+}
+
+// More ways to go through something. The library declares this verb, in
+// std::verbs::traverse, with "enter" and "go through". Declaring it again adds
+// sentences to it. It has a default already, so this has none.
+verb traverse {
+    grammar = "climb <object>", "go up <object>", "go down <object>";
+}
+
+// More ways to say take and drop. They have a default already.
+verb take {
+    grammar = "pick up <object>";
+}
+
+verb drop {
+    grammar = "put down <held>";
+}

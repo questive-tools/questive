@@ -65,6 +65,8 @@ The tutorial's pictures and views are original works made for Questive and are M
 | `docs/tutorial/12-off-the-shelf/art/beach.agp`, `cove.agp`, `cave_mouth.agp`, `dark_cave_mouth.agp`, `underground_pool.agp`, `dark_underground_pool.agp`, `ego.agv`, `crab.agv`, `gull.agv`, `shell.agv`, `candle.agv`, `key.agv`, `shut_chest.agv`, `open_chest.agv`, `logbook.agv`, `lamp_room.agp`, `latchkey.agv` | The same scripts in the same chapter, unchanged from chapter 11's | As in chapters 3 to 11 |
 | `docs/tutorial/13-a-word-with-the-locals/art/beach.agp`, `cove.agp`, `cave_mouth.agp`, `dark_cave_mouth.agp`, `underground_pool.agp`, `dark_underground_pool.agp`, `ego.agv`, `crab.agv`, `gull.agv`, `shell.agv`, `candle.agv`, `key.agv`, `shut_chest.agv`, `open_chest.agv`, `logbook.agv`, `lamp_room.agp`, `latchkey.agv` | The same scripts in the same chapter, unchanged from chapter 12's | As in chapters 3 to 12 |
 | `docs/tutorial/13-a-word-with-the-locals/art/oilcan.agv` | `art/oilcan.py` in the same chapter | Drawn as rows of letters and encoded as an AGI view, without an editor |
+| `docs/tutorial/14-a-light-in-the-dark/art/beach.agp`, `cove.agp`, `cave_mouth.agp`, `dark_cave_mouth.agp`, `underground_pool.agp`, `dark_underground_pool.agp`, `ego.agv`, `crab.agv`, `gull.agv`, `shell.agv`, `candle.agv`, `key.agv`, `shut_chest.agv`, `open_chest.agv`, `logbook.agv`, `lamp_room.agp`, `latchkey.agv`, `oilcan.agv` | The same scripts in the same chapter, unchanged from chapter 13's | As in chapters 3 to 13 |
+| `docs/tutorial/14-a-light-in-the-dark/art/night.agp` | `art/night.py` in the same chapter | Written as AGI picture commands, without an editor |
 
 The compiled tutorial games in CI's `tutorial-games` artifact contain these assets.
 
