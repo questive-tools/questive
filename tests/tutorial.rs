@@ -611,6 +611,41 @@ fn chapter_12_shows_the_librarys_source() {
     assert_eq!(blocks, 2);
 }
 
+/// The error shown in chapter 13's "Mistakes" section is what `qvc` reports:
+/// a managed object cannot walk.
+#[test]
+fn managed_walk_mistake_matches_qvc() {
+    mistake_in_file_matches_qvc(
+        "13-a-word-with-the-locals",
+        "island.qv",
+        "world/crab.qv",
+        "drawn_crab.walk_to(132, 158);\n                if",
+        "crab.walk_to(132, 158);\n                if",
+    );
+}
+
+/// Chapter 13's views are chapter 12's, packaged unchanged, then the
+/// oilcan's.
+#[test]
+fn chapter_13_views_are_packaged_unchanged() {
+    views_are_packaged_unchanged(
+        "13-a-word-with-the-locals",
+        &[
+            "ego.agv",
+            "crab.agv",
+            "gull.agv",
+            "shell.agv",
+            "candle.agv",
+            "key.agv",
+            "shut_chest.agv",
+            "open_chest.agv",
+            "logbook.agv",
+            "latchkey.agv",
+            "oilcan.agv",
+        ],
+    );
+}
+
 /// The tutorial's generated art matches the scripts that generate it.
 #[test]
 fn generated_art_is_up_to_date() {

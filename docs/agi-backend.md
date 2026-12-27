@@ -1422,6 +1422,13 @@ Chapter 12 (`docs/tutorial/12-off-the-shelf`), the first tutorial game that impo
 - `open lamp` was answered by the lamp, and `open boat` by the library's verb.
 - A game saved before the door was unlocked was restored after it had been opened and closed: it was locked again.
 
+Chapter 13 (`docs/tutorial/13-a-word-with-the-locals`), the first tutorial game with a character and a patrolling object, as added for #259, was run on both in the same way, with the same messages, pictures and objects on each:
+
+- The chapter was played as it is, from the beach to the oilcan. The crab was in the cove on the fourth visit and not before, and on the beach afterwards, where it marched to and fro while `ego` walked and commands were typed.
+- In a copy whose tide goes out from the start, `talk to crab` was answered differently in the cove, with and without the shell, and after the trade. The crab kept the oilcan until the trade, and gave back what it did not want.
+- A game saved on the beach before the trade was restored after it: the crab went on marching, the oilcan was back in its place and could not be taken, and the trade could be made again.
+- On ScummVM, the bottom 8 rows of the picture are covered once a command has been typed, as in chapter 12. 2.936 shows them all. The crab marches above them.
+
 ### Physical hardware
 
 The tutorial games, compiled from commit `ccbdf8e`, were run on interpreter 2.936 on:
