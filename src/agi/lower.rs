@@ -5209,6 +5209,273 @@ mod tests {
     }
 
     #[test]
+    fn tutorial_chapter_13_trades_with_the_crab() {
+        // The crab is two objects. Wherever the player goes, either both are
+        // there or neither is. The trade happens once, wherever the shell has
+        // been.
+        use super::super::sim::Machine;
+        let game = chapter("13-a-word-with-the-locals", "");
+        let item = |name: &str| 1 + game.managed.iter().position(|o| o.name == name).unwrap();
+        let (crab, shell, oilcan) = (item("crab"), item("shell"), item("oilcan"));
+        let game_views: Vec<String> = game.views.iter().map(|view| view.name.clone()).collect();
+        let resources = lowered(&game).unwrap();
+        // The crab walks, so the machine has to know its view: how many cels
+        // each loop has.
+        let cels: Vec<Vec<u8>> = resources
+            .views
+            .iter()
+            .map(|view| {
+                (0..usize::from(view[2]))
+                    .map(|lp| {
+                        view[usize::from(view[5 + 2 * lp]) + 256 * usize::from(view[6 + 2 * lp])]
+                    })
+                    .collect()
+            })
+            .collect();
+        let cels: Vec<&[u8]> = cels.iter().map(Vec::as_slice).collect();
+        let mut game = Machine::with_items(resources.logics, &resources.items)
+            .with_words(&resources.words)
+            .with_views(&cels);
+        const RIGHT: u8 = 2;
+        const LEFT: u8 = 4;
+        const CARRIED: u8 = 255;
+        // Where the crab is drawn, if it is: only one object has its view.
+        let crab_view = game_views.iter().position(|name| name == "crab_view");
+        let crab_view = crab_view.map(|view| view as u8);
+        let sprite = |game: &Machine| {
+            let mut crabs = game.objects.iter().filter(|o| o.view == crab_view);
+            let crab = crabs.next().filter(|o| o.drawn).map(|o| (o.x, o.y));
+            assert!(crabs.next().is_none());
+            crab
+        };
+        let together = |game: &Machine| {
+            let drawn = sprite(game).is_some();
+            assert_eq!(game.items[crab] == game.room(), drawn);
+            drawn
+        };
+        // It has one place in the cove, and marches along a row of the beach.
+        let in_cove = |game: &Machine| together(game) && sprite(game) == Some((104, 128));
+        let marching = |game: &Machine| {
+            together(game) && sprite(game).is_some_and(|(x, y)| (92..=132).contains(&x) && y == 158)
+        };
+        let go = |game: &mut Machine, edge: u8| {
+            game.walk(edge);
+            game.printed()
+        };
+        let here =
+            &["It is a small red crab, marching up and down in front of the oilcan like a sentry."];
+        let mine = &["The crab gets there first, and raises its claws. 'Mine,' it says."];
+        let no_shell = &[
+            "'My oilcan,' says the crab. 'I found it. I don't know what it's for, but it's mine. Now, if you had a nice shell, we could talk.'",
+        ];
+        let sees_shell = &[
+            "'That shell,' says the crab, and can't take its eyes off it. 'I'd give anything for a shell like that. I'd give an oilcan.'",
+        ];
+        let no_thanks = &[
+            "The crab looks it over, and pushes it back to you. 'Very nice,' it says. 'Not for me.'",
+        ];
+        let traded = &[
+            "The crab holds the shell up to the light, turns it over twice, and hides it under the old boat.",
+            "'Done,' it says. 'The oilcan's yours.'",
+        ];
+        let returns = &[
+            "'No returns,' says the crab. Then it nods at the headland. 'You could do something about that lamp, now. We used to have such nice evenings.'",
+        ];
+        let marks = &[
+            "Small claw marks go down into it. Somebody lives here, and is waiting for the tide to turn and go out.",
+        ];
+
+        game.settle();
+        game.take();
+        assert!(!together(&game));
+        says(
+            &mut game,
+            &[
+                ("talk to crab", ABSENT),
+                ("examine oilcan", ABSENT),
+                ("talk to boat", &["There is no answer."]),
+                (
+                    "take shell",
+                    &[
+                        "Taken.",
+                        "You turn the shell over in your hand, and wonder what lived inside it.",
+                    ],
+                ),
+                ("give shell to boat", &["There is nobody there to take it."]),
+            ],
+        );
+        // Three visits to the cove without the crab, and then it is there.
+        for _ in 0..3 {
+            go(&mut game, RIGHT);
+            assert!(!together(&game));
+            says(
+                &mut game,
+                &[("examine crab", ABSENT), ("examine pool", marks)],
+            );
+            go(&mut game, LEFT);
+            assert!(!together(&game));
+        }
+        go(&mut game, RIGHT);
+        assert!(in_cove(&game));
+        let wait = &[
+            "'Can't stop,' says the crab. 'Tide's going out, and there are things to be found on the beach. Come and see me there.'",
+        ];
+        says(
+            &mut game,
+            &[
+                ("talk to crab", wait),
+                (
+                    "examine crab",
+                    &[
+                        "It is a small red crab, waving its claws at you from the edge of the rock pool.",
+                    ],
+                ),
+                ("take crab", &["You can't take that."]),
+                ("take candle", &["Taken."]),
+            ],
+        );
+        let not_now = &[
+            "'Not now,' says the crab, though it looks at the shell for a long time. 'Bring it to the beach. I may have something for you.'",
+        ];
+        says(
+            &mut game,
+            &[
+                (
+                    "examine pool",
+                    &["The crab is sitting at the edge of it, looking at you."],
+                ),
+                ("give shell to crab", not_now),
+                ("give shell to crab", not_now),
+                ("give candle to crab", no_thanks),
+                ("talk to crab", wait),
+            ],
+        );
+        assert_eq!((game.items[shell], game.items[oilcan]), (CARRIED, 0));
+        assert!(in_cove(&game));
+        let cove = game.save();
+
+        // By way of the caves, it has left the cove before you are back.
+        go(&mut game, RIGHT);
+        assert!(!together(&game));
+        go(&mut game, LEFT);
+        assert!(!together(&game));
+        says(
+            &mut game,
+            &[
+                ("talk to crab", ABSENT),
+                (
+                    "examine pool",
+                    &["It is quiet, now that the crab has gone to the beach."],
+                ),
+            ],
+        );
+        let arrives = "The crab from the rock pool has got here before you. It is marching up and down in front of an oilcan.";
+        assert!(go(&mut game, LEFT).iter().any(|text| text == arrives));
+        assert!(marching(&game));
+        let beach = game.room();
+        assert_eq!(game.items[oilcan], beach);
+        says(
+            &mut game,
+            &[
+                ("examine crab", here),
+                ("take oilcan", mine),
+                ("talk to crab", sees_shell),
+                ("give candle to crab", no_thanks),
+                ("drop shell", &["Dropped."]),
+                ("speak to crab", no_shell),
+                (
+                    "take shell",
+                    &[
+                        "Taken.",
+                        "You turn the shell over in your hand, and wonder what lived inside it.",
+                    ],
+                ),
+            ],
+        );
+        assert_eq!(game.items[item("candle")], CARRIED);
+        // It goes on marching, to and fro, on its own row.
+        let mut seen = [false; 2];
+        for _ in 0..400 {
+            game.cycle();
+            assert!(marching(&game));
+            let (x, _) = sprite(&game).unwrap();
+            seen[0] |= x == 92;
+            seen[1] |= x == 132;
+        }
+        assert_eq!(seen, [true; 2]);
+
+        // The shell can be left anywhere, and fetched.
+        go(&mut game, RIGHT);
+        assert!(!together(&game));
+        says(
+            &mut game,
+            &[
+                ("give shell to crab", ABSENT),
+                ("drop shell", &["Dropped."]),
+            ],
+        );
+        assert!(!go(&mut game, LEFT).iter().any(|text| text == arrives));
+        assert!(marching(&game));
+        says(
+            &mut game,
+            &[
+                ("give shell to crab", NOT_CARRIED),
+                ("talk to crab", no_shell),
+            ],
+        );
+        go(&mut game, RIGHT);
+        assert!(!game.type_line("take shell"));
+        go(&mut game, LEFT);
+        game.take();
+        let before = game.save();
+        says(&mut game, &[("give shell to crab", traded)]);
+        assert_eq!(game.items[shell], 0);
+        let after = [
+            ("give shell to crab", NOT_CARRIED),
+            ("talk to crab", returns),
+            (
+                "examine crab",
+                &["It is a small red crab. It looks pleased with itself."][..],
+            ),
+            ("take oil", &["Taken."]),
+            ("give can to crab", no_thanks),
+        ];
+        says(&mut game, &after);
+        assert_eq!(game.items[oilcan], CARRIED);
+        // The can stays where it is put.
+        go(&mut game, RIGHT);
+        says(&mut game, &[("drop oilcan", &["Dropped."])]);
+        let room = game.room();
+        go(&mut game, LEFT);
+        assert_eq!((game.items[oilcan], game.items[shell]), (room, 0));
+        assert!(marching(&game));
+
+        // Before the trade again, and before the crab came to the beach.
+        game.restore(&before);
+        game.take();
+        assert!(marching(&game));
+        says(
+            &mut game,
+            &[("take can", mine), ("give shell to crab", traded)],
+        );
+        game.restore(&cove);
+        game.take();
+        assert!(in_cove(&game));
+        says(&mut game, &[("talk to crab", wait)]);
+        assert!(go(&mut game, LEFT).iter().any(|text| text == arrives));
+        assert!(marching(&game));
+
+        // Restarting takes the crab back to wherever it was at first.
+        game.restart();
+        game.settle();
+        game.take();
+        assert!(!together(&game));
+        assert_eq!((game.items[crab], game.items[oilcan]), (0, 0));
+        assert_eq!(game.items[shell], beach);
+        says(&mut game, &[("talk to crab", ABSENT)]);
+    }
+
+    #[test]
     fn tutorial_chapter_11_opens_the_chest_once() {
         // What the chest held stays where the player has taken it, whatever
         // calls the chest's method again.

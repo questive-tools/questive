@@ -1,0 +1,143 @@
+// The crab, who lives in the rock pool, and has found something on the beach.
+//
+// The crab is two objects, as the chest is. This one can be named, talked to
+// and given things, and knows what has happened. drawn_crab, in
+// world/island.qv, is the one you see, and it can walk. Where this one is
+// says where the crab is: a room that moves it there shows the other in the
+// same handler, so you can never see a crab that does not answer, or talk to
+// one that you cannot see.
+object crab {
+    words = "crab";
+
+    // Whether it has the shell, and so no longer minds about the oilcan.
+    var $traded = false;
+
+    // Whether it has come to the beach, and brought the oilcan.
+    var $came = false;
+
+    on examine {
+        if crab.is_in(cove) {
+            print("It is a small red crab, waving its claws at you from the edge of the rock pool.");
+        } else if $traded {
+            print("It is a small red crab. It looks pleased with itself.");
+        } else {
+            print("It is a small red crab, marching up and down in front of the oilcan like a sentry.");
+        }
+    }
+
+    // What it says depends on where it is, on what has happened, and on what
+    // you have with you. The first that fits is the one it says.
+    on talk {
+        if crab.is_in(cove) {
+            print("'Can't stop,' says the crab. 'Tide's going out, and there are things to be found on the beach. Come and see me there.'");
+        } else if $traded {
+            print("'No returns,' says the crab. Then it nods at the headland. 'You could do something about that lamp, now. We used to have such nice evenings.'");
+        } else if ego.has(shell) {
+            print("'That shell,' says the crab, and can't take its eyes off it. 'I'd give anything for a shell like that. I'd give an oilcan.'");
+        } else {
+            print("'My oilcan,' says the crab. 'I found it. I don't know what it's for, but it's mine. Now, if you had a nice shell, we could talk.'");
+        }
+    }
+}
+
+// The rock pool, which the cove's picture shows. The crab is nowhere until
+// you have seen it, then here, and then on the beach.
+object pool {
+    words = "pool";
+    location = cove;
+
+    on examine {
+        if crab.is_nowhere() {
+            print("Small claw marks go down into it. Somebody lives here, and is waiting for the tide to turn and go out.");
+        } else if crab.is_in(cove) {
+            print("The crab is sitting at the edge of it, looking at you.");
+        } else {
+            print("It is quiet, now that the crab has gone to the beach.");
+        }
+    }
+}
+
+// It is nowhere until the crab brings it to the beach.
+object oilcan {
+    name = "an oilcan";
+    words = "oilcan", "oil", "can";
+    view = oilcan_view;
+    x = 112;
+    y = 151;
+
+    on examine {
+        print("It is heavy, and something sloshes about inside. It says LAMP OIL on the side.");
+    }
+
+    // The crab lets nobody have it before the trade.
+    on take {
+        if crab.$traded {
+            default();
+        } else {
+            print("The crab gets there first, and raises its claws. 'Mine,' it says.");
+        }
+    }
+}
+
+// The trade. The shell was declared in world/things.qv. on give(crab) runs
+// only when the crab is the second object of the command, the one that you
+// give it to. The crab has nothing to trade until it is on the beach, so in
+// the cove you keep the shell. After the trade the shell is gone, so this can
+// only happen once.
+object shell {
+    on give(crab) {
+        if crab.is_in(cove) {
+            print("'Not now,' says the crab, though it looks at the shell for a long time. 'Bring it to the beach. I may have something for you.'");
+        } else {
+            shell.remove();
+            crab.$traded = true;
+            print("The crab holds the shell up to the light, turns it over twice, and hides it under the old boat.");
+            print("'Done,' it says. 'The oilcan's yours.'");
+        }
+    }
+}
+
+// What the crab says to everything else you could give it. You keep the
+// thing, as nothing here moves it.
+trait Unwanted {
+    on give(crab) {
+        print("The crab looks it over, and pushes it back to you. 'Very nice,' it says. 'Not for me.'");
+    }
+}
+
+object candle : Unwanted {}
+object iron_key : Unwanted {}
+object latchkey : Unwanted {}
+object logbook : Unwanted {}
+object oilcan : Unwanted {}
+
+area island {
+    room beach {
+        // Runs after the beach's on enter in world/island.qv. The crab is on
+        // the beach whenever you come back, once you have seen it.
+        on enter {
+            if !crab.is_nowhere() {
+                // The can comes with it, the first time. After that, the can
+                // is wherever you have put it.
+                let $first = !crab.$came;
+                crab.$came = true;
+                crab.move_to(beach);
+                drawn_crab.show(92, 158);
+                drawn_crab.walk_to(132, 158);
+                if $first {
+                    oilcan.move_to(beach);
+                    print("The crab from the rock pool has got here before you. It is marching up and down in front of an oilcan.");
+                }
+            }
+        }
+
+        // At each end of its march, the crab turns round.
+        on walk_end(drawn_crab) {
+            if drawn_crab.is_facing(east) {
+                drawn_crab.walk_to(92, 158);
+            } else {
+                drawn_crab.walk_to(132, 158);
+            }
+        }
+    }
+}
